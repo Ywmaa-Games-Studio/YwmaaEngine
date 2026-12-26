@@ -1,6 +1,7 @@
 #include "test_manager.h"
 
 #include "assets/asset_cooker_tests.h"
+#include "assets/asset_files_tests.h"
 #include "assets/asset_registry_tests.h"
 #include "assets/asset_system_tests.h"
 #include "audio/yaudio_tests.h"
@@ -14,6 +15,7 @@
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
 #include "core/yreflect_tests.h"
+#include "editor/editor_asset_tests.h"
 #include "editor/editor_file_tests.h"
 #include "editor/editor_scene_tests.h"
 #include "editor/editor_viewport_tests.h"
@@ -117,6 +119,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(yreflect_register_tests);
     test_manager_group(property_register_tests);
     test_manager_group(asset_registry_register_tests);
+    test_manager_group(asset_files_register_tests);
     test_manager_group(asset_cooker_register_tests);
     test_manager_group(asset_system_register_tests);
     test_manager_group(project_register_tests);
@@ -152,6 +155,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(editor_settings_register_tests);
     test_manager_group(editor_scene_register_tests);
     test_manager_group(editor_file_register_tests);
+    test_manager_group(editor_asset_register_tests);
     test_manager_group(editor_viewport_register_tests);
 #endif
     test_manager_group(ui_host_register_tests);

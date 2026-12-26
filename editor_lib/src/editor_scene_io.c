@@ -11,6 +11,7 @@
 #include <core/ystring.h>
 #include <io/file_watch.h>
 #include <io/filesystem.h>
+#include <math/ymath.h>
 #include <renderer/render_scene.h>
 #include <scene/scene_file.h>
 #include <scene/scene_inherit.h>
@@ -93,6 +94,34 @@ static void file_accept(EDITOR* editor, const char* path) {
         file->is_changed = false;
         file->hash = file_hash(path);
     }
+}
+
+void editor_scene_files_look(EDITOR* editor) {
+    EDITOR_SCENE_IO* io = &editor->scene_io;
+    io->is_as_known = file_hash(io->path) == io->hash;
+    for (u32 i = 0; i < io->file_count; ++i) io->files[i].is_as_known = file_hash(io->files[i].path) == io->files[i].hash;
+}
+
+void editor_scene_files_moved(EDITOR* editor, const char* from, const char* to) {
+    EDITOR_SCENE_IO* io = &editor->scene_io;
+    char path[VFS_PATH_MAX];
+    if (io->path[0] && editor_assets_is_inside(io->path, from) && snprintf(path, sizeof(path), "%s%s", to, io->path + strlen(from)) < (int)sizeof(path)) {
+        memcpy(io->path, path, sizeof(path));
+    }
+    for (u32 i = 0; i < io->file_count; ++i) {
+        EDITOR_SCENE_FILE* file = &io->files[i];
+        if (!editor_assets_is_inside(file->path, from) || snprintf(path, sizeof(path), "%s%s", to, file->path + strlen(from)) >= (int)sizeof(path)) continue;
+        file_watch_remove(file->watch);
+        yfree(file->path);
+        file->path = string_duplicate(path);
+        file->watch = file_watch_add(path);
+    }
+}
+
+void editor_scene_file_corrected(EDITOR* editor, const char* path) {
+    EDITOR_SCENE_IO* io = &editor->scene_io;
+    if (strings_equal(io->path, path) && io->is_as_known) io->hash = file_hash(path);
+    for (u32 i = 0; i < io->file_count; ++i) if (strings_equal(io->files[i].path, path) && io->files[i].is_as_known) file_accept(editor, path);
 }
 
 static void path_real(const char* path, char out[VFS_PATH_MAX]) {
@@ -368,25 +397,37 @@ b8 editor_scene_save(EDITOR* editor) {
 }
 
 b8 editor_scene_add(EDITOR* editor, const char* path, ENTITY_HANDLE parent) {
-    if (!editor->scene_tree || !editor->scene_undo || editor->is_embedded) return false;
+    return editor_scene_add_at(editor, path, parent, ENTITY_HANDLE_INVALID, 0);
+}
+
+b8 editor_scene_add_at(EDITOR* editor, const char* path, ENTITY_HANDLE parent, ENTITY_HANDLE before, const Vector3* position) {
+    if (!editor->scene_tree || !editor->scene_undo) return false;
     editor_edits_finish(editor);
     error_begin(editor);
     SCENE_TREE* tree = editor->scene_tree;
     if (!yworld_is_alive(tree->world, parent)) parent = editor->scene_root;
     const ENTITY_HANDLE added = scene_file_load(tree, path, parent);
     if (!entity_handle_is_valid(added)) return error_end(editor, "The scene couldn't be added.");
-    // Nothing that can't be saved, such as a scene in itself.
-    u64 length = 0;
-    char* text = editor_scene_text(editor, &length);
-    if (!text) {
-        yworld_despawn(tree->world, added);
-        return error_end(editor, "The scene couldn't be added.");
+    // Nothing that can't be saved, such as a scene in itself. A game's scene is saved by nobody.
+    if (editor->owns_scene) {
+        u64 length = 0;
+        char* text = editor_scene_text(editor, &length);
+        if (!text) {
+            yworld_despawn(tree->world, added);
+            return error_end(editor, "The scene couldn't be added.");
+        }
+        yfree(text);
     }
-    yfree(text);
+    TRANSFORM_COMP* transform = position ? yworld_get(tree->world, added, tree->transform) : 0;
+    if (transform) {
+        const WORLD_TRANSFORM_COMP* world = yworld_is_alive(tree->world, parent) ? yworld_get(tree->world, parent, tree->world_transform) : 0;
+        transform->position = world ? Vector3_transform(*position, Matrice4_inverse(world->matrix)) : *position;
+    }
     char label[64];
     snprintf(label, sizeof(label), "Add %.50s", file_name(path));
     yundo_group_begin(editor->undo_journal, label);
     scene_undo_spawned(editor->scene_undo, added);
+    if (yworld_is_alive(tree->world, before) && yworld_is_alive(tree->world, parent)) scene_undo_parent_set_before(editor->scene_undo, added, parent, before);
     yundo_group_end(editor->undo_journal);
     editor_selection_set(editor, added);
     files_update(editor);

@@ -1,12 +1,15 @@
 #pragma once
 
 #include "editor.h"
+#include "editor_assets.h"
 #include "editor_console.h"
 #include "editor_game_lib.h"
 #include "editor_gizmo.h"
 #include "editor_memory_overlay.h"
 #include "editor_scene_io.h"
 #include "editor_settings.h"
+#include "panel_asset_browser.h"
+#include "panel_asset_inspector.h"
 #include "panel_inspector.h"
 #include "panel_profiler.h"
 #include "panel_scene_tree.h"
@@ -26,10 +29,12 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_SCENE_TREE,
     EDITOR_PANE_INSPECTOR,
     EDITOR_PANE_VIEWPORT,  // not inside a game, which shows its own view
+    EDITOR_PANE_ASSETS,
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
 #define EDITOR_DRAG_ENTITY 0x454E5454u  // "ENTT"
+#define EDITOR_DRAG_ASSET 0x41535354u   // "ASST": files and folders, see EDITOR_ASSETS.dragged
 
 typedef enum E_EDITOR_DIALOG {
     EDITOR_DIALOG_PROJECT_OPEN = 0,
@@ -74,6 +79,7 @@ struct EDITOR {
     EDITOR_SELECTION selection;
     EDITOR_SCENE_IO scene_io;
     EDITOR_GAME_LIB game_lib;
+    EDITOR_ASSETS assets;
     char title[VFS_PATH_MAX];  // the window's, as it is shown
 
     UI_DOCK_SPACE dock;
@@ -94,6 +100,8 @@ struct EDITOR {
     PANEL_PROFILER_STATE profiler;
     PANEL_SCENE_TREE_STATE scene_tree_panel;
     PANEL_INSPECTOR_STATE inspector_panel;
+    PANEL_ASSET_BROWSER_STATE asset_browser;
+    PANEL_ASSET_INSPECTOR_STATE asset_inspector;
     PANEL_VIEWPORT_STATE viewport;
     EDITOR_GIZMO gizmo;
 };

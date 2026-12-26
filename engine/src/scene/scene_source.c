@@ -106,6 +106,21 @@ void scene_source_release(SCENE_TREE* tree, SCENE_SOURCE* source) {
     ecs_free(memory_of(tree), source, sizeof(SCENE_SOURCE));
 }
 
+void scene_file_moved(SCENE_TREE* tree, const char* from, const char* to) {
+    const u64 from_length = strlen(from), to_length = strlen(to);
+    for (SCENE_SOURCE* source = tree->scene_sources->first; source; source = source->next) {
+        if (strncmp(source->path, from, from_length) != 0 || (source->path[from_length] && source->path[from_length] != '/')) continue;
+        const u64 rest = strlen(source->path + from_length) + 1;
+        char* path = ecs_allocate(memory_of(tree), to_length + rest, 1);
+        if (!path) return;  // the old one is only a worse name
+        memcpy(path, to, to_length);
+        memcpy(path + to_length, source->path + from_length, rest);
+        ecs_free(memory_of(tree), (void*)source->path, source->path_size);
+        source->path = path;
+        source->path_size = (u32)(to_length + rest);
+    }
+}
+
 b8 scene_source_uses(const SCENE_SOURCE* source, const char* path, ASSET_ID id) {
     if ((path && strcmp(source->path, path) == 0) || (asset_id_is_valid(id) && asset_id_equal(source->id, id))) return true;
     for (u32 i = 0; i < source->used_count; ++i) {

@@ -21,7 +21,7 @@
  *     separate_parts = false    # each mesh, skeleton and animation as a file of its own
  *
  *     [sub_asset_overrides]
- *     mat:Fur.material = "res://materials/fur.y_material"  # in place of the one in the model
+ *     mat:Fur.material = @ext(1)  # in place of the one in the model. Or "res://materials/fur.y_material"
  *
  * And that of a picture:
  *

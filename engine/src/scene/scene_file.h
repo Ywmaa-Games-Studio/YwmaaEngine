@@ -73,6 +73,11 @@ YAPI ENTITY_HANDLE scene_file_read(SCENE_TREE* tree, const char* text, u64 lengt
  * What was read stays in memory as long as there are copies. @param path 0: all files.
  */
 YAPI void scene_file_forget(SCENE_TREE* tree, const char* path);
+/**
+ * @brief Tells the tree that a file was moved or renamed, or a folder with everything in it, so that what came from it still knows its
+ * file. Entities stay as they are.
+ */
+YAPI void scene_file_moved(SCENE_TREE* tree, const char* from, const char* to);
 
 /**
  * @brief Saves an entity and everything below it. Not while a query runs. New entities get their IDs here, so pointers to

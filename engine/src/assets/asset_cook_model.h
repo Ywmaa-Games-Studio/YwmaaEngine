@@ -16,7 +16,7 @@ typedef struct ASSET_COOK_MODEL {
     const COOKED_SOURCE* sources;  // Their paths are places in source_texts.
     const char* source_texts;
     u32 source_count;
-    const YTEXT_TABLE* overrides;  // [sub_asset_overrides], or 0.
+    YTEXT* import;  // The .import file, for its [sub_asset_overrides], or 0.
     ASSET_ID (*part_id)(void* user, const char* key);
     void* user;
 } ASSET_COOK_MODEL;

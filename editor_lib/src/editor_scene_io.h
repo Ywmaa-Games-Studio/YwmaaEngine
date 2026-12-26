@@ -29,6 +29,7 @@ typedef struct EDITOR_SCENE_FILE {
     char* path;
     u32 watch;
     b8 is_changed;
+    b8 is_as_known;  // editor_scene_files_look: no other program has changed it since
     u64 hash;  // of what is in it, 0 if it isn't there
 } EDITOR_SCENE_FILE;
 
@@ -36,6 +37,7 @@ typedef struct EDITOR_SCENE_IO {
     char path[VFS_PATH_MAX];  // "": it was never saved
     b8 is_touched;            // changed in a way that undo can't take back
     u64 hash;                 // of the file as it was loaded or saved
+    b8 is_as_known;           // as in EDITOR_SCENE_FILE
     char error[512];          // why the last thing failed
 
     E_EDITOR_REQUEST request;
@@ -66,8 +68,10 @@ b8 editor_scene_inherit(struct EDITOR* editor, const char* path);
 /** @brief To its file. Without changes the file isn't touched. */
 b8 editor_scene_save(struct EDITOR* editor);
 b8 editor_scene_save_as(struct EDITOR* editor, const char* path);
-/** @brief Puts a scene or a model below an entity, with undo. */
+/** @brief Puts a scene or a model below an entity, with undo. Also inside a game. */
 b8 editor_scene_add(struct EDITOR* editor, const char* path, ENTITY_HANDLE parent);
+/** @param before The sibling after it, or none. @param position In the world. 0: where its parent is. */
+b8 editor_scene_add_at(struct EDITOR* editor, const char* path, ENTITY_HANDLE parent, ENTITY_HANDLE before, const Vector3* position);
 /** @brief Makes an entity with everything below it a scene of its own, which this one refers to from now on. */
 b8 editor_scene_branch_save(struct EDITOR* editor, ENTITY_HANDLE entity, const char* path);
 /**
@@ -81,6 +85,14 @@ b8 editor_scene_reload(struct EDITOR* editor, b8 from_file);
 void editor_request(struct EDITOR* editor, E_EDITOR_REQUEST request, const char* path);
 /** @brief What the dialog for "Save As" answered. 0: cancelled. */
 void editor_scene_save_answer(struct EDITOR* editor, const char* path);
+//START Files that the editor changes itself, so that it doesn't ask about them
+/** @brief Before that: looks which files are still as they were read. */
+void editor_scene_files_look(struct EDITOR* editor);
+/** @brief A file or folder has another path. */
+void editor_scene_files_moved(struct EDITOR* editor, const char* from, const char* to);
+/** @brief A file was written again, with another path or ID in it, and is otherwise the same scene. */
+void editor_scene_file_corrected(struct EDITOR* editor, const char* path);
+//END Files that the editor changes itself
 /** @brief EVENT_CODE_FILE_CHANGED. */
 void editor_scene_file_changed(struct EDITOR* editor, u32 watch);
 /** @brief Every frame, after the panes: requests, questions and changed files. */

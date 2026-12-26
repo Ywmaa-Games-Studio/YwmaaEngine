@@ -49,7 +49,7 @@ static b8 system_folder_create(const char* path) {
 
 static b8 system_remove(const char* path) {
     wchar_t wide[WIDE_PATH_MAX];
-    return path_to_wide(path, wide) && _wremove(wide) == 0;
+    return path_to_wide(path, wide) && (_wremove(wide) == 0 || RemoveDirectoryW(wide));
 }
 
 static b8 system_rename(const char* path, const char* new_path) {

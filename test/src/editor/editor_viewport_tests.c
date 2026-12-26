@@ -35,6 +35,9 @@ static b8 host_begin(VIEW_HOST* host) {
     host->editor.undo_journal = yundo_create(0);
     host->editor.scene_undo = scene_undo_create(host->tree, host->editor.undo_journal);
     panel_inspector_init(&host->editor.inspector_panel);
+    editor_assets_init(&host->editor);
+    panel_asset_browser_init(&host->editor.asset_browser);
+    panel_asset_inspector_init(&host->editor.asset_inspector);
     editor_gizmo_init(&host->editor.gizmo);
 
     // A parent that is turned and twice as large, so that the world's and its own directions differ.
@@ -65,6 +68,9 @@ static void host_end(VIEW_HOST* host) {
     yundo_destroy(host->editor.undo_journal);
     editor_selection_destroy(&host->editor);
     panel_inspector_destroy(&host->editor.inspector_panel);
+    panel_asset_inspector_destroy(&host->editor.asset_inspector);
+    panel_asset_browser_destroy(&host->editor.asset_browser);
+    editor_assets_destroy(&host->editor);
     editor_gizmo_destroy(&host->editor.gizmo);
 }
 

@@ -2,6 +2,7 @@
 #include "asset_cook_model.h"
 
 #include "assets/asset_cook_texture.h"
+#include "assets/asset_import.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
@@ -197,11 +198,13 @@ static b8 materials_write(COOK* cook) {
     if (!textures_write(cook)) return false;
     for (u32 i = 0; i < doc->material_count; ++i) {
         const ASSET_DOC_MATERIAL* material = &doc->materials[i];
-        char path[VFS_PATH_MAX], key[512];
-        snprintf(key, sizeof(key), "%s.material", material->key);
-        const char* other = ytext_get_string(cook->model->overrides, key, 0);
-        if (other) {
-            cook->materials[i] = material_name(cook, other);
+        char path[VFS_PATH_MAX];
+        YTEXT_ASSET other;
+        if (asset_import_material_get(cook->model->import, material->key, &other)) {
+            // By its ID it is found wherever it is moved.
+            char name[8 + UUID_TEXT_SIZE] = "asset://";
+            asset_id_to_string(other.id, name + 8);
+            cook->materials[i] = asset_id_is_valid(other.id) ? text_keep(cook, name) : material_name(cook, other.path);
             continue;
         }
         asset_cooked_path(cook->model->part_id(cook->model->user, material->key), ASSET_TYPE_MATERIAL, cook->model->target, path);

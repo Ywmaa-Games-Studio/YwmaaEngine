@@ -25,6 +25,34 @@ static b8 id_generate(YTEXT* text, YTEXT_TABLE* table, const char* key) {
     return true;
 }
 
+//START Settings
+const ASSET_SETTING* asset_import_settings(E_ASSET_TYPE type, u32* out_count) {
+    static const char* const usages[] = {"material", "picture", 0};
+    static const ASSET_SETTING model[] = {
+        {"scale", ASSET_SETTING_NUMBER, 1.0, 0, "Scale", "Makes the whole model larger or smaller. For models that weren't made in meters."},
+        {"import_animations", ASSET_SETTING_BOOL, 1.0, 0, "Import Animations", "Only glTF files have some. Without them the model takes less memory."},
+        {"separate_parts", ASSET_SETTING_BOOL, 0.0, 0, "Separate Parts", "Each mesh, skeleton and animation gets a cooked file of its own, for using only some of them."},
+    };
+    static const ASSET_SETTING texture[] = {
+        {"usage", ASSET_SETTING_CHOICE, 0.0, usages, "Usage", "Material: compressed for the GPU, with mipmaps. Picture: as it is, for the UI and fonts. The pictures of a sky are that by themselves."},
+    };
+    *out_count = type == ASSET_TYPE_MODEL ? 3 : type == ASSET_TYPE_TEXTURE ? 1 : 0;
+    return type == ASSET_TYPE_MODEL ? model : type == ASSET_TYPE_TEXTURE ? texture : 0;
+}
+
+b8 asset_import_material_get(YTEXT* import, const char* key, YTEXT_ASSET* out_asset) {
+    const YTEXT_SECTION* overrides = import ? ytext_section(import, "sub_asset_overrides") : 0;
+    char name[512];
+    if (!overrides || snprintf(name, sizeof(name), "%s%s", key, ASSET_OVERRIDE_MATERIAL) >= (i32)sizeof(name)) return false;
+    const YTEXT_VALUE* value = ytext_get(&overrides->values, name);
+    if (!value) return false;
+    if (ytext_value_asset(import, value, out_asset)) return true;
+    // Written by hand, only the path.
+    *out_asset = (YTEXT_ASSET){.path = value->type == YTEXT_TYPE_STRING ? value->string : ""};
+    return out_asset->path[0] != 0;
+}
+//END Settings
+
 //START Files with a .import file
 static b8 parts_ensure(const char* asset_path, YTEXT* text, b8* out_changed) {
     YTEXT* scratch = ytext_create();

@@ -16,6 +16,7 @@
 #include <platform/platform_shell.h>
 #include <renderer/render_scene.h>
 #include <scene/scene_file.h>
+#include <systems/job_system.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <ui/ui_host.h>
@@ -28,7 +29,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets"};
 
 //START Selection
 void editor_selection_clear(EDITOR* editor) {
@@ -68,11 +69,13 @@ void editor_selection_add(EDITOR* editor, ENTITY_HANDLE entity) {
 
 void editor_selection_set(EDITOR* editor, ENTITY_HANDLE entity) {
     editor_selection_clear(editor);
+    editor->assets.is_active = false;  // the Inspector shows what was chosen last
     if (entity_handle_is_valid(entity)) editor_selection_add(editor, entity);
 }
 
 void editor_selection_toggle(EDITOR* editor, ENTITY_HANDLE entity) {
     if (!entity_handle_is_valid(entity)) return;
+    editor->assets.is_active = false;
     for (u32 i = 0; i < editor->selection.count; ++i) {
         if (!entity_handle_equals(editor->selection.entities[i], entity)) continue;
         for (u32 j = i + 1u; j < editor->selection.count; ++j) editor->selection.entities[j - 1u] = editor->selection.entities[j];
@@ -293,21 +296,26 @@ static void layout_reset(EDITOR* editor) {
     ui_dock_init(dock);
     u32 top = 0, bottom = 0;
     if (editor->is_embedded) {
-        ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.38f, &top, &bottom);
+        // All three at once, so that assets can be dragged into the other two.
+        u32 middle = 0;
+        ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.7f, &top, &bottom);
+        ui_dock_split(dock, top, UI_AXIS_Y, 0.45f, &top, &middle);
         ui_dock_add_tab(dock, top, EDITOR_PANE_SCENE_TREE);
         ui_dock_add_tab(dock, top, EDITOR_PANE_PROJECT);
-        ui_dock_add_tab(dock, bottom, EDITOR_PANE_INSPECTOR);
-        ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
+        ui_dock_add_tab(dock, middle, EDITOR_PANE_INSPECTOR);
+        ui_dock_add_tab(dock, middle, EDITOR_PANE_CONSOLE);
+        ui_dock_add_tab(dock, bottom, EDITOR_PANE_ASSETS);
         return;
     }
     u32 left = 0, middle = 0, right = 0;
-    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.74f, &top, &bottom);
+    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.66f, &top, &bottom);
     ui_dock_split(dock, top, UI_AXIS_X, 0.18f, &left, &right);
     ui_dock_split(dock, right, UI_AXIS_X, 0.62f, &middle, &right);
     ui_dock_add_tab(dock, left, EDITOR_PANE_SCENE_TREE);
     ui_dock_add_tab(dock, left, EDITOR_PANE_PROJECT);
     ui_dock_add_tab(dock, middle, EDITOR_PANE_VIEWPORT);
     ui_dock_add_tab(dock, right, EDITOR_PANE_INSPECTOR);
+    ui_dock_add_tab(dock, bottom, EDITOR_PANE_ASSETS);
     ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
 }
 
@@ -321,12 +329,22 @@ static b8 layout_is_known(const UI_DOCK_SPACE* dock) {
 
 static void layout_load(EDITOR* editor) {
     char layout[EDITOR_LAYOUT_MAX];
-    if (!editor_layout_load(&editor->project, editor->is_embedded, layout) || !ui_dock_deserialize(&editor->dock, layout) || !layout_is_known(&editor->dock)) {
+    u32 pane_count = EDITOR_PANE_COUNT;
+    if (!editor_layout_load(&editor->project, editor->is_embedded, layout, &pane_count) || !ui_dock_deserialize(&editor->dock, layout) || !layout_is_known(&editor->dock)) {
         layout_reset(editor);
+        pane_count = EDITOR_PANE_COUNT;
+    }
+    // Panes that this editor has got since the layout was saved. Afterwards they stay closed if somebody closes them.
+    const b8 has_new = pane_count < EDITOR_PANE_COUNT;
+    for (u32 pane = pane_count; pane < EDITOR_PANE_COUNT; ++pane) {
+        const u32 console = ui_dock_find(&editor->dock, EDITOR_PANE_CONSOLE);
+        if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
+        if (console == UI_DOCK_NONE || !ui_dock_place(&editor->dock, pane, console, UI_DOCK_CENTER, 0)) ui_dock_show(&editor->dock, pane);
     }
     ycopy_memory(&editor->dock_seen, &editor->dock, sizeof(editor->dock));
     editor->layout_saved[0] = 0;
     ui_dock_serialize(&editor->dock, editor->layout_saved, sizeof(editor->layout_saved));
+    if (has_new) editor_layout_save(&editor->project, editor->is_embedded, editor->layout_saved, EDITOR_PANE_COUNT);
 }
 
 // Right after a change, so that a crash loses nothing, but not while something is dragged.
@@ -337,7 +355,7 @@ static void layout_save(EDITOR* editor) {
     ui_dock_serialize(&editor->dock, layout, sizeof(layout));
     if (strings_equal(layout, editor->layout_saved)) return;
     ycopy_memory(editor->layout_saved, layout, sizeof(layout));
-    editor_layout_save(&editor->project, editor->is_embedded, layout);
+    editor_layout_save(&editor->project, editor->is_embedded, layout, EDITOR_PANE_COUNT);
 }
 //END Layout
 
@@ -345,7 +363,7 @@ static void layout_save(EDITOR* editor) {
 // Compared by value: what is behind the end of a text can differ.
 static b8 project_is_same(const PROJECT* a, const PROJECT* b) {
     return asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && strcmp(a->name, b->name) == 0 &&
-           strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0;
+           strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0 && strcmp(a->entry_scene_path, b->entry_scene_path) == 0;
 }
 
 void editor_title_update(EDITOR* editor) {
@@ -389,6 +407,8 @@ static b8 assets_show(const PROJECT* project) {
     if (!project_path(project, "assets", assets) || !project_path(project, ".ywmaa/cache", cache)) return false;
     // Source control doesn't keep empty folders.
     if (!filesystem_exists(assets)) filesystem_folder_create(assets);
+    // Nothing may be loading: a file, or a look for new ones in the folder from before.
+    job_system_drain();
     // The cooked files are in the cache.
     return vfs_mount("cache", cache, false) && resource_system_assets_folder_set(assets);
 }
@@ -409,6 +429,9 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor->message[0] = 0;
     string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
     editor_scenes_find(editor);
+    panel_asset_browser_reset(&editor->asset_browser);
+    panel_asset_inspector_reset(&editor->asset_inspector);
+    editor_assets_project_opened(editor);
     if (!editor->is_embedded) {
         editor_game_lib_open(editor);  // first, so that the scene's components have their types
         scene_open_entry(editor);
@@ -617,6 +640,9 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_inspector_init(&editor->inspector_panel);
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
+    editor_assets_init(editor);
+    panel_asset_browser_init(&editor->asset_browser);
+    panel_asset_inspector_init(&editor->asset_inspector);
     layout_reset(editor);
     events_listen(editor, true);
     if (!editor->is_embedded) {
@@ -643,6 +669,9 @@ void editor_destroy(EDITOR* editor) {
     panel_inspector_destroy(&editor->inspector_panel);
     panel_viewport_destroy(&editor->viewport);
     editor_gizmo_destroy(&editor->gizmo);
+    panel_asset_inspector_destroy(&editor->asset_inspector);
+    panel_asset_browser_destroy(&editor->asset_browser);
+    editor_assets_destroy(editor);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -669,6 +698,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_SCENE_TREE) panel_scene_tree_build(editor);
     else if (pane == EDITOR_PANE_INSPECTOR) panel_inspector_build(editor);
     else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
+    else if (pane == EDITOR_PANE_ASSETS) panel_asset_browser_build(editor);
 }
 
 static void menus_build(EDITOR* editor) {
@@ -715,11 +745,17 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_key("redo", text, &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_REDO_2, .shortcut = "Ctrl+Shift+Z", .is_disabled = !redo_label})) editor_redo(editor);
 
         ui_separator(0);
-        if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = editor->selection.count != 1u})) {
-            editor_selection_rename_begin(editor);
+        // Of what was chosen last: assets or entities.
+        const b8 has_assets = editor->assets.is_active;
+        const u32 count = has_assets ? editor_assets_selected_count(editor) : editor->selection.count;
+        const b8 is_fixed = has_assets && !editor->assets.can_change;
+        if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = count != 1u || is_fixed})) {
+            if (has_assets) panel_asset_browser_rename_begin(editor);
+            else editor_selection_rename_begin(editor);
         }
-        if (ui_menu_item_ex("Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = editor->selection.count == 0u})) {
-            editor_selection_delete(editor);
+        if (ui_menu_item_key("delete", has_assets ? "Delete..." : "Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = count == 0u || is_fixed})) {
+            if (has_assets) panel_asset_browser_delete_ask(editor);
+            else editor_selection_delete(editor);
         }
         ui_submenu_end();
     }
@@ -793,7 +829,7 @@ b8 editor_is_typing(void) {
 
 static void shortcuts_update(EDITOR* editor) {
     // A question or a file dialog has all keys.
-    if (editor->dialog || editor->scene_io.is_asking || editor->scene_io.is_asking_disk) {
+    if (editor->dialog || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser)) {
         editor->shortcut = (E_KEYS)0;
         return;
     }
@@ -815,7 +851,10 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_Z && !editor->shortcut_shift) editor_undo(editor);
         else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) editor_redo(editor);
     }
-    if (editor->scene_tree && !is_typing) {
+    if (editor->assets.is_active && !is_typing) {
+        if (input_is_key_just_pressed(KEY_F2)) panel_asset_browser_rename_begin(editor);
+        if (input_is_key_just_pressed(KEY_DELETE)) panel_asset_browser_delete_ask(editor);
+    } else if (editor->scene_tree && !is_typing) {
         if (input_is_key_just_pressed(KEY_F2) && editor->selection.count == 1u) editor_selection_rename_begin(editor);
         if (input_is_key_just_pressed(KEY_DELETE) && editor->selection.count > 0u) editor_selection_delete(editor);
     }
@@ -833,6 +872,7 @@ void editor_build(EDITOR* editor) {
     if (!editor->is_theme_set) theme_apply(editor);
     dialog_answer_take(editor);
     editor_selection_prune(editor);
+    editor_assets_update(editor);
     shortcuts_update(editor);
 
     if (editor->is_embedded) panel_viewport_game_build(editor);
@@ -863,7 +903,9 @@ void editor_build(EDITOR* editor) {
         start_screen_build(editor);
     }
     ui_panel_end();
+    if (editor->is_embedded) panel_viewport_game_drop_update(editor);
     panel_inspector_popups_build(editor);
+    if (editor->has_project) panel_asset_browser_dialogs_build(editor);
     if (!editor->is_embedded) {
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);

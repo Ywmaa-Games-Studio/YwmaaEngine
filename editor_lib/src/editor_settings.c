@@ -5,6 +5,8 @@
 #include <core/ytext.h>
 #include <io/filesystem.h>
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char* const theme_names[EDITOR_THEME_COUNT] = {"system", "light", "dark"};
@@ -71,12 +73,21 @@ static b8 local_text_save(const PROJECT* project, const char* key, const char* v
     return result;
 }
 
-b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX]) {
+static const char* panes_key(b8 is_embedded) {
+    return is_embedded ? "layout_in_game_panes" : "layout_panes";
+}
+
+b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX], u32* out_pane_count) {
+    char count[16];
+    // Before this was written, there were six.
+    *out_pane_count = local_text_load(project, panes_key(is_embedded), count, sizeof(count)) ? (u32)strtoul(count, 0, 10) : 6;
     return local_text_load(project, layout_key(is_embedded), out_layout, EDITOR_LAYOUT_MAX);
 }
 
-b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout) {
-    return local_text_save(project, layout_key(is_embedded), layout);
+b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout, u32 pane_count) {
+    char count[16];
+    snprintf(count, sizeof(count), "%u", pane_count);
+    return local_text_save(project, layout_key(is_embedded), layout) && local_text_save(project, panes_key(is_embedded), count);
 }
 
 b8 editor_view_load(const PROJECT* project, char out_view[256]) {

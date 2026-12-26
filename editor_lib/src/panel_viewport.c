@@ -3,6 +3,7 @@
 #ifdef YUI_YWMAA
 #include "editor_internal.h"
 
+#include <assets/asset_registry.h>
 #include <core/engine.h>
 #include <core/ystring.h>
 #include <math/ymath.h>
@@ -434,6 +435,63 @@ static void pointer_update(EDITOR* editor, const VIEW_POINTER* pointer, const SI
 }
 //END Input
 
+//START Dropping
+// Assets that are dragged over the picture. Shows where they would be, and puts them there.
+static void drop_update(EDITOR* editor, const UI_BOX* box, Vector2 point) {
+    EDITOR_ASSETS* assets = &editor->assets;
+    u64 dropped;
+    const b8 is_over = ui_drop_target_is_over(box, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor);
+    const b8 is_dropped = ui_drop_target(box, EDITOR_DRAG_ASSET, &dropped);
+    if (!is_over && !is_dropped) return;
+    const EDITOR_VIEW* view = &editor->viewport.view;
+    ASSET_INFO info;
+    // A material needs what is really there.
+    const b8 snaps = editor->gizmo.is_snapping != control_is_held() && !editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
+    const EDITOR_PLACE place = editor_place_find(editor, view, point, snaps);
+    if (is_dropped) {
+        Vector3 sideways = {{{view->right.x, 0.0f, view->right.z}}};
+        sideways = Vector3_length_squared(sideways) > 1e-6f ? Vector3_normalized(sideways) : (Vector3){{{1.0f, 0.0f, 0.0f}}};
+        editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, sideways);
+        editor_place_models_free(editor);
+        return;
+    }
+    assets->has_place = true;
+    assets->place = place;
+}
+
+static void place_draw(EDITOR* editor) {
+    const EDITOR_ASSETS* assets = &editor->assets;
+    const PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (!assets->has_place) return;
+    const DEBUG_LINE_STYLE style = {.color = selected_color, .width = 2.0f * state->ui_scale, .overlay = true};
+    Extents3D box;
+    Matrice4 transform;
+    ASSET_INFO info;
+    if (editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info)) {
+        if (mesh_box_get(editor, assets->place.entity, &box, &transform)) debug_box(box, &transform, &style);
+        return;
+    }
+    const f32 size = editor_view_length(&state->view, assets->place.position, 14.0f * state->ui_scale);
+    debug_circle(assets->place.position, assets->place.normal, size, &style);
+    debug_line(assets->place.position, Vector3_add(assets->place.position, Vector3_multiply_scalar(assets->place.normal, size * 1.6f)), &style);
+    if (!editor_assets_dragged_find(editor, ASSET_TYPE_MODEL, &info) || !editor_place_box_get(editor, info.id, &box)) return;
+    transform = Matrice4_translation(editor_place_stand(&assets->place, &box));
+    debug_box(box, &transform, &style);
+}
+
+void panel_viewport_game_drop_update(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (!state->is_shown || !editor->scene_tree) return;
+    const f32 left = editor_game_panel_width();
+    const UI_RECT window = ui_box_root()->rect;
+    // Only its place counts.
+    UI_BOX area = {0};
+    area.rect = (UI_RECT){left, 0.0f, window.w - left, window.h};
+    const Vector2 local = ui_box_local_pointer(&area);
+    drop_update(editor, &area, (Vector2){{{(local.x + left) * state->ui_scale, local.y * state->ui_scale}}});
+}
+//END Dropping
+
 //START Building
 static b8 tool_button(const char* key, const char* icon, const char* tip, b8 is_on) {
     const b8 is_clicked = ui_button_key(key, icon);
@@ -563,6 +621,7 @@ void panel_viewport_build(EDITOR* editor) {
             .is_down = signal.pressed};
         pointer_update(editor, &pointer, signs, sign_count);
         signs_build(editor, signs, sign_count, 0.0f, 0.0f);
+        drop_update(editor, box, pointer.point);
     } else {
         engine_request_redraw();  // its place is known after the first frame
     }
@@ -688,6 +747,7 @@ void panel_viewport_draw(EDITOR* editor) {
     // More would only be a tangle, and debug lines have a limit.
     for (u32 i = 0; i < editor->selection.count && i < 200; ++i) selected_draw(editor, editor->selection.entities[i]);
     editor_gizmo_draw(editor, &state->view, state->ui_scale);
+    place_draw(editor);
 }
 //END Lines
 #endif  // YUI_YWMAA

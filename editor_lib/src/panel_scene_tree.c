@@ -540,7 +540,7 @@ static void preset_menu_items_build(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE
 }
 
 static void scene_add_menu_build(EDITOR* editor, ENTITY_HANDLE parent) {
-    if (!editor->owns_scene || !ui_submenu_begin("Scene or Model")) return;
+    if (!editor->has_project || !ui_submenu_begin("Scene or Model")) return;
     PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
     if (!editor->dialog) editor->dialog_entity = parent;
     const char* path = editor_scene_items_build(editor, EDITOR_DIALOG_SCENE_ADD);
@@ -584,6 +584,7 @@ static void range_select(EDITOR* editor, ENTITY_HANDLE clicked) {
     const i32 lo = a < b ? a : b;
     const i32 hi = a < b ? b : a;
     editor_selection_clear(editor);
+    editor->assets.is_active = false;
     for (i32 i = lo; i <= hi; ++i) editor_selection_add(editor, state->rows[i].entity);
     editor->selection.primary = clicked;
 }
@@ -627,6 +628,10 @@ static void execute_pending_actions(EDITOR* editor) {
     if (state->pending_add[0]) {
         editor_scene_add(editor, state->pending_add, state->pending_add_parent);
         state->pending_add[0] = 0;
+    }
+    if (state->pending_drop) {
+        state->pending_drop = false;
+        editor_assets_drop(editor, state->pending_drop_parent, state->pending_drop_before, 0, (Vector3){0});
     }
 }
 
@@ -708,7 +713,7 @@ void panel_scene_tree_build(EDITOR* editor) {
 
             // Drop visual feedback.
             b8 drop_before = false;
-            if (ui_drop_target_is_over(row_box, EDITOR_DRAG_ENTITY)) {
+            if (ui_drop_target_is_over(row_box, EDITOR_DRAG_ENTITY) || (ui_drop_target_is_over(row_box, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor))) {
                 const Vector2 local = ui_box_local_pointer(row_box);
                 drop_before = local.y < row_box->rect.h * 0.25f;
                 row_box->style.border_color = accent;
@@ -855,6 +860,17 @@ void panel_scene_tree_build(EDITOR* editor) {
                 }
             }
 
+            // Scenes and models from the Asset Browser go below an entity or before it, a material on it.
+            u64 dropped_asset = 0;
+            if (ui_drop_target(row_box, EDITOR_DRAG_ASSET, &dropped_asset)) {
+                const b8 before = ui_box_local_pointer(row_box).y < row_box->rect.h * 0.25f && entity_handle_is_valid(row.parent);
+                ASSET_INFO info;
+                const b8 is_material = editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
+                state->pending_drop = true;
+                state->pending_drop_parent = before && !is_material ? row.parent : row.entity;
+                state->pending_drop_before = before && !is_material ? row.entity : ENTITY_HANDLE_INVALID;
+            }
+
             // Right-click context menu.
             if (ui_context_menu_begin("##entity_ctx", row_box)) {
                 if (ui_submenu_begin("Create Child")) {
@@ -888,7 +904,7 @@ void panel_scene_tree_build(EDITOR* editor) {
     if (empty_drop) {
         empty_drop->size[UI_AXIS_X] = UI_GROW(1);
         empty_drop->size[UI_AXIS_Y] = UI_FIXED(28.0f);
-        if (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ENTITY)) {
+        if (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ENTITY) || (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor))) {
             empty_drop->style.border_color = accent;
             empty_drop->style.border_width = 1.0f;
             empty_drop->style.background = color_lerp((Color){{{0, 0, 0, 0}}}, accent, 0.12f);
@@ -899,6 +915,11 @@ void panel_scene_tree_build(EDITOR* editor) {
             state->pending_dragged = editor_unpack_entity(dropped_id);
             state->pending_target_parent = editor->scene_root;
             state->pending_before_sibling = ENTITY_HANDLE_INVALID;
+        }
+        if (ui_drop_target(empty_drop, EDITOR_DRAG_ASSET, &dropped_id)) {
+            state->pending_drop = true;
+            state->pending_drop_parent = editor->scene_root;
+            state->pending_drop_before = ENTITY_HANDLE_INVALID;
         }
         if (ui_context_menu_begin("##tree_empty_ctx", empty_drop)) {
             preset_menu_items_build(state, editor->scene_root);

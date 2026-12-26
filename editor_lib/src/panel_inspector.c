@@ -718,44 +718,10 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
         } break;
 
         case YPROPERTY_TYPE_ASSET_ID: {
-            const ASSET_ID cur = *(const ASSET_ID*)first_val;
-            ASSET_REGISTRY* reg = resource_system_registry();
-            const u32 reg_count = reg ? asset_registry_count(reg) : 0;
-            const b8 allow_box = prop->asset_type == 0 || prop->asset_type == ASSET_TYPE_MODEL;
-            const u32 max_items = reg_count + (allow_box ? 2u : 1u);
-            const char** names = ui_frame_allocate(sizeof(const char*) * max_items);
-            ASSET_ID* ids = ui_frame_allocate(sizeof(ASSET_ID) * max_items);
-            if (!names || !ids) break;
-            u32 count = 0;
-            names[count] = "(None)";
-            ids[count++] = ASSET_ID_NONE;
-            if (allow_box) {
-                names[count] = "(Builtin Box)";
-                ids[count++] = SCENE_BOX_MESH;
-            }
-            for (u32 i = 0; i < reg_count; ++i) {
-                ASSET_INFO info;
-                if (!asset_registry_at(reg, i, &info)) continue;
-                if (prop->asset_type != 0 && info.type != (E_ASSET_TYPE)prop->asset_type) continue;
-                if (info.key && info.key[0]) continue;  // file-level assets only
-                names[count] = info.path;
-                ids[count++] = info.id;
-            }
-            i32 selected = 0;
-            for (u32 i = 0; i < count; ++i) {
-                if (asset_id_equal(ids[i], cur)) {
-                    selected = (i32)i;
-                    break;
-                }
-            }
-            if (is_mixed) selected = -1;
-            const b8 changed = ui_combo("##asset", &selected, names, count);
-            UI_BOX* box = ui_last_box();
-            if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
-            ui_accessible_name(label);
-            if (!readonly && changed && selected >= 0 && (u32)selected < count) {
-                apply_subvalue(editor, path, prop, &ids[selected], sizeof(ASSET_ID), label, false);
-            }
+            ASSET_ID id = *(const ASSET_ID*)first_val;
+            const ASSET_SLOT slot = {
+                .key = "##asset_slot", .label = label, .type = (E_ASSET_TYPE)prop->asset_type, .has_box = prop->asset_type == 0 || prop->asset_type == ASSET_TYPE_MODEL, .none = "(None)", .is_mixed = is_mixed, .is_readonly = readonly};
+            if (editor_asset_slot_build(editor, &slot, &id)) apply_subvalue(editor, path, prop, &id, sizeof(ASSET_ID), label, false);
         } break;
 
         case YPROPERTY_TYPE_ENTITY_HANDLE: {
@@ -1071,12 +1037,16 @@ static void unknown_name_add(const char* component, const char* field, void* use
 void panel_inspector_build(EDITOR* editor) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
     SCENE_TREE* tree = editor->scene_tree;
+    if (editor->assets.is_active) {
+        panel_asset_inspector_build(editor);
+        return;
+    }
     if (!tree) {
         ui_label("No scene is open.")->style.text_color = ui_theme_get()->text_muted;
         return;
     }
     if (editor->selection.count == 0u) {
-        ui_label("Select an entity to inspect.")->style.text_color = ui_theme_get()->text_muted;
+        ui_label("Select an entity or an asset.")->style.text_color = ui_theme_get()->text_muted;
         return;
     }
 

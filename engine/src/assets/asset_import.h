@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/asset_types.h"
 #include "core/uuid.h"
 #include "core/ytext.h"
 #include "defines.h"
@@ -21,7 +22,7 @@
  *     mesh:Fox = "2c3d4e5f-6071-4892-a3b4-c5d6e7e8f90a"
  *
  *     [sub_asset_overrides]  # changes to a part that stay when the model is exported again
- *     anim:Run.loop = false
+ *     mat:Fur.material = @ext(1)
  *
  * Both belong into source control, and are moved together with their file. Nothing in them depends on the computer or on
  * what is in the file apart from its parts, so an edited image or model leaves them as they are.
@@ -39,6 +40,39 @@ YAPI b8 asset_import_path(const char* asset_path, char* out_path);
  * @returns False, with an error in the log, if a file is broken. It is left alone then.
  */
 YAPI b8 asset_id_ensure(const char* asset_path, b8* out_changed);
+
+//START Settings
+typedef enum E_ASSET_SETTING {
+    ASSET_SETTING_BOOL,
+    ASSET_SETTING_NUMBER,
+    ASSET_SETTING_CHOICE,
+} E_ASSET_SETTING;
+
+/** @brief A line that can stand in the [settings] of a .import file. */
+typedef struct ASSET_SETTING {
+    const char* key;
+    E_ASSET_SETTING type;
+    /** @brief If the line is missing. For a choice the index in it. */
+    f64 default_value;
+    /** @brief Up to a 0. */
+    const char* const* choices;
+    /** @brief For editors. */
+    const char* label;
+    const char* tooltip;
+} ASSET_SETTING;
+
+/** @brief What can be set for a type of asset. The cooker (assets/asset_cooker.h) knows these. @returns 0, and a count of 0, if that is nothing. */
+YAPI const ASSET_SETTING* asset_import_settings(E_ASSET_TYPE type, u32* out_count);
+
+/** @brief The end of a key in [sub_asset_overrides] that puts another material in place of one in the model: "mat:Fur.material". */
+#define ASSET_OVERRIDE_MATERIAL ".material"
+/**
+ * @brief The material that is used in place of one in a model.
+ * @param key Of the part, "mat:Fur".
+ * @returns False if it is the one in the model.
+ */
+YAPI b8 asset_import_material_get(YTEXT* import, const char* key, YTEXT_ASSET* out_asset);
+//END Settings
 
 /** @brief Gives an asset and its parts new IDs, for a copy of another one. What refers to the old IDs then means the other. */
 YAPI b8 asset_id_renew(const char* asset_path);

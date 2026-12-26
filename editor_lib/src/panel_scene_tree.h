@@ -87,6 +87,8 @@ typedef struct PANEL_SCENE_TREE_STATE {
     ENTITY_HANDLE pending_revert;
     char pending_add[VFS_PATH_MAX];
     ENTITY_HANDLE pending_add_parent;
+    b8 pending_drop;  // of assets
+    ENTITY_HANDLE pending_drop_parent, pending_drop_before;
 
     // Add popup anchor (updated when '+' button is clicked).
     Vector2 add_popup_anchor;

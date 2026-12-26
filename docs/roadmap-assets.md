@@ -210,7 +210,7 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
   1. **Persistent arena:** engine, UI, player, global shaders.
   2. **Shared asset `YHEAP` (refcounted):** assets shared across multiple levels or streamed zones.
   3. **Level-exclusive `LINEAR_ALLOCATOR`:** assets used only by one level — one block in, one call out.
-- **Editor feedback:** Asset Browser and Inspector display per-target cost directly on import (e.g., CPU bytes, PC BC7 vs. Quest ASTC VRAM) and warn when an asset exceeds a level's budget.
+- **Editor feedback:** The Inspector shows what an asset takes on each target (done: [editor-history.md](editor-history.md#asset-browser-and-import-settings-2026-12-27)). Still open: a warning when it exceeds a level's budget.
 
 ### Boundary with Scenes, Materials & Editor
 

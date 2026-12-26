@@ -17,7 +17,7 @@ YPROPERTY_STRUCT(NAME_COMP, ((NAME_COMP){0}),
 
 YPROPERTY_STRUCT(MESH_INSTANCE_COMP, ((MESH_INSTANCE_COMP){0}),
     YPROPERTY_ASSET_ID(MESH_INSTANCE_COMP, mesh, YPROP_ALL, .asset_type = ASSET_TYPE_MODEL),
-    YPROPERTY_ASSET_ID(MESH_INSTANCE_COMP, material_override, YPROP_ALL, .asset_type = ASSET_TYPE_MATERIAL, .tooltip = "Instead of the model's own material"),
+    YPROPERTY_ASSET_ID(MESH_INSTANCE_COMP, material_override, YPROP_ALL, .asset_type = ASSET_TYPE_MATERIAL, .tooltip = "Instead of the material of the model's first part"),
     YPROPERTY_BOOL(MESH_INSTANCE_COMP, is_hidden, YPROP_ALL, .label = "Hidden"));
 
 YPROPERTY_STRUCT(DIRECTIONAL_LIGHT_COMP, DIRECTIONAL_LIGHT_COMP_DEFAULT,

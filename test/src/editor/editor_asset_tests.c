@@ -1,0 +1,559 @@
+#ifdef YUI_YWMAA
+// The Asset Browser and the Inspector for assets, with real files in a project of their own.
+#include "editor_asset_tests.h"
+#include "../expect.h"
+#include "../test_manager.h"
+
+#include <assets/asset_import.h>
+#include <assets/asset_registry.h>
+#include <core/event.h>
+#include <core/ymemory.h>
+#include <core/yname.h>
+#include <core/ystring.h>
+#include <data_structures/darray.h>
+#include <editor_internal.h>
+#include <io/file_watch.h>
+#include <io/filesystem.h>
+#include <io/vfs.h>
+#include <math/ymath.h>
+#include <platform/platform.h>
+#include <renderer/camera.h>
+#include <scene/scene_file.h>
+#include <scene/scene_inherit.h>
+#include <systems/asset_system.h>
+#include <systems/job_system.h>
+#include <systems/resource_system.h>
+#include <ui/ui_core.h>
+#include <ui/ui_widgets.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#define FOLDER ".zig-cache/editor_asset_test"
+#define MAIN "res://scenes/main.y_scene"
+#define LAMP "res://scenes/lamp.y_scene"
+#define CRATE "res://models/crate.obj"
+#define RED "res://materials/red.y_material"
+
+static const char main_text[] =
+    "!version = 1\nid = \"21111111-0000-4000-8000-000000000001\"\n\n"
+    "[ext_resource]\n"
+    "1 = { id = \"21111111-0000-4000-8000-000000000002\", path = \"res://scenes/lamp.y_scene\" }\n"
+    "2 = { id = \"21111111-0000-4000-8000-000000000003\", path = \"res://models/crate.obj\" }\n\n"
+    "[entity id=\"1\" name=\"Main\"]\nTransform = {}\n\n"
+    "[entity id=\"e5\" name=\"Lamp\" parent=\"1\" instance=@ext(1)]\n\n"
+    "[entity id=\"e6\" name=\"Crate\" parent=\"1\"]\nMeshInstance = { mesh = @ext(2) }\nTransform = { position = [0.0, 1.0, 0.0] }\n";
+static const char lamp_text[] =
+    "!version = 1\nid = \"21111111-0000-4000-8000-000000000002\"\n\n[entity id=\"1\" name=\"Lamp\"]\nPointLight = { range = 5.0 }\nTransform = {}\n";
+static const char crate_text[] =
+    "mtllib crate.mtl\nv -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nusemtl Wood\n"
+    "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+// Written by hand in a way that the editor wouldn't.
+static const char crate_import[] =
+    "# A crate\n!version = 1\nid   =   \"21111111-0000-4000-8000-000000000003\"\nimporter = \"obj\"\ntype = \"model\"\n\n"
+    "[settings]\nscale = 1.0   # as it is\n\n[sub_assets]\n%s";
+static const char red_text[] = "!version = 1\nid = \"21111111-0000-4000-8000-000000000004\"\ntype = \"PBR\"\n";
+
+typedef struct TEST_ASSETS {
+    EDITOR* editor;
+    UI_CONTEXT ui;
+    void* states[4];
+} TEST_ASSETS;
+
+static void* system_start(b8 (*init)(u64*, void*, void*), void* config) {
+    u64 size = 0;
+    init(&size, 0, config);
+    void* state = yallocate_aligned(size ? size : 1, 64, MEMORY_TAG_ENGINE);
+    yzero_memory(state, size);
+    return init(&size, state, config) ? state : 0;
+}
+
+static void remove_entry(const char* name, b8 is_folder, void* user) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", (const char*)user, name);
+    if (is_folder) filesystem_list(path, remove_entry, path);
+    filesystem_remove(path);
+}
+
+static b8 text_write(const char* path, const char* text) {
+    return filesystem_create_parent_folders(path) && filesystem_write_file(path, text, strlen(text));
+}
+
+static b8 text_is(const char* path, const char* text) {
+    u64 size = 0;
+    char* bytes = filesystem_exists(path) ? filesystem_read_file(path, &size) : 0;
+    const b8 is_same = bytes && size == strlen(text) && memcmp(bytes, text, size) == 0;
+    if (bytes) yfree(bytes);
+    return is_same;
+}
+
+static b8 text_has(const char* path, const char* part) {
+    u64 size = 0;
+    char* bytes = filesystem_exists(path) ? filesystem_read_file(path, &size) : 0;
+    const b8 has = bytes && strstr(bytes, part);
+    if (bytes) yfree(bytes);
+    return has;
+}
+
+static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
+    (void)user_data;
+    (void)max_width;
+    return (Vector2){{{(f32)desc->length * 8.0f, 18.0f}}};
+}
+
+static b8 begin(TEST_ASSETS* test) {
+    *test = (TEST_ASSETS){0};
+    if (!yname_system_init()) return false;
+    filesystem_list(FOLDER, remove_entry, FOLDER);
+    b8 ok = text_write(FOLDER "/assets/scenes/main.y_scene", main_text) && text_write(FOLDER "/assets/scenes/lamp.y_scene", lamp_text) &&
+            text_write(FOLDER "/assets/models/crate.obj", crate_text) && text_write(FOLDER "/assets/materials/red.y_material", red_text) &&
+            text_write(FOLDER "/assets/models/crate.mtl", "newmtl Wood\nKd 1 0 0\n");
+    char import[1024];
+    snprintf(import, sizeof(import), crate_import, "");
+    ok = ok && text_write(FOLDER "/assets/models/crate.obj.import", import) && vfs_mount("cache", FOLDER "/cache", false);
+    if (!ok) return false;
+    test->states[0] = system_start(event_system_init, 0);
+    test->states[1] = system_start(resource_system_init, &(RESOURCE_SYSTEM_CONFIG){.max_loader_count = 16, .asset_base_path = FOLDER "/assets"});
+    test->states[2] = system_start(job_system_init, &(JOB_SYSTEM_CONFIG){.frame_worker_count = 1, .io_worker_count = 1});
+    test->states[3] = system_start(asset_system_init, 0);
+    for (u32 i = 0; i < 4; ++i) if (!test->states[i]) return false;
+
+    EDITOR* editor = test->editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
+    memset(editor, 0, sizeof(EDITOR));
+    snprintf(editor->project.folder, sizeof(editor->project.folder), "%s", FOLDER);
+    snprintf(editor->project.entry_scene_path, sizeof(editor->project.entry_scene_path), "%s", MAIN);
+    editor->project_saved = editor->project;
+    editor->has_project = editor->is_open = true;
+    panel_scene_tree_init(&editor->scene_tree_panel);
+    panel_inspector_init(&editor->inspector_panel);
+    panel_viewport_init(&editor->viewport, 0, 0);
+    editor_gizmo_init(&editor->gizmo);
+    editor_assets_init(editor);
+    panel_asset_browser_init(&editor->asset_browser);
+    panel_asset_inspector_init(&editor->asset_inspector);
+    ui_dock_init(&editor->dock);
+    ui_dock_add_tab(&editor->dock, editor->dock.root, EDITOR_PANE_ASSETS);
+    ui_context_create(&(UI_CONFIG){.measure_text = measure_text, .default_backend = UI_BACKEND_RENDERED}, &test->ui);
+    ui_context_set_current(&test->ui);
+    asset_registry_scan(resource_system_registry(), true, 0);
+    editor->assets.can_change = editor->assets.can_import = true;
+    return true;
+}
+
+static void end(TEST_ASSETS* test) {
+    EDITOR* editor = test->editor;
+    editor_scene_close(editor);
+    editor_scene_io_destroy(editor);
+    editor_selection_destroy(editor);
+    panel_scene_tree_destroy(&editor->scene_tree_panel);
+    panel_inspector_destroy(&editor->inspector_panel);
+    panel_viewport_destroy(&editor->viewport);
+    editor_gizmo_destroy(&editor->gizmo);
+    panel_asset_inspector_destroy(&editor->asset_inspector);
+    panel_asset_browser_destroy(&editor->asset_browser);
+    editor_assets_destroy(editor);
+    editor_scenes_clear(editor);
+    ui_context_destroy(&test->ui);
+    yfree(editor);
+    job_system_drain();
+    asset_system_shutdown(test->states[3]);
+    job_system_shutdown(test->states[2]);
+    resource_system_shutdown(test->states[1]);
+    event_system_shutdown(test->states[0]);
+    file_watch_stop();
+    vfs_unmount("cache");
+    for (u32 i = 0; i < 4; ++i) yfree(test->states[i]);
+}
+
+static void frame(TEST_ASSETS* test) {
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1280.0f, 720.0f);
+    editor_assets_update(test->editor);
+    UI_BOX* row = ui_row_begin("all");
+    row->size[UI_AXIS_X] = row->size[UI_AXIS_Y] = UI_GROW(1);
+    static const char* const keys[] = {"tree", "inspector", "assets"};
+    for (u32 i = 0; i < 3; ++i) {
+        UI_BOX* column = ui_column_begin(keys[i]);
+        column->size[UI_AXIS_X] = UI_GROW(1);
+        column->size[UI_AXIS_Y] = UI_GROW(1);
+        if (i == 0) panel_scene_tree_build(test->editor);
+        else if (i == 1) panel_inspector_build(test->editor);
+        else panel_asset_browser_build(test->editor);
+        ui_column_end();
+    }
+    ui_row_end();
+    panel_asset_browser_dialogs_build(test->editor);
+    editor_scene_io_build(test->editor);
+    ui_end_frame();
+}
+
+static void work_wait(void) {
+    for (u32 i = 0; i < 5; ++i) {
+        asset_system_update();
+        job_system_drain();
+    }
+}
+
+// As if every watched file was reported.
+static void changes_take(TEST_ASSETS* test) {
+    EDITOR_SCENE_IO* io = &test->editor->scene_io;
+    for (u32 i = 0; i < io->file_count; ++i) editor_scene_file_changed(test->editor, io->files[i].watch);
+    frame(test);
+}
+
+static ENTITY_HANDLE named(const EDITOR* editor, const char* name) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    for (ENTITY_HANDLE e = editor->scene_root; entity_handle_is_valid(e); e = scene_tree_next(tree, editor->scene_root, e)) {
+        const NAME_COMP* found = yworld_get(tree->world, e, tree->name);
+        if (found && strcmp(yname_string(found->name), name) == 0) return e;
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+static u32 entity_count(const EDITOR* editor) {
+    YWORLD_STATS stats;
+    yworld_stats(editor->scene_tree->world, &stats);
+    return stats.entity_count;
+}
+
+static void drag(EDITOR* editor, const char* path) {
+    char** dragged = editor->assets.dragged;
+    for (u32 i = 0; i < darray_length(dragged); ++i) string_free(dragged[i]);
+    darray_clear(dragged);
+    char* copy = string_duplicate(path);
+    darray_push(editor->assets.dragged, copy);
+}
+
+static ASSET_ID id_of(const char* path) {
+    ASSET_INFO info;
+    return asset_registry_find(resource_system_registry(), path, "", &info) ? info.id : ASSET_ID_NONE;
+}
+
+static b8 row_is(const EDITOR* editor, u32 row, const char* path) {
+    const PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    return row < darray_length(state->rows) && strcmp(state->texts + state->rows[row].path, path) == 0;
+}
+
+static u8 folders_are_shown(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    frame(&test);
+    expect_should_be(3, darray_length(state->rows));
+    expect_to_be_true(row_is(editor, 0, "res://materials") && row_is(editor, 1, "res://models") && row_is(editor, 2, "res://scenes"));
+    expect_should_be(4, darray_length(state->folders));
+    // The lists are only made when something changed.
+    state->file_count = 1000;
+    frame(&test);
+    expect_should_be(1000, state->file_count);
+    panel_asset_browser_folder_open(editor, "res://scenes");
+    frame(&test);
+    expect_to_be_true(row_is(editor, 0, LAMP) && row_is(editor, 1, MAIN) && darray_length(state->rows) == 2);
+    // Everywhere, and without big and small letters.
+    snprintf(state->search, sizeof(state->search), "CRA");
+    frame(&test);
+    expect_to_be_true(darray_length(state->rows) == 1 && row_is(editor, 0, CRATE));
+    state->search[0] = 0;
+    state->filter = 1;
+    state->is_grid = true;
+    frame(&test);
+    frame(&test);
+    expect_to_be_true(darray_length(state->rows) == 2 && row_is(editor, 1, MAIN));
+
+    // A folder that is ignored isn't there, and one that is gone isn't shown anymore.
+    panel_asset_browser_folder_open(editor, "res://materials");
+    expect_to_be_true(text_write("res://scenes/.yignore", "") && text_write("res://materials/.yignore", ""));
+    asset_system_look(true);
+    work_wait();
+    frame(&test);
+    expect_to_be_true(strcmp(state->folder, "res://") == 0);
+    expect_to_be_true(darray_length(state->rows) == 1 && row_is(editor, 0, "res://models"));
+    end(&test);
+    return true;
+}
+
+static u8 open_scenes_follow_files(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    EDITOR_SCENE_IO* io = &editor->scene_io;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    expect_to_be_true(panel_scene_tree_rename_commit(editor, named(editor, "Crate"), "Box"));
+    expect_to_be_true(editor_scene_is_unsaved(editor));
+    const ENTITY_HANDLE box = named(editor, "Box");
+
+    // The model that it uses gets another name. The scene's file is corrected, and nobody asks about it.
+    editor_assets_select(editor, CRATE);
+    panel_asset_browser_rename_begin(editor);
+    expect_to_be_true(strcmp(editor->asset_browser.rename_text, "crate") == 0);
+    panel_asset_browser_rename_commit(editor, "chest.obj");  // With the ending, which isn't doubled.
+    expect_to_be_true(filesystem_exists("res://models/chest.obj") && filesystem_exists("res://models/chest.obj.import") && !filesystem_exists(CRATE));
+    expect_to_be_true(text_has(MAIN, "path = \"res://models/chest.obj\""));
+    expect_to_be_true(editor_assets_is_selected(editor, "res://models/chest.obj"));
+    changes_take(&test);
+    expect_to_be_true(!io->is_asking_disk && editor_scene_is_unsaved(editor) && yworld_is_alive(editor->scene_tree->world, box));
+    const MESH_INSTANCE_COMP* mesh = yworld_get(editor->scene_tree->world, box, editor->scene_tree->mesh_instance);
+    expect_to_be_true(asset_id_equal(mesh->mesh, id_of("res://models/chest.obj")));
+
+    // The folder that the scene itself and the one in it are in.
+    editor_assets_select(editor, "res://scenes");
+    panel_asset_browser_rename_begin(editor);
+    panel_asset_browser_rename_commit(editor, "levels");
+    expect_to_be_true(strcmp(io->path, "res://levels/main.y_scene") == 0);
+    expect_to_be_true(strcmp(editor->project.entry_scene_path, "res://levels/main.y_scene") == 0);
+    expect_to_be_true(strcmp(scene_instance_path(editor->scene_tree, editor->scene_root, named(editor, "Lamp")), "res://levels/lamp.y_scene") == 0);
+    changes_take(&test);
+    expect_to_be_true(!io->is_asking_disk && yworld_is_alive(editor->scene_tree->world, box));
+    // Undo is still there, and saving goes to the new place.
+    expect_to_be_true(editor_undo(editor) && !editor_scene_is_unsaved(editor) && editor_redo(editor));
+    editor_request(editor, EDITOR_REQUEST_SAVE, 0);
+    frame(&test);
+    expect_to_be_true(!io->is_asking_disk && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(text_has("res://levels/main.y_scene", "name=\"Box\"") && text_has("res://levels/main.y_scene", "path = \"res://levels/lamp.y_scene\""));
+    expect_to_be_false(filesystem_exists(MAIN));
+
+    // What another program changed before is still asked about.
+    expect_to_be_true(panel_scene_tree_rename_commit(editor, box, "Mine"));
+    expect_to_be_true(text_write("res://levels/main.y_scene", main_text));
+    editor_assets_select(editor, "res://levels");
+    panel_asset_browser_rename_begin(editor);
+    panel_asset_browser_rename_commit(editor, "places");
+    changes_take(&test);
+    expect_to_be_true(io->is_asking_disk);
+    io->is_asking_disk = false;
+
+    // Names that can't be, and those that are taken.
+    editor_assets_select(editor, "res://places");
+    panel_asset_browser_rename_begin(editor);
+    panel_asset_browser_rename_commit(editor, "a/b");
+    panel_asset_browser_rename_begin(editor);
+    panel_asset_browser_rename_commit(editor, "models");
+    expect_to_be_true(filesystem_exists("res://places/main.y_scene") && !editor->asset_browser.is_asking_move);
+
+    // Into another folder by dragging, and not into itself.
+    drag(editor, "res://models");
+    panel_asset_browser_move_dragged(editor, "res://models");
+    panel_asset_browser_move_dragged(editor, "res://places");
+    expect_to_be_true(filesystem_exists("res://places/models/chest.obj.import"));
+    expect_to_be_true(asset_id_is_valid(id_of("res://places/models/chest.obj")));
+    end(&test);
+    return true;
+}
+
+static u8 import_settings_are_kept(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_INSPECTOR_STATE* state = &editor->asset_inspector;
+    // The parts of the model got their IDs, and a person wrote the rest again as they like it.
+    ASSET_INFO part;
+    char parts[128], id[64], text[1024];
+    expect_to_be_true(asset_registry_find(resource_system_registry(), CRATE, "mat:Wood", &part));
+    const u32 count = asset_registry_count(resource_system_registry());
+    char all[512] = "";
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO info;
+        if (!asset_registry_at(resource_system_registry(), i, &info) || !info.key[0]) continue;
+        asset_id_to_string(info.id, id);
+        snprintf(parts, sizeof(parts), strchr(info.key, '#') ? "\"%s\" = \"%s\"\n" : "%s = \"%s\"\n", info.key, id);
+        strncat(all, parts, sizeof(all) - strlen(all) - 1);
+    }
+    snprintf(text, sizeof(text), crate_import, all);
+    expect_to_be_true(text_write(CRATE ".import", text));
+    asset_registry_scan(resource_system_registry(), true, 0);
+
+    editor_assets_select(editor, CRATE);
+    frame(&test);
+    work_wait();
+    frame(&test);
+    expect_to_be_true(state->is_known && state->has_pc && state->has_quest);
+    expect_to_be_true(state->pc.gpu_vertex_bytes > 0 && state->pc.gpu_vertex_bytes == state->quest.gpu_vertex_bytes);
+    expect_to_be_true(strcmp(state->users[0], MAIN) == 0 && darray_length(state->users) == 1);
+    expect_to_be_true(text_is(CRATE ".import", text));
+
+    // Changed and changed back: there is nothing to write, not even in another form.
+    panel_asset_inspector_setting_set(state, "scale", 2.0);
+    expect_to_be_true(panel_asset_inspector_is_changed(state) && text_is(CRATE ".import", text));
+    panel_asset_inspector_setting_set(state, "scale", 1.0);
+    expect_to_be_false(panel_asset_inspector_is_changed(state));
+    panel_asset_inspector_material_set(state, "mat:Wood", id_of(RED));
+    panel_asset_inspector_revert(state);
+    expect_to_be_true(panel_asset_inspector_import(editor));
+    work_wait();
+    frame(&test);
+    expect_to_be_true(asset_system_import_state(id_of(CRATE)) == ASSET_IMPORT_DONE);
+    expect_to_be_true(text_is(CRATE ".import", text));
+
+    // Several changes wait for one import.
+    const ASSET_MEMORY_FOOTPRINT before = state->pc;
+    Extents3D box;
+    expect_to_be_true(editor_place_box_get(editor, id_of(CRATE), &box) && box.max.x == 1.0f);
+    panel_asset_inspector_setting_set(state, "scale", 3.0);
+    panel_asset_inspector_setting_set(state, "separate_parts", 1.0);
+    panel_asset_inspector_material_set(state, "mat:Wood", id_of(RED));
+    // They wait also while something else is looked at.
+    editor_assets_select(editor, RED);
+    frame(&test);
+    expect_to_be_true(state->type == ASSET_TYPE_MATERIAL && !panel_asset_inspector_is_changed(state));
+    editor_assets_select(editor, CRATE);
+    frame(&test);
+    expect_to_be_true(panel_asset_inspector_setting_get(state, "scale") == 3.0);
+    expect_to_be_true(panel_asset_inspector_import(editor));
+    expect_to_be_true(text_has(CRATE ".import", "scale = 3.0") && text_has(CRATE ".import", "separate_parts = true") && text_has(CRATE ".import", "mat:Wood.material = @ext("));
+    expect_to_be_true(text_has(CRATE ".import", all));
+    work_wait();
+    frame(&test);
+    expect_to_be_false(panel_asset_inspector_is_changed(state));
+    expect_to_be_true(asset_system_import_state(id_of(CRATE)) == ASSET_IMPORT_DONE && state->pc.gpu_vertex_bytes == before.gpu_vertex_bytes);
+    editor_place_models_free(editor);
+    expect_to_be_true(editor_place_box_get(editor, id_of(CRATE), &box) && box.max.x == 3.0f);
+    editor_assets_select(editor, RED);
+    frame(&test);
+    expect_to_be_true(strcmp(state->users[0], CRATE) == 0);
+
+    // The default needs no line.
+    editor_assets_select(editor, CRATE);
+    frame(&test);
+    panel_asset_inspector_setting_set(state, "scale", 1.0);
+    panel_asset_inspector_setting_set(state, "separate_parts", 0.0);
+    panel_asset_inspector_material_set(state, "mat:Wood", ASSET_ID_NONE);
+    expect_to_be_true(panel_asset_inspector_import(editor));
+    expect_to_be_true(!text_has(CRATE ".import", "scale") && !text_has(CRATE ".import", "separate_parts") && !text_has(CRATE ".import", ".material"));
+    expect_to_be_true(text_has(CRATE ".import", all));
+    work_wait();
+    end(&test);
+    return true;
+}
+
+static u8 assets_are_dropped(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    SCENE_TREE* tree = editor->scene_tree;
+    expect_to_be_true(asset_system_import(id_of(CRATE), false));
+    work_wait();
+    const u32 count = entity_count(editor);
+    const ENTITY_HANDLE crate = named(editor, "Crate"), lamp = named(editor, "Lamp");
+
+    // Into the Scene Tree, in front of another entity.
+    drag(editor, LAMP);
+    editor_assets_select(editor, LAMP);
+    expect_to_be_true(editor_assets_drop(editor, editor->scene_root, lamp, 0, Vector3_zero()));
+    expect_should_be(count + 1, entity_count(editor));
+    expect_to_be_true(editor->selection.count == 1 && !editor->assets.is_active);
+    const HIERARCHY_COMP* links = yworld_get(tree->world, editor->selection.primary, tree->hierarchy);
+    expect_to_be_true(entity_handle_equals(links->next_sibling, lamp) && entity_handle_equals(links->parent, editor->scene_root));
+    // One step.
+    expect_to_be_true(editor_undo(editor));
+    expect_should_be(count, entity_count(editor));
+    expect_to_be_true(editor_redo(editor) && entity_count(editor) == count + 1 && editor_undo(editor));
+    // A scene can't be in itself.
+    drag(editor, MAIN);
+    expect_to_be_false(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, 0, Vector3_zero()));
+    expect_should_be(count, entity_count(editor));
+
+    // Into the Viewport, straight down: on the crate, which is 2 high around 1.
+    scene_tree_update(tree);
+    Camera camera = camera_create();
+    camera_position_set(&camera, (Vector3){{{0.2f, 10.0f, 0.1f}}});
+    camera_rotation_euler_set(&camera, (Vector3){{{deg_to_rad(-89.0f), 0.0f, 0.0f}}});
+    camera_lens_set(&camera, deg_to_rad(60.0f), 0.05f, 1000.0f);
+    const EDITOR_VIEW view = editor_view_create(&camera, (Vector2){{{800.0f, 600.0f}}});
+    EDITOR_PLACE place = editor_place_find(editor, &view, (Vector2){{{400.0f, 300.0f}}}, false);
+    expect_to_be_true(entity_handle_equals(place.entity, crate));
+    expect_float_to_be(2.0f, place.position.y);
+    expect_float_to_be(1.0f, place.normal.y);
+    drag(editor, CRATE);
+    expect_to_be_true(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, Vector3_zero()));
+    const TRANSFORM_COMP* transform = yworld_get(tree->world, editor->selection.primary, tree->transform);
+    // On it and not in it.
+    expect_float_to_be(3.0f, transform->position.y);
+    expect_float_to_be(0.2f, transform->position.x);
+    expect_to_be_true(editor_undo(editor) && entity_count(editor) == count);
+    // At a wall it stands before it, if there is room.
+    const Extents3D box = {.min = {{{-1.0f, -1.0f, -1.0f}}}, .max = {{{1.0f, 1.0f, 1.0f}}}};
+    EDITOR_PLACE wall = {.position = {{{0.0f, 1.0f, -5.0f}}}, .normal = {{{0.0f, 0.0f, 1.0f}}}, .room = 5.0f};
+    expect_float_to_be(-4.0f, editor_place_stand(&wall, &box).z);
+    wall.room = 0.5f;
+    expect_float_to_be(-5.0f, editor_place_stand(&wall, &box).z);
+    // Beside it is the ground, in steps of half a unit.
+    place = editor_place_find(editor, &view, (Vector2){{{690.0f, 300.0f}}}, true);
+    expect_to_be_false(entity_handle_is_valid(place.entity));
+    expect_float_to_be(0.0f, place.position.y);
+    expect_to_be_true(place.position.x > 1.0f && place.position.x * 2.0f == (f32)(i32)(place.position.x * 2.0f));
+
+    // A material goes on what was hit.
+    drag(editor, RED);
+    place.entity = crate;
+    expect_to_be_true(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, Vector3_zero()));
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, crate, tree->mesh_instance);
+    expect_to_be_true(asset_id_equal(mesh->material_override, id_of(RED)));
+    expect_to_be_true(editor_undo(editor));
+    mesh = yworld_get(tree->world, crate, tree->mesh_instance);
+    expect_to_be_false(asset_id_is_valid(mesh->material_override));
+    place.entity = ENTITY_HANDLE_INVALID;
+    expect_to_be_false(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, Vector3_zero()));
+    expect_to_be_false(editor_scene_is_unsaved(editor));
+    end(&test);
+    return true;
+}
+
+static u8 twins_get_own_ids(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    const ASSET_ID crate = id_of(CRATE), lamp = id_of(LAMP);
+    // Copied by another program, a model and a scene.
+    u64 size = 0;
+    char* import = filesystem_read_file(CRATE ".import", &size);
+    platform_sleep(20);
+    expect_to_be_true(text_write("res://models/a crate.obj", crate_text) && text_write("res://models/a crate.obj.import", import) && text_write("res://scenes/lamp copy.y_scene", lamp_text));
+    yfree(import);
+    asset_system_look(true);
+    work_wait();
+    panel_asset_browser_folder_open(editor, "res://models");
+    frame(&test);
+    expect_to_be_true(state->conflict_count > 1 && darray_length(state->rows) == 2);
+    panel_asset_browser_twins_ask(editor);
+    // Files, not each of their parts. The newer ones are the copies.
+    expect_should_be(2, darray_length(state->twins));
+    frame(&test);
+    panel_asset_browser_twins_fix(editor);
+    frame(&test);
+    expect_should_be(0, state->conflict_count);
+    expect_to_be_true(asset_id_equal(crate, id_of(CRATE)) && asset_id_equal(lamp, id_of(LAMP)));
+    const ASSET_ID other = id_of("res://models/a crate.obj");
+    expect_to_be_true(asset_id_is_valid(other) && !asset_id_equal(other, crate) && asset_id_is_valid(id_of("res://scenes/lamp copy.y_scene")));
+
+    // What uses them is said before they are deleted.
+    panel_asset_browser_folder_new(editor);
+    expect_to_be_true(filesystem_exists("res://models/New Folder") && editor->asset_browser.rename_path[0]);
+    panel_asset_browser_rename_commit(editor, "old");
+    expect_to_be_true(filesystem_exists("res://models/old"));
+    editor_assets_select(editor, CRATE);
+    editor_assets_select_add(editor, "res://models/old");
+    panel_asset_browser_delete_ask(editor);
+    expect_to_be_true(state->is_asking_delete && darray_length(state->delete_users) == 1 && strstr(state->delete_users[0], "scenes/main.y_scene"));
+    frame(&test);
+    // Not into the trash of who runs the tests.
+    expect_to_be_true(editor_assets_remove(editor, (const char* const*)state->delete_paths, (u32)darray_length(state->delete_paths), false));
+    state->is_asking_delete = false;
+    frame(&test);
+    expect_to_be_true(!filesystem_exists(CRATE) && !filesystem_exists(CRATE ".import") && !filesystem_exists("res://models/old"));
+    expect_to_be_true(darray_length(state->rows) == 1 && !asset_id_is_valid(id_of(CRATE)));
+    end(&test);
+    return true;
+}
+
+void editor_asset_register_tests(void) {
+    test_manager_register_test(folders_are_shown, "Asset Browser: folders, files, search and filters, without what is ignored");
+    test_manager_register_test(open_scenes_follow_files, "Asset Browser: files are renamed and moved while the open scene uses them");
+    test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");
+    test_manager_register_test(assets_are_dropped, "Asset Browser: scenes, models and materials are dropped into the scene, with undo");
+    test_manager_register_test(twins_get_own_ids, "Asset Browser: copies get their own IDs, and what uses an asset is said before it is deleted");
+}
+#endif  // YUI_YWMAA

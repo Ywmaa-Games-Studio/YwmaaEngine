@@ -55,6 +55,8 @@ void panel_viewport_scene_close(struct EDITOR* editor);
 void panel_viewport_build(struct EDITOR* editor);
 /** @brief The same for a game's own view, before the editor's panel. */
 void panel_viewport_game_build(struct EDITOR* editor);
+/** @brief Takes assets that are dropped on the game's view, after all panels, which are in front of it. */
+void panel_viewport_game_drop_update(struct EDITOR* editor);
 /** @brief The buttons for the tools, a row. */
 void panel_viewport_tools_build(struct EDITOR* editor);
 /** @brief Adds the lines of this frame, after the scene tree's update. */

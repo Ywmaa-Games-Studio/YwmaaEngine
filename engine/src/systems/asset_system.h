@@ -119,6 +119,31 @@ void asset_system_part_reload(ASSET_HANDLE handle);
 /** @brief Whether changed files are noticed here. */
 YAPI b8 asset_system_is_watching(void);
 
+/**
+ * @brief Looks for files that are new, moved or gone, on a worker thread. Only files that changed are read. Those that are loaded are
+ * noticed without it, so this is for editors: when their window gets the focus, for example. Does nothing where files don't change.
+ * @param write_ids New files get their IDs (assets/asset_import.h).
+ */
+YAPI void asset_system_look(b8 write_ids);
+YAPI b8 asset_system_is_looking(void);
+
+typedef enum E_ASSET_IMPORT {
+    ASSET_IMPORT_NONE,  // Nobody asked for it yet.
+    ASSET_IMPORT_RUNNING,
+    ASSET_IMPORT_DONE,
+    ASSET_IMPORT_FAILED,  // The log says why. What was there before stays.
+} E_ASSET_IMPORT;
+
+/**
+ * @brief Cooks a model or a texture on a worker thread, if something changed.
+ * @param id The asset or a part of it.
+ * @param is_reload Loads it again after that wherever it is used, also if nothing changed. Works for all kinds.
+ * @returns False if it is unknown, or can't be cooked here: in apps and in programs without importers.
+ */
+YAPI b8 asset_system_import(ASSET_ID id, b8 is_reload);
+/** @brief How the last asset_system_import() of an asset goes. */
+YAPI E_ASSET_IMPORT asset_system_import_state(ASSET_ID id);
+
 typedef struct ASSET_USE {
     ASSET_HANDLE handle;
     u32 kind;

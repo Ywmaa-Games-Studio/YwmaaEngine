@@ -13,6 +13,7 @@ void test_manager_init(void);
 // processes can share the work. False, and nothing happens, if the argument is another one.
 b8 test_manager_part_set(const char* argument);
 
+// The variable YTEST_ONLY of the environment keeps only those with this text in their description.
 void test_manager_register_test(PFN_test, char* desc);
 
 // Registers what a function registers, together. See test_manager_part_set.

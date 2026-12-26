@@ -198,3 +198,12 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - Builds for Windows, web, Android and Quest, and for PC and Windows without importers. The web page showed Sponza in a browser and loaded everything again there.
 - On the phone (Mali-G610, Vulkan, Sponza), the old and the new version in turns, three runs of 1,200 frames each: the same picture, and a frame p50 of 25.2 to 27.1 ms before and 24.6 to 25.5 ms now. Textures load in 0.52 to 0.66 s before and 0.40 to 0.54 s now. `--stress-reload` on Vulkan and WebGPU, `--stress-swap=2` and `--stress-rebuild=2`: no errors and nothing leaked. The longest frame when assets are loaded again one by one is the sky's, 66 ms on Vulkan and 59 ms on WebGPU; all at once it is 363 and 82 ms.
 - On the Quest 3S (Vulkan, Sponza), worn, runs of 1,800 frames: both versions show the same scene in both eyes, without errors. The frame p50 was 14.5, 14.7, 15.5 and 16.8 ms before and 14.9 and 16.0 ms now. Runs of one version differ by up to 2 ms, because the view follows the head, so only a larger change would have shown. Textures load in 0.41 to 0.46 s before and 0.41 to 0.42 s now. `--stress-reload` ran once without errors: 192 ms for the longest frame when everything is loaded again at once, 64 ms for the sky alone, and 27 ms at most for any other asset.
+
+## Moving, renaming and deleting assets (2026-12-27)
+
+For the editor's [Asset Browser](editor-history.md#asset-browser-and-import-settings-2026-12-27), but without it, in [asset_files.h](../engine/src/assets/asset_files.h):
+
+- `asset_files_move` moves files and folders with their `.import` files, so IDs and references stay. The paths beside IDs in other files are corrected. Nothing is replaced, and if something fails, what was moved goes back.
+- `asset_files_users` says what uses files from outside of them, and `asset_files_remove` puts them into the system's trash.
+- **In a model's `[sub_asset_overrides]`** a material can be written as `@ext(1)`, with its ID, so it can move too. A path still works.
+- `asset_system_look` looks for changes on a worker thread, and `asset_system_import` cooks one asset there.

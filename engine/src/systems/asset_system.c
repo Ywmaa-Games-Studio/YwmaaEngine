@@ -1,6 +1,7 @@
 #include "asset_system.h"
 
 #include "assets/asset_cooked.h"
+#include "assets/asset_cooker.h"
 #include "assets/asset_registry.h"
 #include "core/engine.h"
 #include "core/event.h"
@@ -57,6 +58,23 @@ typedef struct RUN {
     atomic_bool has_preview;
 } RUN;
 
+/** @brief A look at all files, on a worker thread. */
+typedef struct LOOK {
+    ASSET_REGISTRY* registry;
+    ASSET_SCAN* scan;  // 0 until it is done
+    u64 revision;      // Of the registry when it began.
+    b8 write_ids;
+} LOOK;
+
+/** @brief An asset that is imported again, or for the first time. */
+typedef struct IMPORT {
+    ASSET_COOKER* cooker;
+    ASSET_ID id;
+    E_ASSET_IMPORT state;
+    b8 is_reload;
+    b8 is_again;  // Somebody asked while it was running.
+} IMPORT;
+
 typedef struct ENTRY {
     u32 generation;
     u32 kind;
@@ -97,6 +115,10 @@ typedef struct ASSET_SYSTEM_STATE {
     b8 have_sources_changed;
     b8 needs_scan;
     b8 needs_reloads;
+    b8 needs_old_free;
+    b8 needs_ids;       // The next look gives new files their IDs.
+    LOOK* look;         // 0 if none is running
+    IMPORT** imports;   // darray. They stay, with how it went
     atomic_uint previews_shown;
     u32 previews_seen;
 } ASSET_SYSTEM_STATE;
@@ -422,7 +444,7 @@ static void load_ended(RUN* run, b8 is_loaded) {
     }
     run_free(run);
     // Its file has changed again meanwhile.
-    if (entry->needs_reload && !state_ptr->needs_scan) load_start(index);
+    if (entry->needs_reload && !state_ptr->needs_scan && !state_ptr->look) load_start(index);
     revision_bump();
 }
 
@@ -651,6 +673,138 @@ b8 asset_system_place_get(u32 place, ASSET_USE* out_use) {
 }
 //END Using assets
 
+//START Looking for files, and importing
+static void look_start(b8 write_ids);
+
+static b8 look_run(void* params, void* result) {
+    LOOK* look = *(LOOK**)params;
+    *(LOOK**)result = look;
+    look->scan = asset_registry_scan_prepare(look->registry, look->write_ids);
+    return true;
+}
+
+static void look_ended(void* params) {
+    LOOK* look = *(LOOK**)params;
+    if (!state_ptr || state_ptr->look != look) return;
+    state_ptr->look = 0;
+    const u64 revision = asset_registry_revision_get(look->registry);
+    if (!asset_registry_scan_apply(look->scan, 0) && revision != look->revision) {
+        // Something else changed the list meanwhile.
+        state_ptr->needs_scan = true;
+        state_ptr->needs_ids = state_ptr->needs_ids || look->write_ids;
+    }
+    state_ptr->needs_old_free = true;
+    engine_request_redraw();
+    yfree(look);
+}
+
+static void look_start(b8 write_ids) {
+    ASSET_REGISTRY* registry = resource_system_registry();
+    if (!registry) return;
+    LOOK* look = yallocate_aligned(sizeof(LOOK), 8, MEMORY_TAG_RESOURCE);
+    *look = (LOOK){.registry = registry, .revision = asset_registry_revision_get(registry), .write_ids = write_ids};
+    state_ptr->look = look;
+    job_system_submit(job_create(look_run, look_ended, look_ended, &look, sizeof(look), sizeof(look)));
+}
+
+void asset_system_look(b8 write_ids) {
+    if (!state_ptr || !asset_system_is_watching()) return;
+    state_ptr->needs_scan = true;
+    state_ptr->needs_ids = state_ptr->needs_ids || write_ids;
+    engine_request_redraw();  // it starts with the next update
+}
+
+b8 asset_system_is_looking(void) {
+    return state_ptr && (state_ptr->look || state_ptr->needs_scan);
+}
+
+static IMPORT* import_find(ASSET_ID id) {
+    const u32 count = state_ptr ? (u32)darray_length(state_ptr->imports) : 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (asset_id_equal(state_ptr->imports[i]->id, id)) return state_ptr->imports[i];
+    }
+    return 0;
+}
+
+static void import_start(IMPORT* import);
+
+static b8 import_run(void* params, void* result) {
+    IMPORT* import = *(IMPORT**)params;
+    *(IMPORT**)result = import;
+#ifdef YASSETS_COOKED_ONLY
+    return false;
+#else
+    return asset_cook(import->cooker, import->id, 0);
+#endif
+}
+
+static void import_ended(IMPORT* import, b8 is_done) {
+    if (!state_ptr) return;
+    import->state = is_done ? ASSET_IMPORT_DONE : ASSET_IMPORT_FAILED;
+    if (import->is_again) {
+        import_start(import);
+        return;
+    }
+    const u32 count = is_done && import->is_reload ? (u32)darray_length(state_ptr->entries) : 0;
+    for (u32 i = 0; i < count; ++i) {
+        const ENTRY* entry = state_ptr->entries[i];
+        if (entry->is_used && !entry->is_unloaded && asset_id_equal(entry->id, import->id)) load_start(i);
+    }
+    import->is_reload = false;
+    engine_request_redraw();
+}
+
+static void on_import_success(void* params) {
+    import_ended(*(IMPORT**)params, true);
+}
+
+static void on_import_fail(void* params) {
+    import_ended(*(IMPORT**)params, false);
+}
+
+static void import_start(IMPORT* import) {
+    import->state = ASSET_IMPORT_RUNNING;
+    import->is_again = false;
+    job_system_submit(job_create(import_run, on_import_success, on_import_fail, &import, sizeof(import), sizeof(import)));
+}
+
+b8 asset_system_import(ASSET_ID id, b8 is_reload) {
+    ASSET_COOKER* cooker = resource_system_cooker();
+    ASSET_INFO info;
+    if (!state_ptr || !cooker || !asset_registry_get(resource_system_registry(), id, &info)) return false;
+    if (info.key[0]) id = info.file_id;
+    if (info.key[0] ? !asset_registry_get(resource_system_registry(), id, &info) : false) return false;
+    if (info.type != ASSET_TYPE_MODEL && info.type != ASSET_TYPE_TEXTURE) {
+        // Those are read as they are.
+        const u32 count = is_reload ? (u32)darray_length(state_ptr->entries) : 0;
+        for (u32 i = 0; i < count; ++i) {
+            const ENTRY* entry = state_ptr->entries[i];
+            if (entry->is_used && !entry->is_unloaded && asset_id_equal(entry->id, id)) load_start(i);
+        }
+        return is_reload;
+    }
+    IMPORT* import = import_find(id);
+    if (!import) {
+        import = yallocate_aligned(sizeof(IMPORT), 8, MEMORY_TAG_RESOURCE);
+        *import = (IMPORT){.id = id};
+        darray_push(state_ptr->imports, import);
+    }
+    import->cooker = cooker;
+    import->is_reload = import->is_reload || is_reload;
+    if (import->state == ASSET_IMPORT_RUNNING) {
+        import->is_again = true;
+    } else {
+        import_start(import);
+    }
+    return true;
+}
+
+E_ASSET_IMPORT asset_system_import_state(ASSET_ID id) {
+    const IMPORT* import = import_find(id);
+    return import ? import->state : ASSET_IMPORT_NONE;
+}
+//END Looking for files, and importing
+
 //START Changes
 // Files have other places, or IDs that weren't known before.
 static void entries_refresh(void) {
@@ -749,17 +903,23 @@ void asset_system_update(void) {
         changed_sources_find();
     }
     ASSET_REGISTRY* registry = resource_system_registry();
-    // Jobs read the list of assets, which a scan replaces.
-    if (state_ptr->needs_scan && !state_ptr->run_count) {
-        state_ptr->needs_scan = false;
-        if (registry) asset_registry_scan(registry, false, 0);
+    if (state_ptr->needs_scan && !state_ptr->look) {
+        const b8 needs_ids = state_ptr->needs_ids;
+        state_ptr->needs_scan = state_ptr->needs_ids = false;
+        look_start(needs_ids);
     }
     const u64 registry_revision = registry ? asset_registry_revision_get(registry) : 0;
     if (registry_revision != state_ptr->registry_revision) {
         state_ptr->registry_revision = registry_revision;
+        state_ptr->needs_old_free = true;
         entries_refresh();
     }
-    if (state_ptr->needs_reloads && !state_ptr->needs_scan) reloads_start();
+    if (state_ptr->needs_reloads && !asset_system_is_looking()) reloads_start();
+    // Jobs may still read texts of the lists from before.
+    if (state_ptr->needs_old_free && registry && job_system_is_idle()) {
+        state_ptr->needs_old_free = false;
+        asset_registry_old_free(registry);
+    }
 }
 //END Changes
 
@@ -774,6 +934,7 @@ b8 asset_system_init(u64* memory_requirement, void* memory, void* config) {
     state_ptr->free_entries = darray_create(u32);
     state_ptr->release_list = darray_create(u32);
     state_ptr->sources = darray_create(SOURCE);
+    state_ptr->imports = darray_create(IMPORT*);
     state_ptr->revision = 1;
     for (u32 i = 0; i < BUCKET_COUNT; ++i) state_ptr->id_buckets[i] = NONE;
     ASSET_REGISTRY* registry = resource_system_registry();
@@ -798,6 +959,12 @@ void asset_system_shutdown(void* memory) {
     darray_destroy(state_ptr->free_entries);
     darray_destroy(state_ptr->release_list);
     darray_destroy(state_ptr->sources);
+    if (state_ptr->look) {
+        if (state_ptr->look->scan) asset_registry_scan_apply(state_ptr->look->scan, 0);
+        yfree(state_ptr->look);
+    }
+    for (u32 i = 0; i < darray_length(state_ptr->imports); ++i) yfree(state_ptr->imports[i]);
+    darray_destroy(state_ptr->imports);
     state_ptr = 0;
 }
 

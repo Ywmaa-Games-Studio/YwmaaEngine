@@ -194,10 +194,12 @@ static const YTEXT_TABLE* section_values(YTEXT* text, const char* name) {
     return section ? &section->values : 0;
 }
 
-static void settings_check(const char* import_path, const YTEXT_TABLE* settings, const char* what, const char* const* known, u32 known_count) {
+static void settings_check(const char* import_path, const YTEXT_TABLE* settings, const char* what, E_ASSET_TYPE type) {
+    u32 known_count;
+    const ASSET_SETTING* known = asset_import_settings(type, &known_count);
     for (u32 i = 0; settings && i < settings->count; ++i) {
         b8 is_known = false;
-        for (u32 k = 0; k < known_count; ++k) is_known = is_known || strcmp(settings->entries[i].key, known[k]) == 0;
+        for (u32 k = 0; k < known_count; ++k) is_known = is_known || strcmp(settings->entries[i].key, known[k].key) == 0;
         if (!is_known) PRINT_WARNING("'%s': %s have no setting '%s'.", import_path, what, settings->entries[i].key);
     }
 }
@@ -206,8 +208,7 @@ static b8 job_cook(JOB* job, const ASSET_IMPORTER_PLUGIN* importer, const char* 
     source_add(job, job->path, true);
     source_add(job, import_path, true);
     const YTEXT_TABLE* settings = section_values(job->import, "settings");
-    static const char* const known[] = {"import_animations", "scale", "separate_parts"};
-    settings_check(import_path, settings, "models", known, 3);
+    settings_check(import_path, settings, "models", ASSET_TYPE_MODEL);
 
     ASSET_DOC doc;
     asset_doc_create(&doc);
@@ -225,7 +226,7 @@ static b8 job_cook(JOB* job, const ASSET_IMPORTER_PLUGIN* importer, const char* 
         const ASSET_COOK_MODEL model = {
             .doc = &doc, .source_name = job->path, .id = job->id, .target = job->cooker->config.target, .importer_version = importer->version,
             .has_separate_parts = ytext_get_b8(settings, "separate_parts", false), .key = key, .sources = job->sources, .source_texts = job->texts,
-            .source_count = count, .overrides = section_values(job->import, "sub_asset_overrides"), .part_id = part_id, .user = job};
+            .source_count = count, .import = job->import, .part_id = part_id, .user = job};
         result = asset_cook_model_write(&model, out_path);
     }
     asset_doc_destroy(&doc);
@@ -303,9 +304,8 @@ static b8 is_in_sky(ASSET_REGISTRY* registry, ASSET_ID id) {
 static b8 texture_make(JOB* job, const char* import_path, u32 version, b8 is_in_sky, const char* out_path) {
     source_add(job, job->path, true);
     source_add(job, import_path, true);
-    static const char* const known[] = {"usage"};
     const YTEXT_TABLE* settings = section_values(job->import, "settings");
-    settings_check(import_path, settings, "textures", known, 1);
+    settings_check(import_path, settings, "textures", ASSET_TYPE_TEXTURE);
     const char* usage = ytext_get_string(settings, "usage", is_in_sky ? "picture" : "material");
     const b8 is_picture = strcmp(usage, "picture") == 0;
     if (!is_picture && strcmp(usage, "material") != 0) PRINT_WARNING("'%s': usage has to be \"material\" or \"picture\".", import_path);

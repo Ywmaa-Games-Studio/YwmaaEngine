@@ -32,13 +32,16 @@ static u8 editor_layouts_are_kept(void) {
     PROJECT project = {.folder = FOLDER};
     if (filesystem_exists(FOLDER "/.ywmaa/local.cfg")) filesystem_remove(FOLDER "/.ywmaa/local.cfg");
     char layout[EDITOR_LAYOUT_MAX];
-    expect_to_be_false(editor_layout_load(&project, false, layout));
-    expect_to_be_true(editor_layout_save(&project, false, "3 0\n1 0.5000 0 1 2 0\n"));
+    u32 panes = 0;
+    expect_to_be_false(editor_layout_load(&project, false, layout, &panes));
+    expect_to_be_true(editor_layout_save(&project, false, "3 0\n1 0.5000 0 1 2 0\n", 7));
     // The one inside a game is another.
-    expect_to_be_false(editor_layout_load(&project, true, layout));
-    expect_to_be_true(editor_layout_save(&project, true, "1 0\n"));
-    expect_to_be_true(editor_layout_load(&project, false, layout) && strcmp(layout, "3 0\n1 0.5000 0 1 2 0\n") == 0);
-    expect_to_be_true(editor_layout_load(&project, true, layout) && strcmp(layout, "1 0\n") == 0);
+    expect_to_be_false(editor_layout_load(&project, true, layout, &panes));
+    // Nobody wrote how many there were, so it is from before there were more.
+    expect_should_be(6, panes);
+    expect_to_be_true(editor_layout_save(&project, true, "1 0\n", 9));
+    expect_to_be_true(editor_layout_load(&project, false, layout, &panes) && panes == 7 && strcmp(layout, "3 0\n1 0.5000 0 1 2 0\n") == 0);
+    expect_to_be_true(editor_layout_load(&project, true, layout, &panes) && panes == 9 && strcmp(layout, "1 0\n") == 0);
     return true;
 }
 

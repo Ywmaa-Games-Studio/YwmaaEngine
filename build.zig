@@ -209,7 +209,6 @@ pub fn build(b: *std.Build) !void {
     const editor_in_game = b.option(bool, "editor", "The editor inside the testbed, next to the running game (F7)") orelse false;
     if (editor_in_game and !ui_ywmaa) std.debug.panic("-Deditor=true needs the ywmaa UI.", .{});
     if (editor_in_game) try engine_flags.append("-DYEDITOR");
-    if (editor_in_game and !runtime_importers) std.debug.panic("-Deditor=true needs the importers.", .{});
     if (!runtime_importers) try engine_flags.append("-DYASSETS_COOKED_ONLY");
     const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");

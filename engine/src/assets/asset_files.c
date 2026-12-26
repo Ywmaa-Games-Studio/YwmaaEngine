@@ -1,0 +1,620 @@
+#include "asset_files.h"
+
+#include "assets/asset_cooked.h"
+#include "assets/asset_import.h"
+#include "core/logger.h"
+#include "core/ymemory.h"
+#include "core/ytext.h"
+#include "data_structures/darray.h"
+#include "io/filesystem.h"
+#include "io/vfs.h"
+#include "memory/linear_allocator.h"
+#include "platform/platform_trash.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#define ROOT "res://"
+#define TEXTURES_FOLDER "res://textures/"
+
+//START Paths
+static b8 reason_set(char* out_reason, const char* format, ...) {
+    if (!out_reason) return false;
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(out_reason, ASSET_FILES_REASON_MAX, format, arguments);
+    va_end(arguments);
+    return false;
+}
+
+static const char* name_of(const char* path) {
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+// Up to its last '/', which counts too.
+static u64 folder_length(const char* path) {
+    return (u64)(name_of(path) - path);
+}
+
+static b8 same_folder(const char* a, const char* b) {
+    const u64 length = folder_length(a);
+    return length == folder_length(b) && strncmp(a, b, length) == 0;
+}
+
+// Whether a path is this one, or inside of it.
+static b8 is_in(const char* path, const char* folder) {
+    const u64 length = strlen(folder);
+    return strncmp(path, folder, length) == 0 && (!path[length] || path[length] == '/' || folder[length - 1] == '/');
+}
+
+static b8 is_in_any(const char* path, const char* const* paths, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        if (is_in(path, paths[i])) return true;
+    }
+    return false;
+}
+
+// Where something is after the moves. False if it stays, or if its new path is too long.
+static b8 path_map(const ASSET_MOVE* moves, u32 count, const char* path, char* out_path) {
+    for (u32 i = 0; i < count; ++i) {
+        if (!is_in(path, moves[i].from)) continue;
+        return snprintf(out_path, VFS_PATH_MAX, "%s%s", moves[i].to, path + strlen(moves[i].from)) < VFS_PATH_MAX;
+    }
+    return false;
+}
+
+static const char* text_keep(LINEAR_ALLOCATOR* arena, const char* text) {
+    const u64 size = strlen(text) + 1;
+    char* copy = linear_allocator_allocate_aligned(arena, size, 1);
+    memcpy(copy, text, size);
+    return copy;
+}
+
+static b8 is_folder(const char* path) {
+    u64 size;
+    i64 modified;
+    return filesystem_exists(path) && !filesystem_file_info(path, &size, &modified);
+}
+//END Paths
+
+//START What belongs to a model
+typedef void (*PFN_source)(const char* path, void* user);
+
+// The files that a cooked model was made of, besides itself.
+static void sources_visit(const ASSET_INFO* model, PFN_source function, void* user) {
+    COOKED_FILE file;
+    if (model->type != ASSET_TYPE_MODEL || !model->cooked_path[0] || !asset_cooked_open(model->cooked_path, true, &file)) return;
+    char import_path[VFS_PATH_MAX];
+    if (!asset_import_path(model->path, import_path)) import_path[0] = 0;
+    for (u32 i = 0; i < file.header->source_count; ++i) {
+        const char* path = asset_cooked_text(&file, file.sources[i].path);
+        if (file.sources[i].state != COOKED_SOURCE_MISSING && strcmp(path, model->path) != 0 && strcmp(path, import_path) != 0) function(path, user);
+    }
+    asset_cooked_close(&file);
+}
+
+typedef struct SEARCH {
+    const char* path;
+    b8 is_found;
+} SEARCH;
+
+static void source_search(const char* path, void* user) {
+    SEARCH* search = user;
+    search->is_found = search->is_found || strcmp(path, search->path) == 0;
+}
+
+static b8 has_other_model(ASSET_REGISTRY* registry, const char* path, const char* model) {
+    const u32 count = asset_registry_count(registry);
+    SEARCH search = {.path = path};
+    for (u32 i = 0; i < count && !search.is_found; ++i) {
+        ASSET_INFO info;
+        if (asset_registry_at(registry, i, &info) && !info.key[0] && strcmp(info.path, model) != 0) sources_visit(&info, source_search, &search);
+    }
+    return search.is_found;
+}
+
+typedef struct COMPANIONS {
+    ASSET_REGISTRY* registry;
+    LINEAR_ALLOCATOR* arena;
+    const char* model;
+    const char** paths;  // darray
+} COMPANIONS;
+
+// Files that aren't assets themselves, such as fox.bin, are only there for the model.
+static void companion_add(const char* path, void* user) {
+    COMPANIONS* companions = user;
+    if (asset_file_type(path) || !same_folder(path, companions->model) || !filesystem_exists(path)) return;
+    for (u32 i = 0; i < darray_length(companions->paths); ++i) {
+        if (strcmp(companions->paths[i], path) == 0) return;
+    }
+    if (has_other_model(companions->registry, path, companions->model)) return;
+    const char* kept = text_keep(companions->arena, path);
+    darray_push(companions->paths, kept);
+}
+
+// A darray of what goes along with a file, without its .import file.
+static const char** companions_find(ASSET_REGISTRY* registry, LINEAR_ALLOCATOR* arena, const char* path) {
+    COMPANIONS companions = {.registry = registry, .arena = arena, .model = path, .paths = darray_create(const char*)};
+    const ASSET_FILE_TYPE* type = asset_file_type(path);
+    if (!type || type->type != ASSET_TYPE_MODEL) return companions.paths;
+    ASSET_INFO info;
+    if (asset_registry_find(registry, path, "", &info)) sources_visit(&info, companion_add, &companions);
+    // Also if it was never cooked.
+    static const char* const extensions[] = {".bin", ".mtl"};
+    for (u32 i = 0; i < 2; ++i) {
+        char other[VFS_PATH_MAX];
+        const char* dot = strrchr(name_of(path), '.');
+        if (snprintf(other, sizeof(other), "%.*s%s", (int)(dot - path), path, extensions[i]) < (int)sizeof(other)) companion_add(other, &companions);
+    }
+    return companions.paths;
+}
+//END What belongs to a model
+
+//START Checks
+b8 asset_files_name_check(const char* name, char* out_reason) {
+    const u64 length = strlen(name);
+    if (!length) return reason_set(out_reason, "A name is needed.");
+    if (length > 200) return reason_set(out_reason, "The name is too long.");
+    if (name[0] == '.') return reason_set(out_reason, "Names that begin with a dot are hidden from the engine.");
+    for (const char* c = name; *c; ++c) {
+        if ((u8)*c < 32 || strchr("<>:\"/\\|?*", *c)) return reason_set(out_reason, "These can't be in a name: < > : \" / \\ | ? *");
+    }
+    if (name[length - 1] == '.' || name[length - 1] == ' ' || name[0] == ' ') return reason_set(out_reason, "A name can't begin or end with a space, or end with a dot.");
+    // Windows has devices with these names, also with an extension.
+    static const char* const devices[] = {"con", "prn", "aux", "nul", "com", "lpt"};
+    char stem[8] = "";
+    u64 stem_length = strcspn(name, ".");
+    for (u64 i = 0; i < stem_length && i < sizeof(stem) - 1; ++i) stem[i] = name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 32) : name[i];
+    for (u32 i = 0; i < 6; ++i) {
+        const b8 has_number = i >= 4;
+        if (strncmp(stem, devices[i], 3) != 0 || stem_length != (has_number ? 4 : 3) || (has_number && (stem[3] < '1' || stem[3] > '9'))) continue;
+        return reason_set(out_reason, "Windows has no files with the name '%s'.", name);
+    }
+    return true;
+}
+
+b8 asset_files_move_check(const ASSET_MOVE* moves, u32 count, char* out_reason) {
+    for (u32 i = 0; i < count; ++i) {
+        const char *from = moves[i].from, *to = moves[i].to;
+        char normal[VFS_PATH_MAX], folder[VFS_PATH_MAX], import_path[VFS_PATH_MAX];
+        if (strncmp(from, ROOT, sizeof(ROOT) - 1) != 0 || strncmp(to, ROOT, sizeof(ROOT) - 1) != 0) return reason_set(out_reason, "Only files of the project can be moved.");
+        if (!from[sizeof(ROOT) - 1]) return reason_set(out_reason, "The folder of the project itself can't be moved.");
+        if (!vfs_path_normalize(to, normal, sizeof(normal)) || strcmp(normal, to) != 0) return reason_set(out_reason, "The path '%s' isn't possible.", to);
+        if (strlen(to) + sizeof(ASSET_IMPORT_EXTENSION) > VFS_PATH_MAX) return reason_set(out_reason, "The path '%s' is too long.", to);
+        if (!asset_files_name_check(name_of(to), out_reason)) return false;
+        if (!filesystem_exists(from)) return reason_set(out_reason, "'%s' isn't there any more.", from);
+        if (strcmp(from, to) == 0) return reason_set(out_reason, "'%s' is there already.", to);
+        const b8 is_a_folder = is_folder(from);
+        if (is_a_folder && is_in(to, from)) return reason_set(out_reason, "'%s' can't be moved into itself.", from);
+        if (filesystem_exists(to)) return reason_set(out_reason, "'%s' exists already.", to);
+        snprintf(folder, sizeof(folder), "%.*s", (int)folder_length(to), to);
+        if (!filesystem_exists(folder)) return reason_set(out_reason, "There is no folder '%s'.", folder);
+        if (!is_a_folder && asset_file_type(from) != asset_file_type(to)) return reason_set(out_reason, "'%s' has to keep the end of its name, which says what it is.", name_of(from));
+        const ASSET_FILE_TYPE* type = is_a_folder ? 0 : asset_file_type(from);
+        if (type && type->importer && asset_import_path(to, import_path) && filesystem_exists(import_path)) return reason_set(out_reason, "'%s' exists already.", import_path);
+        for (u32 other = 0; other < i; ++other) {
+            if (strcmp(moves[other].to, to) == 0) return reason_set(out_reason, "Two of them would have the name '%s'.", name_of(to));
+        }
+    }
+    return true;
+}
+//END Checks
+
+//START Moving
+typedef struct MOVER {
+    ASSET_REGISTRY* registry;
+    LINEAR_ALLOCATOR arena;
+    ASSET_MOVE* moves;  // darray: those that were asked for, without what is inside of others
+    ASSET_MOVE* all;    // darray: with everything that goes along
+} MOVER;
+
+static void move_add(MOVER* mover, const char* from, const char* to) {
+    const ASSET_MOVE move = {text_keep(&mover->arena, from), text_keep(&mover->arena, to)};
+    darray_push(mover->all, move);
+}
+
+static void mover_create(MOVER* mover, ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count) {
+    *mover = (MOVER){.registry = registry};
+    linear_allocator_create_growable(16 * 1024, 16 * 1024, &mover->arena);
+    mover->moves = darray_create(ASSET_MOVE);
+    mover->all = darray_create(ASSET_MOVE);
+    for (u32 i = 0; i < count; ++i) {
+        b8 is_inside = false;
+        for (u32 other = 0; other < count; ++other) {
+            const b8 is_twice = other < i && strcmp(moves[i].from, moves[other].from) == 0;
+            is_inside = is_inside || is_twice || (strcmp(moves[i].from, moves[other].from) != 0 && is_in(moves[i].from, moves[other].from));
+        }
+        if (is_inside) continue;
+        darray_push(mover->moves, moves[i]);
+        move_add(mover, moves[i].from, moves[i].to);
+    }
+    for (u32 i = 0, move_count = (u32)darray_length(mover->moves); i < move_count; ++i) {
+        const ASSET_MOVE* move = &mover->moves[i];
+        const ASSET_FILE_TYPE* type = is_folder(move->from) ? 0 : asset_file_type(move->from);
+        char from[VFS_PATH_MAX], to[VFS_PATH_MAX];
+        if (type && type->importer && asset_import_path(move->from, from) && asset_import_path(move->to, to) && filesystem_exists(from)) move_add(mover, from, to);
+        // The model names them, so they keep their names.
+        if (!type || same_folder(move->from, move->to)) continue;
+        const char** companions = companions_find(registry, &mover->arena, move->from);
+        for (u32 c = 0; c < darray_length(companions); ++c) {
+            const b8 fits = snprintf(to, sizeof(to), "%.*s%s", (int)folder_length(move->to), move->to, name_of(companions[c])) < (int)sizeof(to);
+            if (fits && !path_map(mover->all, (u32)darray_length(mover->all), companions[c], from) && !filesystem_exists(to)) move_add(mover, companions[c], to);
+        }
+        darray_destroy(companions);
+    }
+}
+
+static void mover_destroy(MOVER* mover) {
+    darray_destroy(mover->moves);
+    darray_destroy(mover->all);
+    linear_allocator_destroy(&mover->arena);
+}
+
+static void bytes_push(char** out, const char* bytes, u64 count) {
+    for (u64 i = 0; i < count; ++i) darray_push(*out, bytes[i]);
+}
+
+// Puts the new paths into a text with ytext's form: texts in quotes that are a path which has moved. Returns whether there were any.
+static b8 quoted_correct(const MOVER* mover, const char* bytes, u64 size, char** out) {
+    const u32 count = (u32)darray_length(mover->moves);
+    b8 is_changed = false;
+    u64 written = 0;
+    for (u64 i = 0; i < size; ++i) {
+        if (bytes[i] == '#') {
+            while (i < size && bytes[i] != '\n') ++i;
+            continue;
+        }
+        if (bytes[i] != '"') continue;
+        const u64 start = i + 1;
+        for (++i; i < size && bytes[i] != '"' && bytes[i] != '\n'; ++i) i += bytes[i] == '\\';
+        const u64 length = i < size ? i - start : 0;
+        char path[VFS_PATH_MAX], to[VFS_PATH_MAX];
+        if (length < sizeof(ROOT) - 1 || length >= sizeof(path) || strncmp(bytes + start, ROOT, sizeof(ROOT) - 1) != 0) continue;
+        memcpy(path, bytes + start, length);
+        path[length] = 0;
+        // New names have nothing that would need a backslash.
+        if (!path_map(mover->moves, count, path, to)) continue;
+        bytes_push(out, bytes + written, start - written);
+        bytes_push(out, to, strlen(to));
+        written = i;
+        is_changed = true;
+    }
+    if (is_changed) bytes_push(out, bytes + written, size - written);
+    return is_changed;
+}
+
+static void text_correct(const MOVER* mover, const char* old_path, const ASSET_MOVE_EVENTS* events) {
+    char path[VFS_PATH_MAX];
+    if (!path_map(mover->all, (u32)darray_length(mover->all), old_path, path)) snprintf(path, sizeof(path), "%s", old_path);
+    u64 size = 0;
+    char* bytes = filesystem_exists(path) ? filesystem_read_file(path, &size) : 0;
+    if (!bytes) return;
+    char* corrected = darray_reserve(char, size + 256);
+    if (ytext_is(bytes, size) && quoted_correct(mover, bytes, size, &corrected)) {
+        YTEXT* text = ytext_parse(corrected, darray_length(corrected), path, false);
+        if (text && filesystem_write_file(path, corrected, darray_length(corrected))) {
+            if (events && events->corrected) events->corrected(path, events->user);
+        } else {
+            // It still finds the asset by its ID.
+            PRINT_WARNING("The paths in '%s' couldn't be corrected.", path);
+        }
+        ytext_destroy(text);
+    }
+    darray_destroy(corrected);
+    yfree(bytes);
+}
+
+typedef struct CONFIG_LIST {
+    LINEAR_ALLOCATOR* arena;
+    const char* folder;
+    const char** paths;  // darray
+} CONFIG_LIST;
+
+static b8 has_end(const char* text, const char* end) {
+    const u64 length = strlen(text), end_length = strlen(end);
+    return length > end_length && strcmp(text + length - end_length, end) == 0;
+}
+
+static b8 config_entry(const FILESYSTEM_ENTRY* entry, void* user) {
+    CONFIG_LIST* list = user;
+    char path[VFS_PATH_MAX];
+    if (entry->is_folder || !(has_end(entry->name, ".shadercfg") || has_end(entry->name, ".fontcfg"))) return true;
+    if (snprintf(path, sizeof(path), "%s%s%s", list->folder, strcmp(list->folder, ROOT) == 0 ? "" : "/", entry->name) >= (int)sizeof(path)) return true;
+    const char* kept = text_keep(list->arena, path);
+    darray_push(list->paths, kept);
+    return true;
+}
+
+// Lines such as "file=fonts/Mono.ttf" and "webgpu_stagefiles=shaders/a.wgsl,shaders/b.wgsl", from res:// on or from the folder of the file on.
+static void config_correct(const MOVER* mover, const char* path, const ASSET_MOVE_EVENTS* events) {
+    u64 size = 0;
+    char* bytes = filesystem_read_file(path, &size);
+    if (!bytes) return;
+    char old_path[VFS_PATH_MAX];
+    // Where it was, if its folder was moved: what it names was beside it there.
+    snprintf(old_path, sizeof(old_path), "%s", path);
+    for (u32 i = 0; i < darray_length(mover->moves); ++i) {
+        const ASSET_MOVE back = {mover->moves[i].to, mover->moves[i].from};
+        if (path_map(&back, 1, path, old_path)) break;
+    }
+    char* corrected = darray_reserve(char, size + 256);
+    u64 written = 0;
+    b8 is_changed = false, is_comment = false, is_value = false;
+    for (u64 i = 0; i < size;) {
+        const char c = bytes[i];
+        if (c == '\n') is_comment = is_value = false;
+        if (c == '#') is_comment = true;
+        const b8 is_start = !is_comment && is_value && c != ',' && (bytes[i - 1] == '=' || bytes[i - 1] == ',');
+        if (c == '=') is_value = true;
+        if (!is_start) {
+            ++i;
+            continue;
+        }
+        u64 end = i;
+        while (end < size && !strchr(",\r\n", bytes[end])) ++end;
+        char whole[VFS_PATH_MAX], beside[VFS_PATH_MAX], to[VFS_PATH_MAX];
+        const int length = (int)(end - i);
+        const b8 fits = snprintf(whole, sizeof(whole), ROOT "%.*s", length, bytes + i) < (int)sizeof(whole) &&
+                        snprintf(beside, sizeof(beside), "%.*s%.*s", (int)folder_length(old_path), old_path, length, bytes + i) < (int)sizeof(beside);
+        const u32 count = (u32)darray_length(mover->moves);
+        b8 is_moved = fits && asset_file_type(whole) != 0;
+        // What is still beside it with the same name went along with it.
+        if (is_moved && !path_map(mover->moves, count, whole, to)) {
+            is_moved = path_map(mover->moves, count, beside, to) && !(same_folder(to, path) && strcmp(name_of(to), name_of(beside)) == 0);
+        }
+        if (is_moved) {
+            bytes_push(&corrected, bytes + written, i - written);
+            bytes_push(&corrected, to + sizeof(ROOT) - 1, strlen(to) - sizeof(ROOT) + 1);
+            written = end;
+            is_changed = true;
+        }
+        i = end;
+    }
+    if (is_changed) {
+        bytes_push(&corrected, bytes + written, size - written);
+        if (!filesystem_write_file(path, corrected, darray_length(corrected))) {
+            PRINT_WARNING("The paths in '%s' couldn't be corrected.", path);
+        } else if (events && events->corrected) {
+            events->corrected(path, events->user);
+        }
+    }
+    darray_destroy(corrected);
+    yfree(bytes);
+}
+
+// Shaders and fonts are named by their paths alone in files that are no assets.
+static b8 has_config_users(const MOVER* mover) {
+    for (u32 i = 0; i < darray_length(mover->moves); ++i) {
+        const ASSET_FILE_TYPE* type = asset_file_type(mover->moves[i].to);
+        if (is_folder(mover->moves[i].to) || (type && (type->type == ASSET_TYPE_SHADER || type->type == ASSET_TYPE_FONT))) return true;
+    }
+    return false;
+}
+
+static void users_correct(MOVER* mover, const ASSET_MOVE_EVENTS* events) {
+    const u32 count = asset_registry_count(mover->registry);
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO info;
+        if (!asset_registry_at(mover->registry, i, &info) || info.key[0] || strncmp(info.path, ROOT, sizeof(ROOT) - 1) != 0) continue;
+        char import_path[VFS_PATH_MAX];
+        const ASSET_FILE_TYPE* type = asset_file_type(info.path);
+        if (type && !type->importer) {
+            text_correct(mover, info.path, events);
+        } else if (info.type == ASSET_TYPE_MODEL && asset_import_path(info.path, import_path)) {
+            // It can name materials that are used in place of its own.
+            text_correct(mover, import_path, events);
+        }
+    }
+    if (!has_config_users(mover)) return;
+    CONFIG_LIST list = {.arena = &mover->arena, .paths = darray_create(const char*)};
+    const u32 folder_count = asset_registry_folder_count(mover->registry);
+    for (u32 i = 0; i < folder_count; ++i) {
+        const char* folder = asset_registry_folder_at(mover->registry, i);
+        char path[VFS_PATH_MAX];
+        if (!folder || strncmp(folder, ROOT, sizeof(ROOT) - 1) != 0) continue;
+        list.folder = path_map(mover->moves, (u32)darray_length(mover->moves), folder, path) ? path : folder;
+        filesystem_visit(list.folder, config_entry, &list);
+    }
+    for (u32 i = 0; i < darray_length(list.paths); ++i) config_correct(mover, list.paths[i], events);
+    darray_destroy(list.paths);
+}
+
+b8 asset_files_move(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, const ASSET_MOVE_EVENTS* events, char* out_reason) {
+    if (!asset_files_move_check(moves, count, out_reason)) return false;
+    MOVER mover;
+    mover_create(&mover, registry, moves, count);
+    const u32 all = (u32)darray_length(mover.all);
+    u32 done = 0;
+    while (done < all && filesystem_rename(mover.all[done].from, mover.all[done].to)) ++done;
+    const b8 result = done == all;
+    if (!result) {
+        reason_set(out_reason, "'%s' can't be moved. Another program may use it, or it can't be written there.", mover.all[done].from);
+        while (done-- > 0) {
+            if (!filesystem_rename(mover.all[done].to, mover.all[done].from)) PRINT_ERROR("'%s' couldn't be moved back to '%s'.", mover.all[done].to, mover.all[done].from);
+        }
+    } else {
+        for (u32 i = 0; events && events->moved && i < darray_length(mover.moves); ++i) events->moved(mover.moves[i].from, mover.moves[i].to, events->user);
+        users_correct(&mover, events);
+        asset_registry_scan(registry, true, 0);
+    }
+    mover_destroy(&mover);
+    return result;
+}
+
+typedef struct BREAKS {
+    const MOVER* mover;
+    const char* model;
+    PFN_asset_files_use function;
+    void* user;
+    u32 count;
+} BREAKS;
+
+// Where a model at another place looks for a file that it names by the way from it.
+static b8 way_follow(const char* model, const char* path, const char* new_model, char* out_path) {
+    u64 same = 0;
+    const u64 model_folder = folder_length(model);
+    for (u64 i = 0; i < model_folder && path[i] == model[i]; ++i) {
+        if (path[i] == '/') same = i + 1;
+    }
+    char joined[VFS_PATH_MAX];
+    u64 length = (u64)snprintf(joined, sizeof(joined), "%.*s", (int)folder_length(new_model), new_model);
+    for (u64 i = same; i < model_folder && length + 3 < sizeof(joined); ++i) {
+        if (model[i] == '/') length += (u64)snprintf(joined + length, sizeof(joined) - length, "../");
+    }
+    if (snprintf(joined + length, sizeof(joined) - length, "%s", path + same) >= (int)(sizeof(joined) - length)) return false;
+    return vfs_path_normalize(joined, out_path, VFS_PATH_MAX);
+}
+
+static void break_look(const char* path, void* user) {
+    BREAKS* breaks = user;
+    const u32 count = (u32)darray_length(breaks->mover->all);
+    char new_path[VFS_PATH_MAX], new_model[VFS_PATH_MAX], wanted[VFS_PATH_MAX];
+    const b8 is_moved = path_map(breaks->mover->all, count, path, new_path);
+    const b8 is_model_moved = path_map(breaks->mover->all, count, breaks->model, new_model);
+    if (!is_moved && !is_model_moved) return;
+    if (!is_moved) snprintf(new_path, sizeof(new_path), "%s", path);
+    if (!is_model_moved) snprintf(new_model, sizeof(new_model), "%s", breaks->model);
+    if (way_follow(breaks->model, path, new_model, wanted) && strcmp(wanted, new_path) == 0) return;
+    // Pictures are also looked for there, by their names without the extension.
+    const char *name = name_of(path), *new_name = name_of(new_path);
+    const u64 stem = strcspn(name, ".");
+    if (strncmp(new_path, TEXTURES_FOLDER, folder_length(new_path)) == 0 && folder_length(new_path) == sizeof(TEXTURES_FOLDER) - 1 && strncmp(name, new_name, stem) == 0 &&
+        stem == strcspn(new_name, ".")) return;
+    ++breaks->count;
+    if (breaks->function) breaks->function(breaks->model, path, breaks->user);
+}
+
+u32 asset_files_move_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, PFN_asset_files_use function, void* user) {
+    MOVER mover;
+    mover_create(&mover, registry, moves, count);
+    BREAKS breaks = {.mover = &mover, .function = function, .user = user};
+    const u32 asset_count = asset_registry_count(registry);
+    for (u32 i = 0; i < asset_count; ++i) {
+        ASSET_INFO info;
+        if (!asset_registry_at(registry, i, &info) || info.key[0]) continue;
+        breaks.model = info.path;
+        sources_visit(&info, break_look, &breaks);
+    }
+    mover_destroy(&mover);
+    return breaks.count;
+}
+//END Moving
+
+//START Deleting
+typedef struct USERS {
+    const char* const* paths;
+    u32 path_count;
+    const char* user_path;
+    PFN_asset_files_use function;
+    void* user;
+    b8 is_found;
+} USERS;
+
+static void user_look(const char* path, void* user) {
+    USERS* users = user;
+    if (users->is_found || !is_in_any(path, users->paths, users->path_count)) return;
+    users->is_found = true;
+    if (users->function) users->function(users->user_path, path, users->user);
+}
+
+u32 asset_files_users(ASSET_REGISTRY* registry, const char* const* paths, u32 count, PFN_asset_files_use function, void* user) {
+    u32 user_count = 0;
+    const u32 asset_count = asset_registry_count(registry);
+    for (u32 i = 0; i < asset_count; ++i) {
+        ASSET_INFO info;
+        if (!asset_registry_at(registry, i, &info) || info.key[0] || is_in_any(info.path, paths, count)) continue;
+        USERS users = {.paths = paths, .path_count = count, .user_path = info.path, .function = function, .user = user};
+        for (u32 d = 0; d < info.dependency_count; ++d) {
+            ASSET_INFO needed;
+            if (asset_registry_get(registry, info.dependencies[d], &needed)) user_look(needed.path, &users);
+        }
+        sources_visit(&info, user_look, &users);
+        user_count += users.is_found;
+    }
+    return user_count;
+}
+
+typedef struct FOLDER_CONTENT {
+    LINEAR_ALLOCATOR* arena;
+    const char* folder;
+    const char** folders;  // darray
+    const char** files;    // darray
+} FOLDER_CONTENT;
+
+static b8 content_entry(const FILESYSTEM_ENTRY* entry, void* user) {
+    FOLDER_CONTENT* content = user;
+    char path[VFS_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/%s", content->folder, entry->name) >= (int)sizeof(path)) return true;
+    const char* kept = text_keep(content->arena, path);
+    if (entry->is_folder) {
+        darray_push(content->folders, kept);
+    } else {
+        darray_push(content->files, kept);
+    }
+    return true;
+}
+
+static b8 folder_delete(LINEAR_ALLOCATOR* arena, const char* path) {
+    FOLDER_CONTENT content = {.arena = arena, .folder = path, .folders = darray_create(const char*), .files = darray_create(const char*)};
+    b8 result = filesystem_visit(path, content_entry, &content);
+    for (u32 i = 0; result && i < darray_length(content.files); ++i) result = filesystem_remove(content.files[i]);
+    for (u32 i = 0; result && i < darray_length(content.folders); ++i) result = folder_delete(arena, content.folders[i]);
+    darray_destroy(content.files);
+    darray_destroy(content.folders);
+    return result && filesystem_remove(path);
+}
+
+static b8 path_delete(LINEAR_ALLOCATOR* arena, const char* path, b8 to_trash) {
+    if (to_trash) return platform_trash(path);
+    // A link to a folder is only the link: a file of its own for the system.
+    return filesystem_remove(path) || (is_folder(path) && folder_delete(arena, path));
+}
+
+b8 asset_files_remove(ASSET_REGISTRY* registry, const char* const* paths, u32 count, b8 to_trash, char* out_reason) {
+    for (u32 i = 0; i < count; ++i) {
+        if (strncmp(paths[i], ROOT, sizeof(ROOT) - 1) != 0 || !paths[i][sizeof(ROOT) - 1]) return reason_set(out_reason, "'%s' can't be deleted.", paths[i]);
+    }
+    LINEAR_ALLOCATOR arena;
+    linear_allocator_create_growable(16 * 1024, 16 * 1024, &arena);
+    const char** all = darray_create(const char*);
+    for (u32 i = 0; i < count; ++i) {
+        b8 is_inside = false;
+        for (u32 other = 0; other < count; ++other) is_inside = is_inside || (strcmp(paths[i], paths[other]) != 0 && is_in(paths[i], paths[other]));
+        if (is_inside) continue;
+        darray_push(all, paths[i]);
+        const ASSET_FILE_TYPE* type = is_folder(paths[i]) ? 0 : asset_file_type(paths[i]);
+        char import_path[VFS_PATH_MAX];
+        if (!type || !type->importer || !asset_import_path(paths[i], import_path)) continue;
+        if (filesystem_exists(import_path)) {
+            const char* kept = text_keep(&arena, import_path);
+            darray_push(all, kept);
+        }
+        const char** companions = companions_find(registry, &arena, paths[i]);
+        for (u32 c = 0; c < darray_length(companions); ++c) darray_push(all, companions[c]);
+        darray_destroy(companions);
+    }
+    b8 result = true;
+    for (u32 i = 0; result && i < darray_length(all); ++i) {
+        // It may have gone along with another one.
+        if (!filesystem_exists(all[i])) continue;
+        result = path_delete(&arena, all[i], to_trash);
+        if (!result) reason_set(out_reason, to_trash ? "'%s' can't be moved into the trash." : "'%s' can't be deleted.", all[i]);
+    }
+    darray_destroy(all);
+    linear_allocator_destroy(&arena);
+    asset_registry_scan(registry, true, 0);
+    return result;
+}
+//END Deleting
+
+b8 asset_files_folder_create(ASSET_REGISTRY* registry, const char* path, char* out_reason) {
+    char normal[VFS_PATH_MAX];
+    if (strncmp(path, ROOT, sizeof(ROOT) - 1) != 0 || !vfs_path_normalize(path, normal, sizeof(normal)) || strcmp(path, normal) != 0) return reason_set(out_reason, "The path '%s' isn't possible.", path);
+    if (!asset_files_name_check(name_of(path), out_reason)) return false;
+    if (filesystem_exists(path)) return reason_set(out_reason, "'%s' exists already.", path);
+    if (!filesystem_folder_create(path)) return reason_set(out_reason, "The folder '%s' can't be made.", path);
+    asset_registry_scan(registry, true, 0);
+    return true;
+}

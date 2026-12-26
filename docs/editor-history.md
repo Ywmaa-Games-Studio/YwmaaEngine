@@ -181,3 +181,58 @@ Inside a game (**F7**) picking and the gizmos work in the game's own view, witho
 - **Pictures:** all the same in the 5 modes.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, Windows, Android and web.
 - **Not tried:** running on Windows, macOS and Wayland, and the system's own file dialogs.
+
+## Asset Browser and import settings (2026-12-27)
+
+**The pane Assets** shows the folders and files of the project, and those of the engine below them.
+
+| Do this | What happens |
+|---|---|
+| Click a file | The Inspector shows it |
+| Double-click a scene or a folder | It is opened |
+| Type in the search, or choose a kind | Everything that fits, from all folders |
+| Drag to the Viewport | A model or scene stands where the pointer is, a material goes on the object there |
+| Drag into the Scene Tree | It is added there; a material goes on the entity |
+| Drag to a slot in the Inspector | The slot uses it |
+| Drag to a folder, or **F2** | The file moves or gets another name, with its `.import` file |
+| **Delete** | A question that says what uses it, then it is in the system's trash |
+
+**What was decided** (owner):
+
+- **Paths in other files are corrected right away** when something moves. The ID is what counts, but the path beside it stays right for people and source control.
+- **Files have no Ctrl+Z.** Deleted ones are in the trash. Everything that happens to the scene can be undone.
+- **Import settings wait for Reimport,** which writes the `.import` file once and cooks once. Revert drops them.
+
+**The others:** Godot also has an Import tab with a Reimport button, and corrects paths. Unity has Apply and Revert, and keeps the ID in a `.meta` file beside each asset. Unreal leaves redirectors behind when an asset moves, which have to be cleaned up; IDs make that unnecessary here.
+
+**Files with the same ID** come from copying a file together with its `.import` file. A bar says so, and **Fix...** asks which one gets a new ID. A copy is suggested.
+
+**The Inspector** shows what was clicked last, an entity or an asset. For an asset: its settings, a material in place of each one in the model (`[sub_asset_overrides]`), its memory on a PC (BC7) and a Quest (ASTC), its parts, what uses it, and what it uses. Without a change, nothing is written.
+
+**Dropping into the Viewport** ([editor_place.c](../editor_lib/src/editor_place.c)): the place is calculated on the CPU from the triangles in the cooked files, so the renderer isn't needed for it. A box shows how large the model is. It stands on floors and before walls, unless it is larger than the room before the wall. Snapping works as with the gizmo.
+
+**It stays fast:** the pane reads the registry and never the disk, and only builds the rows that can be seen. Files are looked for in the background when the window gets the focus, or with the button. With 10,000 files: about 1% of a core while nothing happens, and 0.4 s of work on another thread for one look.
+
+**Inside a game (F7)** it is the same, but scenes are only added and not opened, as the game does that. Without importers (`-Druntime-importers=false`) and in a copy of the assets, the pane is read-only: looking and dragging work, and a line says why the rest doesn't.
+
+### New in the engine
+
+- [asset_files.h](../engine/src/assets/asset_files.h): move, rename and delete files and folders, with what would break, and who uses them. If a move fails halfway, what was moved goes back.
+- [platform_trash.h](../engine/src/platform/platform_trash.h): Linux, Windows and macOS.
+- `asset_system_look` looks for changes in the background, `asset_system_import` cooks one asset there.
+- `asset_import_settings` lists the settings that each kind has, for the cooker and the Inspector.
+- `YTEST_ONLY="<text>" zig build test-unit` runs only the tests with this text in their name.
+
+**Known limits:**
+
+- Code that loads a file by its name isn't known. The question before deleting says so. Other files that name one only by its path in a way of their own, such as the pictures of a `.fnt` font, aren't corrected.
+- Import settings that wait for Reimport are lost when the editor closes.
+- `material_override` only replaces the material of a model's first part, so a material on Sponza may change nothing that can be seen.
+
+**Checked:**
+
+- **Linux, on virtual X11 screens,** by script and screenshots with copies of the project: searching, list and grid, dragging models and materials into the Viewport, the Scene Tree and a slot, undo, a changed setting (three new lines in the `.import` file, none before Reimport), a copied file, renaming and moving a model that the open scene uses, and deleting. Dragging also on WebGPU and in the testbed with F7, with and without importers.
+- **Tests:** new ones for moving, renaming, the same ID, deleting, saving without changes, dropping, and the open scene ([asset_files_tests.c](../test/src/assets/asset_files_tests.c), [editor_asset_tests.c](../test/src/editor/editor_asset_tests.c)). 607 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
+- **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
+- **Not tried:** running on Windows, and the trash on Windows. The code for macOS wasn't compiled. No phone or Quest, as the renderer didn't change.

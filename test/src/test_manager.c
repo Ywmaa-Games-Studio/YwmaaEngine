@@ -6,6 +6,8 @@
 #include <core/ystring.h>
 #include <core/clock.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef struct test_entry {
     PFN_test func;
@@ -36,6 +38,9 @@ void test_manager_group(void (*register_tests)(void)) {
 }
 
 void test_manager_register_test(u8 (*PFN_test)(void), char* desc) {
+    // While working on something: YTEST_ONLY=Editor zig build test-unit
+    const char* only = getenv("YTEST_ONLY");
+    if (only && !strstr(desc, only)) return;
     test_entry e;
     e.func = PFN_test;
     e.desc = desc;

@@ -174,6 +174,9 @@ static b8 host_begin(TEST_HOST* host) {
     host->editor.is_open = true;
     panel_scene_tree_init(&host->editor.scene_tree_panel);
     panel_inspector_init(&host->editor.inspector_panel);
+    editor_assets_init(&host->editor);
+    panel_asset_browser_init(&host->editor.asset_browser);
+    panel_asset_inspector_init(&host->editor.asset_inspector);
 
     ui_context_create(&(UI_CONFIG){.measure_text = measure_text, .default_backend = UI_BACKEND_RENDERED}, &host->ui);
     ui_context_set_current(&host->ui);
@@ -189,6 +192,9 @@ static void host_end(TEST_HOST* host) {
     editor_selection_destroy(&host->editor);
     panel_scene_tree_destroy(&host->editor.scene_tree_panel);
     panel_inspector_destroy(&host->editor.inspector_panel);
+    panel_asset_inspector_destroy(&host->editor.asset_inspector);
+    panel_asset_browser_destroy(&host->editor.asset_browser);
+    editor_assets_destroy(&host->editor);
 }
 
 static void host_frame(TEST_HOST* host, f32 pointer_x, f32 pointer_y, b8 pointer_down) {

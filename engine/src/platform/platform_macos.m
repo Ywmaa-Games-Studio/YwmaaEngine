@@ -588,6 +588,14 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     if (state_ptr && state_ptr->window && state_ptr->view) [state_ptr->window invalidateCursorRectsForView:state_ptr->view];
 }
 
+// For platform_trash.c.
+b8 macos_trash(const char* path) {
+    @autoreleasepool {
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        return [[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:nil error:nil] ? true : false;
+    }
+}
+
 b8 platform_mouse_lock(b8 lock) {
     lock = lock && state_ptr && state_ptr->window && [state_ptr->window isKeyWindow];
     if (lock == mouse_locked) return lock;

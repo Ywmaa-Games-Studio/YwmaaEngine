@@ -121,7 +121,7 @@ YAPI b8 filesystem_folder_create(const char* path);
 /** @brief Makes the folders that a file will be in, as far as they are missing. */
 YAPI b8 filesystem_create_parent_folders(const char* file_path);
 
-/** @brief Gives a file another name, and replaces a file that has it already. */
+/** @brief Gives a file or a folder another name, also in another folder of the same drive. Replaces a file that has it already. */
 YAPI b8 filesystem_rename(const char* path, const char* new_path);
 
 /**
@@ -133,7 +133,7 @@ YAPI b8 filesystem_write_file(const char* path, const void* bytes, u64 size);
 /** @brief Reads a whole file, with a zero byte behind its end. Free it with yfree. 0, with an error in the log, if it fails. */
 YAPI void* filesystem_read_file(const char* path, u64* out_size);
 
-/** @brief Deletes a file. */
+/** @brief Deletes a file, or a folder with nothing in it. */
 YAPI b8 filesystem_remove(const char* path);
 
 /** 

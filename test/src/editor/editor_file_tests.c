@@ -88,6 +88,9 @@ static b8 begin(TEST_EDITOR* test) {
     editor->has_project = editor->is_open = true;
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
+    editor_assets_init(editor);
+    panel_asset_browser_init(&editor->asset_browser);
+    panel_asset_inspector_init(&editor->asset_inspector);
     panel_viewport_init(&editor->viewport, 0, 0);
     editor_gizmo_init(&editor->gizmo);
     ui_context_create(&(UI_CONFIG){.measure_text = measure_text, .default_backend = UI_BACKEND_RENDERED}, &test->ui);
@@ -103,6 +106,9 @@ static void end(TEST_EDITOR* test) {
     editor_selection_destroy(editor);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
+    panel_asset_inspector_destroy(&editor->asset_inspector);
+    panel_asset_browser_destroy(&editor->asset_browser);
+    editor_assets_destroy(editor);
     panel_viewport_destroy(&editor->viewport);
     editor_gizmo_destroy(&editor->gizmo);
     ui_context_destroy(&test->ui);

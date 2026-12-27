@@ -21,6 +21,7 @@ New here? Start with the [guide](../README.md).
 - [CharacterController](components/CharacterController.md): Somebody who walks, such as a player or an enemy: up stairs and slopes, along walls and on moving platforms.
 - [AudioSource](components/AudioSource.md): A sound that comes from where the entity is, or music that is the same everywhere.
 - [AudioListener](components/AudioListener.md): Hears in place of the camera, such as a character that the camera looks at from far away.
+- [Animator](components/Animator.md): Plays the animations of the entity's MeshInstance, such as those of a character from a glTF file: one at the start, and others when the game's code says so.
 
 ## Functions and types
 
@@ -31,6 +32,9 @@ New here? Start with the [guide](../README.md).
 - [Scene files](scene-files.md): Add scenes to the game while it runs, and what is in a `.y_scene` file.
 - [Physics](physics.md): What is in an area, what touches what, pushing bodies, and rays.
 - [Sound](sound.md): Play the sounds of entities, or one that belongs to none.
+- [Animation](animation.md): Play the animations of models, read their events, and change poses.
+- [Clips in code](clips-in-code.md): Make animations, and copy and change those of models.
+- [Poses](poses.md): Read clips and mix them without entities.
 - [The engine's components in code](components-in-code.md): The structs behind Transform, PointLight and the others.
 - [Input](input.md): Keys, mouse, touch, gamepads and headsets.
 - [Input actions](input-actions.md): Names such as "jump" in place of keys, which players can change.

@@ -201,7 +201,7 @@ As Godot's "Synchronize Scene Changes" and "Synchronize Script Changes": two swi
 ## Later / Backlog
 
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
-- **Animation Timeline & Curve Editor** built on the mockup curve canvas for skeletal clips and keyframed entity properties.
+- **Animation Timeline & Curve Editor** (now an Animator can be previewed, and a clip's events are a list in the Inspector of its model) built on the mockup curve canvas for skeletal clips and keyframed entity properties.
 - **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.

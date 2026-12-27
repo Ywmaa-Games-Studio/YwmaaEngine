@@ -13,10 +13,12 @@
 // 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the systems of
 //    game->fixed_schedule for these two stages, the bodies move, and then its other systems.
 // 3. The systems up to STAGE_TRANSFORM. Everything that moved is brought to where it is drawn.
-// 4. The systems of the last stages.
-// 5. Sounds, from where everything is now.
+// 4. Animations, which tell their events to the next `update`.
+// 5. The systems of the last stages.
+// 6. Sounds, from where everything is now.
 
 #include "core/game_lib.h"
+#include "scene/scene_animation.h"
 #include "scene/scene_audio.h"
 #include "scene/scene_physics.h"
 
@@ -43,7 +45,7 @@ typedef struct GAME_RUN {
 YAPI b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config);
 /** @brief One frame. run->game.quits tells whether the game wants to go on. */
 YAPI void game_run_update(GAME_RUN* run, f32 delta_time);
-/** @brief Exactly one step, without `update` and without drawing: for a server that has its own clock, or for learning. */
+/** @brief Exactly one step, without `update` and without drawing: for a server that has its own clock, or for learning. Animations move on too, and the next `fixed_update` can read their events. */
 YAPI void game_run_step(GAME_RUN* run);
 /** @brief Can be called twice. */
 YAPI void game_run_stop(GAME_RUN* run);

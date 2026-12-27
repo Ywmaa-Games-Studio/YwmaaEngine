@@ -284,6 +284,22 @@ typedef struct AUDIO_LISTENER_COMP {
 } AUDIO_LISTENER_COMP;
 //END Sound
 
+/**
+ * @brief "Animator": plays the animations of the entity's MeshInstance (scene/scene_animation.h), such as those of a character from a
+ * glTF file. One clip plays at the start, and the game's code plays others with scene_animation_play. The clip's events, such as
+ * steps, are in the model's import settings.
+ */
+typedef struct ANIMATOR_COMP {
+    /** @brief As the model calls it. YNAME_NONE: its first one. Another one is played from the next scene_animation_play on. */
+    yname clip;
+    /** @brief 2: twice as fast. 0: it stands still. Below 0: backwards. For all clips, and can be changed while one plays, without tree->dirty. */
+    f32 speed;
+    /** @brief `clip` begins again after its end. */
+    b8 is_looping;
+    /** @brief `clip` plays when the game starts, or when the entity is made. */
+    b8 plays_at_start;
+} ANIMATOR_COMP;
+
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only
 // some fields. The other components start with zeros.
 #define TRANSFORM_COMP_DEFAULT ((TRANSFORM_COMP){.rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}})
@@ -295,5 +311,6 @@ typedef struct AUDIO_LISTENER_COMP {
 #define COLLIDER_COMP_DEFAULT ((COLLIDER_COMP){.size = {{{1, 1, 1}}}, .radius = 0.5f, .height = 2.0f, .density = 1000.0f, .friction = 0.5f, .layer = 1U, .mask = 0xFFFFFFFFU})
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})
 #define AUDIO_SOURCE_COMP_DEFAULT ((AUDIO_SOURCE_COMP){.volume = 1.0f, .pitch = 1.0f, .is_3d = true, .min_distance = 1.0f, .max_distance = 50.0f, .max_voices = 1})
+#define ANIMATOR_COMP_DEFAULT ((ANIMATOR_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
 #define AUDIO_LISTENER_COMP_DEFAULT ((AUDIO_LISTENER_COMP){.is_active = true})
 #define CHARACTER_CONTROLLER_COMP_DEFAULT ((CHARACTER_CONTROLLER_COMP){.height = 1.8f, .radius = 0.3f, .slope_limit = 45.0f, .step_height = 0.3f, .gravity_factor = 1.0f, .up = {{{0, 1, 0}}}, .mass = 70.0f, .push_force = 300.0f, .layer = 1U, .mask = 0xFFFFFFFFU, .is_solid = true, .turns_with_ground = true})

@@ -436,6 +436,46 @@ static b8 material_is(TEST* test, const char* name) {
     return result;
 }
 
+static const char* event_path_get(ASSET_ID id, void* user) {
+    (void)id;
+    return user;
+}
+
+static u8 imports_have_events(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test));
+    const char* const path = "res://models/fox.gltf.import";
+    YTEXT* import = ytext_load(path, false);
+    ANIMATION_EVENT events[ASSET_EVENTS_MAX], read[ASSET_EVENTS_MAX];
+    expect_should_be(0, asset_import_events_get(import, "anim:Walk", events));
+    ASSET_ID id;
+    asset_id_from_string(COAT_ID, &id);
+    events[0] = (ANIMATION_EVENT){.time = 0.7f, .volume = 0.5f, .sound = id, .name = "right"};
+    events[1] = (ANIMATION_EVENT){.time = 0.2f, .volume = 1.0f, .name = "left \"1\""};
+    expect_to_be_true(asset_import_events_set(import, "anim:Walk", events, 2, event_path_get, "res://materials/coat.y_material") && asset_import_events_set(import, "anim:Run", events + 1, 1, event_path_get, 0));
+    expect_to_be_true(ytext_save(import, path, 0));
+    ytext_destroy(import);
+    import = ytext_load(path, false);
+    YTEXT_ASSET asset;
+    expect_to_be_true(import && asset_import_material_get(import, "mat:Fur", &asset));
+    expect_should_be(2, asset_import_events_get(import, "anim:Walk", read));
+    expect_to_be_true(strcmp(read[0].name, events[1].name) == 0 && read[0].time == 0.2f && read[0].volume == 1.0f && !asset_id_is_valid(read[0].sound));
+    expect_to_be_true(strcmp(read[1].name, "right") == 0 && read[1].time == 0.7f && read[1].volume == 0.5f && asset_id_equal(read[1].sound, id));
+    expect_to_be_true(asset_import_events_set(import, "anim:Walk", 0, 0, event_path_get, 0) && asset_import_events_get(import, "anim:Walk", read) == 0 && asset_import_events_get(import, "anim:Run", read) == 1);
+
+    // Written by hand, with mistakes.
+    ytext_destroy(import);
+    expect_to_be_true(write_file(path, "!version = 1\n[sub_asset_overrides]\nanim:A.events = 5\nanim:B.events = [3, { name = \"no time\" }, { time = -1 }, { time = 2, volume = -1 }, { time = 1 }]\n"));
+    import = ytext_load(path, false);
+    expect_should_be(0, asset_import_events_get(import, "anim:A", read));
+    expect_should_be(1, asset_import_events_get(import, "anim:B", read));
+    expect_to_be_true(read[0].time == 1.0f && read[0].volume == 1.0f && !read[0].name[0]);
+    ytext_destroy(import);
+    expect_should_be(0, asset_import_events_get(0, "anim:A", read));
+    test_end(&test);
+    return true;
+}
+
 static u8 imports_name_materials_by_id(void) {
     TEST test;
     expect_to_be_true(test_begin(&test));
@@ -486,4 +526,5 @@ void asset_files_register_tests(void) {
     test_manager_register_test(files_are_deleted, "What uses an asset is known before it is deleted, also into the trash");
     test_manager_register_test(scans_read_only_changes, "Scans read only what changed, and tell of files with the same ID");
     test_manager_register_test(imports_name_materials_by_id, "Models get other materials by their ID, and the memory on the Quest is known on a PC");
+    test_manager_register_test(imports_have_events, "Import files: events of animations");
 }

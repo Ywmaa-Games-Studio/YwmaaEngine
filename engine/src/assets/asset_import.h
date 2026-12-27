@@ -4,6 +4,7 @@
 #include "core/uuid.h"
 #include "core/ytext.h"
 #include "defines.h"
+#include "resources/resource_types.h"
 
 /**
  * The IDs of assets, where they are kept:
@@ -23,6 +24,7 @@
  *
  *     [sub_asset_overrides]  # changes to a part that stay when the model is exported again
  *     mat:Fur.material = @ext(1)
+ *     anim:Walk.events = [{ name = "step", sound = @ext(2), time = 0.2, volume = 0.5 }, { name = "step", time = 0.7 }]
  *
  * Both belong into source control, and are moved together with their file. Nothing in them depends on the computer or on
  * what is in the file apart from its parts, so an edited image or model leaves them as they are.
@@ -72,6 +74,20 @@ YAPI const ASSET_SETTING* asset_import_settings(E_ASSET_TYPE type, u32* out_coun
  * @returns False if it is the one in the model.
  */
 YAPI b8 asset_import_material_get(YTEXT* import, const char* key, YTEXT_ASSET* out_asset);
+
+/** @brief The end of a key in [sub_asset_overrides] with the events of an animation: "anim:Walk.events". */
+#define ASSET_OVERRIDE_EVENTS ".events"
+/** @brief More than any animation should have. */
+#define ASSET_EVENTS_MAX 256
+/**
+ * @brief The events that an animation of a model has been given, by their times.
+ * @param key Of the part, "anim:Walk".
+ * @returns How many there are. Those that can't be read are left out, with a warning in the log.
+ */
+YAPI u32 asset_import_events_get(YTEXT* import, const char* key, ANIMATION_EVENT out_events[ASSET_EVENTS_MAX]);
+typedef const char* (*PFN_ASSET_PATH_GET)(ASSET_ID id, void* user);
+/** @brief Writes them into the document. 0 events take the line away. @param path_get Where the file of a sound is, which is written beside its ID. */
+YAPI b8 asset_import_events_set(YTEXT* import, const char* key, const ANIMATION_EVENT* events, u32 count, PFN_ASSET_PATH_GET path_get, void* user);
 //END Settings
 
 /** @brief Gives an asset and its parts new IDs, for a copy of another one. What refers to the old IDs then means the other. */

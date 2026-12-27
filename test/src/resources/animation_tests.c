@@ -8,6 +8,8 @@
 #include <math/ymath.h>
 #include <memory/scratch_arena.h>
 #include <platform/platform.h>
+#include <math.h>
+#include <systems/animation_clip.h>
 #include <systems/animation_system.h>
 #include <systems/job_system.h>
 
@@ -1064,10 +1066,165 @@ static u8 test_animation_batch_tsan_and_scaling_stress(void) {
     return true;
 }
 
+//START Events and own clips
+typedef struct TOLD {
+    char names[256];
+    u32 count;
+} TOLD;
+
+static void event_write(const ANIMATION_EVENT* event, void* user_data) {
+    TOLD* told = user_data;
+    if (told->count < sizeof(told->names) - 1) told->names[told->count++] = event->name[0];
+}
+
+static b8 events_are(TOLD* told, const char* names) {
+    const b8 same = strcmp(told->names, names) == 0;
+    if (!same) PRINT_ERROR("'%s' was told instead of '%s'.", told->names, names);
+    memset(told, 0, sizeof(*told));
+    return same;
+}
+
+static b8 events_clip_make(ANIMATION_CLIP* clip) {
+    animation_clip_init(clip, "walk");
+    // Not in their order.
+    return animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = 1.0f, .name = "end"}) && animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = 0.25f, .name = "left"}) &&
+           animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = 0.75f, .name = "right"}) && animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = 0.0f, .name = "start"}) &&
+           !animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = -1.0f}) && !animation_clip_event_add(clip, &(ANIMATION_EVENT){.time = NAN});
+}
+
+static u8 test_animation_events(void) {
+    ANIMATION_CLIP clip;
+    expect_to_be_true(events_clip_make(&clip) && clip.event_count == 4 && clip.duration == 1.0f);
+    TOLD told = {0};
+
+    // Once, from the beginning to the end, and nothing after it.
+    ANIMATION_LAYER layer = {.clip = 0, .loop = false};
+    expect_to_be_false(animation_layer_advance(&layer, &clip, 0.25f, event_write, &told));
+    expect_to_be_true(events_are(&told, "s"));  // The one at 0.25 is told when the time leaves it.
+    expect_to_be_false(animation_layer_advance(&layer, &clip, 0.0f, event_write, &told));
+    expect_to_be_true(events_are(&told, ""));
+    expect_to_be_false(animation_layer_advance(&layer, &clip, 0.25f, event_write, &told));
+    expect_to_be_true(events_are(&told, "l"));
+    expect_to_be_true(animation_layer_advance(&layer, &clip, 5.0f, event_write, &told) && layer.time == 1.0f);
+    expect_to_be_true(events_are(&told, "re"));
+    expect_to_be_true(animation_layer_advance(&layer, &clip, 5.0f, event_write, &told));
+    expect_to_be_true(events_are(&told, ""));
+
+    // Backwards.
+    expect_to_be_true(animation_layer_advance(&layer, &clip, -5.0f, event_write, &told) && layer.time == 0.0f);
+    expect_to_be_true(events_are(&told, "erls"));
+
+    // Round and round in one step.
+    layer = (ANIMATION_LAYER){.clip = 0, .loop = true};
+    expect_to_be_false(animation_layer_advance(&layer, &clip, 2.5f, event_write, &told));
+    expect_to_be_true(fabsf(layer.time - 0.5f) < 0.0001f && events_are(&told, "slreslresl"));
+    expect_to_be_false(animation_layer_advance(&layer, &clip, -1.0f, event_write, &told));
+    expect_to_be_true(fabsf(layer.time - 0.5f) < 0.0001f && events_are(&told, "lser"));
+
+    // However the time is cut into steps, forwards and backwards, each is told once per round.
+    static const f32 steps[] = {0.25f, 1.0f / 60.0f, 0.1f, 0.013f, 0.9f, 1.0f, 3.7f, 0.0001f};
+    for (u32 s = 0; s < sizeof(steps) / sizeof(steps[0]); ++s) {
+        for (i32 direction = 1; direction >= -1; direction -= 2) {
+            u32 counts[128] = {0};
+            // Whole rounds and a half, so that a rounding error doesn't matter.
+            layer = (ANIMATION_LAYER){.clip = 0, .loop = true, .time = 0.5f};
+            const u32 rounds = steps[s] < 0.001f ? 1 : 10;
+            f64 left = rounds;
+            while (left > 0.0) {
+                const f32 step = left < (f64)steps[s] ? (f32)left : steps[s];
+                animation_layer_advance(&layer, &clip, step * (f32)direction, event_write, &told);
+                left -= (f64)steps[s];
+                for (u32 i = 0; i < told.count; ++i) ++counts[(u8)told.names[i]];
+                memset(&told, 0, sizeof(told));
+            }
+            expect_to_be_true(counts['s'] == rounds && counts['l'] == rounds && counts['r'] == rounds && counts['e'] == rounds);
+        }
+    }
+
+    // Turning around in the middle: what was told isn't told again until the time comes back to it.
+    layer = (ANIMATION_LAYER){.clip = 0, .loop = true, .time = 0.2f};
+    animation_layer_advance(&layer, &clip, 0.1f, event_write, &told);
+    expect_to_be_true(events_are(&told, "l"));
+    animation_layer_advance(&layer, &clip, -0.02f, event_write, &told);
+    expect_to_be_true(events_are(&told, ""));
+    animation_layer_advance(&layer, &clip, -0.1f, event_write, &told);
+    expect_to_be_true(events_are(&told, "l"));
+
+    // Without anything to tell, without a length, and with a time that is no number.
+    layer = (ANIMATION_LAYER){.clip = 0, .loop = true, .time = 0.0f};
+    animation_layer_advance(&layer, &clip, 100000.0f, 0, 0);
+    expect_to_be_true(layer.time >= 0.0f && layer.time <= 1.0f);
+    ANIMATION_CLIP empty;
+    animation_clip_init(&empty, "empty");
+    layer = (ANIMATION_LAYER){.clip = 0, .loop = true};
+    animation_layer_advance(&layer, &empty, 1.0f, event_write, &told);
+    expect_to_be_true(layer.time == 0.0f && events_are(&told, ""));
+    animation_clip_free(&clip);
+    return true;
+}
+
+static u8 test_animation_own_clips(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+    SKELETON* skeleton = synthetic_skeleton_create(5);
+    expect_to_be_true(animation_joint_find(skeleton, "joint_3") == 3 && animation_joint_find(skeleton, "joint_9") == INVALID_ID);
+    expect_to_be_true(animation_clip_find(skeleton, "linear_walk") == 0 && animation_clip_find(skeleton, "fly") == -1);
+
+    ANIMATION_CLIP clip;
+    animation_clip_init(&clip, "fly");
+    const f32 up[3] = {0, 2, 0}, higher[3] = {0, 4, 0}, none[3] = {0, 0, 0}, wrong[3] = {0, NAN, 0};
+    expect_to_be_true(animation_clip_key_set(&clip, 1, ANIMATION_PATH_TRANSLATION, 1.0f, up) && animation_clip_key_set(&clip, 1, ANIMATION_PATH_TRANSLATION, 0.0f, none));
+    expect_to_be_true(clip.duration == 1.0f && clip.channel_count == 1 && clip.channels[0].key_count == 2);
+    expect_to_be_true(!animation_clip_key_set(&clip, 1, ANIMATION_PATH_TRANSLATION, 0.5f, wrong) && !animation_clip_key_set(&clip, 1, ANIMATION_PATH_TRANSLATION, -1.0f, up) && !animation_clip_key_set(&clip, INVALID_ID, ANIMATION_PATH_TRANSLATION, 0.0f, up));
+    JOINT_POSE pose[5];
+    animation_clip_sample(skeleton, &clip, 0.5f, pose);
+    expect_float_to_be(1.0f, pose[1].translation.y);
+
+    // The same time again changes the key.
+    expect_to_be_true(animation_clip_key_set(&clip, 1, ANIMATION_PATH_TRANSLATION, 1.0f, higher) && clip.channels[0].key_count == 2);
+    const Quaternion turned = Quaternion_from_axis_angle(Vector3_create(0, 0, 1), 1.0f, true);
+    expect_to_be_true(animation_clip_key_set(&clip, 2, ANIMATION_PATH_ROTATION, 0.5f, turned.elements));
+    // A joint that this skeleton doesn't have.
+    expect_to_be_true(animation_clip_key_set(&clip, 77, ANIMATION_PATH_SCALE, 0.5f, up));
+    expect_to_be_true(animation_clip_event_add(&clip, &(ANIMATION_EVENT){.time = 0.5f, .name = "flap"}));
+
+    ANIMATION_CLIP copy;
+    expect_to_be_true(animation_clip_copy(&clip, &copy) && copy.channel_count == 3 && copy.event_count == 1 && copy.channels != clip.channels && copy.channels[0].times != clip.channels[0].times);
+    animation_clip_free(&clip);
+    expect_to_be_true(!clip.channels && !clip.events && !clip.duration);
+    animation_clip_sample(skeleton, &copy, 0.5f, pose);
+    expect_float_to_be(2.0f, pose[1].translation.y);
+    expect_float_to_be(turned.z, pose[2].rotation.z);
+
+    expect_to_be_true(animation_clip_key_remove(&copy, 0, 0) && !animation_clip_key_remove(&copy, 0, 1) && !animation_clip_key_remove(&copy, 9, 0));
+    animation_clip_sample(skeleton, &copy, 0.0f, pose);
+    expect_float_to_be(4.0f, pose[1].translation.y);
+    expect_to_be_true(animation_clip_key_remove(&copy, 0, 0) && copy.channel_count == 2 && animation_clip_channel_find(&copy, 1, ANIMATION_PATH_TRANSLATION) == INVALID_ID && animation_clip_channel_find(&copy, 2, ANIMATION_PATH_ROTATION) == 0);
+    expect_to_be_true(animation_clip_event_remove(&copy, 0) && !animation_clip_event_remove(&copy, 0));
+    animation_clip_free(&copy);
+
+    // A copy of a cubic one, where a new key gets flat tangents.
+    expect_to_be_true(animation_clip_copy(&skeleton->clips[2], &copy));
+    u32 cubic = 0;
+    while (cubic < copy.channel_count && copy.channels[cubic].interpolation != ANIMATION_INTERPOLATION_CUBIC) ++cubic;
+    expect_to_be_true(cubic < copy.channel_count);
+    const u32 joint = copy.channels[cubic].joint;
+    const E_ANIMATION_PATH path = (E_ANIMATION_PATH)copy.channels[cubic].path;
+    expect_to_be_true(animation_clip_key_set(&copy, joint, path, 20.0f, path == ANIMATION_PATH_ROTATION ? turned.elements : up));
+    animation_clip_sample(skeleton, &copy, 20.0f, pose);
+    expect_float_to_be(path == ANIMATION_PATH_SCALE ? 2.0f : path == ANIMATION_PATH_TRANSLATION ? 2.0f : turned.z, path == ANIMATION_PATH_SCALE ? pose[joint].scale.y : path == ANIMATION_PATH_TRANSLATION ? pose[joint].translation.y : pose[joint].rotation.z);
+    animation_clip_free(&copy);
+    skeleton_destroy(skeleton);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_animation_own_clips"));
+    return true;
+}
+//END Events and own clips
+
 void animation_register_tests(void) {
 #ifndef YANIM_STANDALONE
     test_manager_register_test(test_animation_import_and_poses, "Animation: a glTF skeleton is imported, saved, loaded and posed");
 #endif
+    test_manager_register_test(test_animation_events, "Animation: events are told once, in both directions and round and round");
+    test_manager_register_test(test_animation_own_clips, "Animation: clips made and changed in code");
     test_manager_register_test(test_animation_batch_unit_and_edge_cases, "Animation: batch unit & edge cases");
     test_manager_register_test(test_animation_batch_determinism_1_vs_n, "Animation: 1-thread vs N-thread bit-exact determinism");
     test_manager_register_test(test_animation_batch_zero_steady_allocs, "Animation: zero steady-state heap allocations");

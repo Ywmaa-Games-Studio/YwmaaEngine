@@ -51,6 +51,7 @@ static u8 builtin_tables(void) {
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
         {tree->trigger_area, &TRIGGER_AREA_COMP_DEFAULT, "TriggerArea", {"is_active", "detects_static", "reports_stay"}},
         {tree->audio_source, &AUDIO_SOURCE_COMP_DEFAULT, "AudioSource", {"sound", "volume", "pitch", "is_looping", "plays_at_start", "is_3d", "falloff", "min_distance", "max_distance", "max_voices"}},
+        {tree->animator, &ANIMATOR_COMP_DEFAULT, "Animator", {"clip", "speed", "is_looping", "plays_at_start"}},
         {tree->audio_listener, &AUDIO_LISTENER_COMP_DEFAULT, "AudioListener", {"is_active"}},
         {tree->character_controller, &CHARACTER_CONTROLLER_COMP_DEFAULT, "CharacterController", {"velocity", "motion", "height", "radius", "slope_limit", "step_height", "gravity_factor", "up", "mass", "push_force", "layer", "mask", "is_solid", "turns_with_ground", "is_on_ground", "air_time"}},
     };
@@ -78,7 +79,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(15, with_properties);
+    expect_should_be(16, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

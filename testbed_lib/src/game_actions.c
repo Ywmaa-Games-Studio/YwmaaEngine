@@ -41,6 +41,8 @@ void game_actions_setup(APPLICATION* game_instance) {
     actions->fly = input_action_add(map, "fly", INPUT_ACTION_AXIS, ACTION_SET_GAME);
     input_action_bind(map, actions->fly, input_binding_key(KEY_SPACE, KEYMAP_MODIFIER_NONE_BIT, 1, 0));
     input_action_bind(map, actions->fly, input_binding_key(KEY_X, KEYMAP_MODIFIER_NONE_BIT, -1, 0));
+    actions->view = input_action_add(map, "view", INPUT_ACTION_BUTTON, ACTION_SET_GAME);
+    input_action_bind(map, actions->view, input_binding_key(KEY_C, KEYMAP_MODIFIER_NONE_BIT, 1, 0));
     input_action_bind(map, actions->fly, input_binding_gamepad(INPUT_GAMEPAD_RIGHT_TRIGGER, 1, 0));
     input_action_bind(map, actions->fly, input_binding_gamepad(INPUT_GAMEPAD_LEFT_TRIGGER, -1, 0));
 }
@@ -67,6 +69,7 @@ void game_actions_update(APPLICATION* game_instance, f32 delta_time) {
     const b8 is_walking = character_course_is_active(state);
     const f32 fly = input_action_value(&actions->snapshot, actions->fly);
     if (is_walking) character_course_input(state, move, 0.0f, input_action_just_pressed(&actions->snapshot, actions->fly) && fly > 0.0f, fly < -0.5f);
+    if (is_walking && input_action_just_pressed(&actions->snapshot, actions->view)) character_course_view_change(state);
     if (is_walking) move = (Vector2){0};
     if (move.y != 0.0f) camera_move_forward(camera, move.y * move_speed * delta_time);
     if (move.x != 0.0f) camera_move_right(camera, move.x * move_speed * delta_time);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor.h"
+#include "editor_animation.h"
 #include "editor_assets.h"
 #include "editor_clipboard.h"
 #include "editor_console.h"
@@ -88,6 +89,7 @@ struct EDITOR {
     EDITOR_PLAY play;
     EDITOR_ASSETS assets;
     EDITOR_MATERIALS materials;
+    EDITOR_ANIMATION animation;
     EDITOR_PREVIEW preview;
     EDITOR_CLIPBOARD clipboard;
     char title[VFS_PATH_MAX];  // the window's, as it is shown

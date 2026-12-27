@@ -3,6 +3,8 @@
 #include "core/yname.h"
 #include "defines.h"
 #include "math/math_types.h"
+#include "resources/resource_types.h"
+#include "systems/animation_system.h"
 
 struct Camera;
 struct UI_DRAW_LAYERS;
@@ -138,6 +140,19 @@ YAPI b8 render_scene_instance_animation_time_set(struct RENDER_SCENE* scene, REN
 YAPI u32 render_scene_instance_animation_count_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
 /** @return 0 if there is no such animation. */
 YAPI const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, u32 index);
+/**
+ * @brief Shows an instance in a pose that somebody else works out, such as scene/scene_animation.h, or a program with movement of its
+ * own. It stays until the next one. The animations above stand still meanwhile.
+ *
+ * @param pose Where each joint is, relative to its parent (systems/animation_system.h). 0: the animations above move it again.
+ * @param joint_count As the model's skeleton has.
+ * @return False if there is no such instance, or its mesh isn't loaded or has other joints. Try again with the next frame then.
+ */
+YAPI b8 render_scene_instance_pose_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const JOINT_POSE* pose, u32 joint_count);
+/** @brief The same with the out_skin_matrices of animation_pose_matrices. Costs next to nothing if they are the same as before. */
+YAPI b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* skin_matrices, u32 joint_count);
+/** @brief The joints and animations of the instance's mesh. 0 while it is loading, or if it has none. Ask again in each frame. */
+YAPI const SKELETON* render_scene_instance_skeleton_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
 //END Skeletal animation
 
 //START Skybox

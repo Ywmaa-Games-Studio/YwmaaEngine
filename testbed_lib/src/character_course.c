@@ -3,6 +3,7 @@
 #include "game_state.h"
 
 #include <core/logger.h>
+#include <input/input.h>
 #include <math/ymath.h>
 #include <renderer/camera.h>
 
@@ -12,6 +13,11 @@
 #define STANDING_HEIGHT 1.8f
 #define CROUCHING_HEIGHT 1.0f
 #define EYES_BELOW_TOP 0.12f
+#define CAMERA_DISTANCE 4.5f
+#define FIGURE_SCALE 0.8f
+// How fast the ground goes by under the feet, in m/s, so that they don't slide.
+#define WALK_PACE (0.92f * FIGURE_SCALE)
+#define RUN_PACE (4.5f * FIGURE_SCALE)
 #define COYOTE_SECONDS 0.1f  // A jump still works that long after walking over an edge.
 
 static const Vector3 start_position = {{{0.0f, 0.1f, 9.0f}}};
@@ -130,11 +136,26 @@ b8 character_course_build(TESTBED_GAME_STATE* state) {
     TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
     place.position = start_position;
     course->hero = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("hero")}}, {tree->transform, &place}, {tree->world_transform, 0}, {tree->character_controller, 0}}, 4);
+    // The figure only shows what the character does. The model looks along Z.
+    course->figure_yaw = Y_PI;
+    TRANSFORM_COMP figure_place = TRANSFORM_COMP_DEFAULT;
+    figure_place.rotation = turn_around_y(180.0f);
+    figure_place.scale = vec(FIGURE_SCALE, FIGURE_SCALE, FIGURE_SCALE);
+    ANIMATOR_COMP animator = ANIMATOR_COMP_DEFAULT;
+    animator.clip = yname_create("Idle");
+    // How the steps are heard, which are events of its animations (assets/models/Rogue.glb.import).
+    AUDIO_SOURCE_COMP steps = AUDIO_SOURCE_COMP_DEFAULT;
+    steps.volume = 0.7f;
+    steps.min_distance = 4.0f;
+    course->figure = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("figure")}}, {tree->transform, &figure_place}, {tree->world_transform, 0},
+        {tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = game_world_model_find("Rogue")}}, {tree->animator, &animator}, {tree->audio_source, &steps}}, 6);
+    scene_tree_parent_set(tree, course->figure, course->hero);
+    course->camera_distance = CAMERA_DISTANCE;
     course->eye_height = STANDING_HEIGHT - EYES_BELOW_TOP;
     course->camera_yaw = 0.0f;
     camera_position_set(state->world_camera, vec(start_position.x, start_position.y + course->eye_height, start_position.z));
-    camera_rotation_euler_set(state->world_camera, Vector3_zero());
-    PRINT_INFO("Course for characters. Walk: WASD, look: right mouse button, jump: Space, crouch: X. In VR: the sticks, jump and crouch with the right one.");
+    camera_rotation_euler_set(state->world_camera, vec(input_xr_active() ? 0.0f : deg_to_rad(-14.0f), 0, 0));
+    PRINT_INFO("Course for characters. Walk: WASD, look: right mouse button, jump: Space, crouch: X, from behind or through its eyes: C. In VR: the sticks, jump and crouch with the right one.");
     return entity_handle_is_valid(course->hero);
 }
 
@@ -169,6 +190,7 @@ void character_course_turn(TESTBED_GAME_STATE* state) {
     TRANSFORM_COMP* place = yworld_get(tree->world, course->hero, tree->transform);
     if (!place || turn == 0.0f) return;
     place->rotation = Quaternion_normalize(Quaternion_multiply(Quaternion_from_axis_angle(vec(0, 1, 0), turn, true), place->rotation));
+    course->figure_yaw -= turn;  // The camera goes around it.
     yworld_add(tree->world, course->hero, tree->dirty, 0);
 }
 
@@ -214,6 +236,61 @@ void character_course_step(SCENE_PHYSICS* physics, void* user_data) {
     course->wants_jump = false;
 }
 
+void character_course_view_change(TESTBED_GAME_STATE* state) {
+    state->world.course.is_first_person = !state->world.course.is_first_person;
+}
+
+// Which animation fits to what the character does.
+static void figure_update(TESTBED_GAME_STATE* state, b8 is_hidden, f32 hero_yaw, f32 delta_time) {
+    CHARACTER_COURSE* course = &state->world.course;
+    SCENE_TREE* tree = state->world.tree;
+    SCENE_ANIMATION* animation = state->world.animation;
+    const CHARACTER_CONTROLLER_COMP* hero = yworld_get(tree->world, course->hero, tree->character_controller);
+    MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, course->figure, tree->mesh_instance);
+    ANIMATOR_COMP* animator = yworld_get(tree->world, course->figure, tree->animator);
+    TRANSFORM_COMP* place = yworld_get(tree->world, course->figure, tree->transform);
+    if (!hero || !mesh || !animator || !place) return;
+    if (mesh->is_hidden != is_hidden) {
+        mesh->is_hidden = is_hidden;
+        yworld_add(tree->world, course->figure, tree->dirty, 0);
+    }
+
+    const f32 speed = ysqrt(hero->velocity.x * hero->velocity.x + hero->velocity.z * hero->velocity.z);
+    const b8 is_in_air = !hero->is_on_ground && (course->had_jump || hero->air_time > 0.15f);  // Not on each step of the stairs.
+    animator->speed = 1.0f;
+    if (is_in_air) {
+        if (!course->was_in_air && course->had_jump) scene_animation_play(animation, course->figure, "Jump_Start", false, 0.05f);
+        else if (!course->had_jump || scene_animation_has_ended(animation, course->figure)) scene_animation_play(animation, course->figure, "Jump_Idle", true, 0.15f);
+    } else if (speed > WALK_SPEED * 0.6f) {
+        scene_animation_play(animation, course->figure, "Running_A", true, 0.15f);
+        animator->speed = speed / RUN_PACE;
+    } else if (speed > 0.3f) {
+        scene_animation_play(animation, course->figure, "Walking_A", true, 0.15f);
+        animator->speed = speed / WALK_PACE;
+    } else if (course->was_in_air) {
+        scene_animation_play(animation, course->figure, "Jump_Land", false, 0.05f);
+    } else if (!scene_animation_is_playing(animation, course->figure, "Jump_Land")) {
+        scene_animation_play(animation, course->figure, "Idle", true, 0.2f);
+    }
+    course->was_in_air = is_in_air;
+
+    // It looks where it goes, by the shorter way.
+    if (speed > 0.3f) course->figure_yaw += angle_between(course->figure_yaw, yatan2(hero->velocity.x, hero->velocity.z) - hero_yaw) * YMIN(delta_time * 12.0f, 1.0f);
+    place->rotation = Quaternion_from_axis_angle(vec(0, 1, 0), course->figure_yaw, true);
+    yworld_add(tree->world, course->figure, tree->dirty, 0);
+}
+
+// Nearer if there is a wall between them.
+static Vector3 behind_get(TESTBED_GAME_STATE* state, Vector3 eyes, f32 delta_time) {
+    CHARACTER_COURSE* course = &state->world.course;
+    const Vector3 back = camera_backward(state->world_camera);
+    const YPHYS_QUERY_FILTER filter = {.skip_moving = true};
+    PHYSICS_RAY_HIT hit;
+    const f32 room = scene_physics_ray_cast(state->world.physics, eyes, back, CAMERA_DISTANCE + 0.3f, &filter, &hit) ? YMAX(hit.distance - 0.3f, 0.3f) : CAMERA_DISTANCE;
+    course->camera_distance = YMIN(room, course->camera_distance + delta_time * 6.0f);
+    return Vector3_add(eyes, Vector3_multiply_scalar(back, course->camera_distance));
+}
+
 void character_course_look(TESTBED_GAME_STATE* state, f32 delta_time) {
     CHARACTER_COURSE* course = &state->world.course;
     const SCENE_TREE* tree = state->world.tree;
@@ -225,10 +302,14 @@ void character_course_look(TESTBED_GAME_STATE* state, f32 delta_time) {
     const f32 wanted = (height > 0.0f ? height : STANDING_HEIGHT) - EYES_BELOW_TOP;
     course->eye_height += (wanted - course->eye_height) * YMIN(delta_time * 12.0f, 1.0f);
     const f32* m = drawn->matrix.data;
-    camera_position_set(state->world_camera, vec(m[12], m[13] + course->eye_height, m[14]));
     Vector3 look = camera_rotation_euler_get(state->world_camera);
     look.y = course->camera_yaw = yatan2(m[8], m[10]);  // Of its Z axis.
     camera_rotation_euler_set(state->world_camera, look);
+    const Vector3 eyes = vec(m[12], m[13] + course->eye_height, m[14]);
+    // In VR, the view must never move by itself.
+    const b8 is_first_person = course->is_first_person || input_xr_active();
+    figure_update(state, is_first_person, course->camera_yaw, delta_time);
+    camera_position_set(state->world_camera, is_first_person ? eyes : behind_get(state, eyes, delta_time));
 }
 
 //END Playing

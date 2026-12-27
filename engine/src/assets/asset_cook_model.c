@@ -281,6 +281,25 @@ static void skeletons_make(COOK* cook) {
     }
 }
 
+// What the .import file says about them.
+static u32 events_add(const COOK* cook, const ASSET_DOC_ANIMATION* animation, u8** bytes) {
+    ANIMATION_EVENT* events = yallocate_aligned(sizeof(ANIMATION_EVENT) * ASSET_EVENTS_MAX, 8, MEMORY_TAG_RESOURCE);
+    const u32 count = asset_import_events_get(cook->model->import, animation->key, events);
+    f32 duration = 0.0f;
+    for (u32 i = 0; i < animation->channel_count; ++i) if (animation->channels[i].key_count) duration = YMAX(duration, animation->channels[i].times[animation->channels[i].key_count - 1]);
+    for (u32 i = 0; i < count; ++i) {
+        if (events[i].time <= duration) continue;
+        PRINT_WARNING("'%s': an event of '%s' is at %.3f s, but the animation ends at %.3f s. It is moved there.", cook->model->source_name, animation->name, (f64)events[i].time, (f64)duration);
+        events[i].time = duration;
+    }
+    if (count) {
+        const u32 head[2] = {count, bytes_add(bytes, events, sizeof(ANIMATION_EVENT) * count)};
+        memcpy(*bytes + sizeof(u32), head, sizeof(head));
+    }
+    yfree(events);
+    return count;
+}
+
 static void animations_make(COOK* cook) {
     const ASSET_DOC* doc = cook->model->doc;
     for (u32 a = 0; a < doc->animation_count; ++a) {
@@ -300,6 +319,7 @@ static void animations_make(COOK* cook) {
             if (is_joint) footprint.cpu_persistent_bytes += sizeof(f32) * (source->key_count + asset_doc_channel_value_count(source));
         }
         if (other_count) PRINT_WARNING("'%s': animation '%s' also moves %u things that aren't joints, which stay still for now.", cook->model->source_name, animation->name, other_count);
+        footprint.cpu_persistent_bytes += sizeof(ANIMATION_EVENT) * (u64)events_add(cook, animation, &bytes);
         part_add(cook, COOKED_CHUNK_ANIMATION, animation->key, animation->name, bytes, &footprint);
     }
 }

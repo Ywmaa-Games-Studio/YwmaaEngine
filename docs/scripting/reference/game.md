@@ -111,6 +111,8 @@ typedef struct GAME {
     u64 step;
     // Plays the AudioSources (scene/scene_audio.h): scene_audio_play(game->audio, entity).
     struct SCENE_AUDIO* audio;
+    // Plays the Animators (scene/scene_animation.h): scene_animation_play(game->animation, entity, "Walk", true, 0.2f).
+    struct SCENE_ANIMATION* animation;
 } GAME;
 ```
 

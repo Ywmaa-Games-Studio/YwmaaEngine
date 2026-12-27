@@ -49,6 +49,7 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
 | [scene_physics.h](../engine/src/scene/scene_physics.h) | Makes `RigidBody`, `Collider`, `TriggerArea` and `CharacterController` come to life, beside a scene tree ([physics-history.md](physics-history.md)) |
 | [scene_audio.h](../engine/src/scene/scene_audio.h) | Makes `AudioSource` and `AudioListener` heard, beside a scene tree ([audio-history.md](audio-history.md)) |
+| [scene_animation.h](../engine/src/scene/scene_animation.h) | Moves the models of entities with an `Animator`, beside a scene tree ([animation-history.md](animation-history.md)) |
 | [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Skies as assets: `.y_sky` files. The `Sky` component refers to one |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
 | [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged fixed-size storage with 32-bit generational `POOL_HANDLE`s and bitmask iteration |

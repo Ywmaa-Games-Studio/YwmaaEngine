@@ -368,6 +368,23 @@ typedef struct AUDIO_LISTENER_COMP {
 
 "AudioListener": hears in place of the camera, such as a character that the camera looks at from far away. Its right ear is at the entity's +X side. It needs a Transform.
 
+### ANIMATOR_COMP
+
+```c
+typedef struct ANIMATOR_COMP {
+    // As the model calls it. YNAME_NONE: its first one. Another one is played from the next scene_animation_play on.
+    yname clip;
+    // 2: twice as fast. 0: it stands still. Below 0: backwards. For all clips, and can be changed while one plays, without tree->dirty.
+    f32 speed;
+    // `clip` begins again after its end.
+    b8 is_looping;
+    // `clip` plays when the game starts, or when the entity is made.
+    b8 plays_at_start;
+} ANIMATOR_COMP;
+```
+
+"Animator": plays the animations of the entity's MeshInstance ([`scene/scene_animation.h`](animation.md)), such as those of a character from a glTF file. One clip plays at the start, and the game's code plays others with [`scene_animation_play`](animation.md#scene_animation_play). The clip's events, such as steps, are in the model's import settings.
+
 ### TRANSFORM_COMP_DEFAULT
 
 ```c
@@ -422,6 +439,12 @@ What the components have when they are added without a value, and what files lea
 
 ```c
 #define AUDIO_SOURCE_COMP_DEFAULT ((AUDIO_SOURCE_COMP){.volume = 1.0f, .pitch = 1.0f, .is_3d = true, .min_distance = 1.0f, .max_distance = 50.0f, .max_voices = 1})
+```
+
+### ANIMATOR_COMP_DEFAULT
+
+```c
+#define ANIMATOR_COMP_DEFAULT ((ANIMATOR_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
 ```
 
 ### AUDIO_LISTENER_COMP_DEFAULT

@@ -66,6 +66,8 @@ typedef struct SCENE_TREE {
     COMPONENT_ID audio_source;
     COMPONENT_ID audio_listener;
     COMPONENT_ID audio_seen;  // For scene_audio.h: a sparse tag for each AudioSource that it knows.
+    COMPONENT_ID animator;
+    struct SCENE_ANIMATION* animation;  // scene_animation.h. 0: there is none.
 } SCENE_TREE;
 ```
 
@@ -134,7 +136,7 @@ Where an entity is in the world now, from its Transform and those above it. Worl
 RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);
 ```
 
-The instance that shows the entity's MeshInstance, for playing animations. Invalid before the next update, and if nothing is drawn.
+The instance that shows the entity's MeshInstance. An Animator ([`scene_animation.h`](animation.md)) plays its animations. Invalid before the next update, and if nothing is drawn.
 
 ### scene_tree_material_preview
 

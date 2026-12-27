@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/asset_handle.h"
+#include "core/uuid.h"
 #include "math/math_types.h"
 #include "resources/texture_compress.h"
 
@@ -415,12 +416,27 @@ typedef struct ANIMATION_CHANNEL {
     f32* values;
 } ANIMATION_CHANNEL;
 
+/** @brief Something that happens at a time in a clip, such as a foot that touches the ground. */
+typedef struct ANIMATION_EVENT {
+    /** @brief In seconds, not after the clip's duration. */
+    f32 time;
+    /** @brief Of the sound. 1: as in the file. */
+    f32 volume;
+    /** @brief Heard then, without code. ASSET_ID_NONE: nothing. */
+    ASSET_ID sound;
+    /** @brief What code knows it by. Several can have the same one. */
+    char name[SKELETON_NAME_MAX_LENGTH];
+} ANIMATION_EVENT;
+
 typedef struct ANIMATION_CLIP {
     char name[SKELETON_NAME_MAX_LENGTH];
-    /** @brief Time of the last key, in seconds. */
+    /** @brief In seconds: the time of the last key, or longer. */
     f32 duration;
     u32 channel_count;
     ANIMATION_CHANNEL* channels;
+    u32 event_count;
+    /** @brief By their times. */
+    ANIMATION_EVENT* events;
 } ANIMATION_CLIP;
 
 /** @brief The joints of a skinned mesh and the animations that move them. See animation_system.h. */

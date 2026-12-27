@@ -4,9 +4,9 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
-1. [Animation](roadmap-animation.md) steps 1 to 3
-2. [Example scenes, then the fair](roadmap-scenes.md#steps): steps A and B of the scenes. They also show what the editor still lacks
-3. A small, complete game made only in the editor, to see what is missing
+1. [Example scenes, then the fair](roadmap-scenes.md#steps): steps A and B of the scenes. They also show what the editor still lacks
+2. A small, complete game made only in the editor, to see what is missing. Characters, physics, sound and simple [animation](animation-history.md) are there now
+3. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines), and what else the game was missing; steps 1 and 3 when something needs them
 4. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
 5. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
 
@@ -41,7 +41,7 @@ Started: sounds and music from files play on every platform, with volume, pitch 
 
 ### Animation
 
-Planned in [roadmap-animation.md](roadmap-animation.md) (unified curve/keyframe timelines for skeletal + reflected `YPROPERTY_DESC` properties, compiled flat `ANIM_GRAPH` with state machines/1D-2D blend trees/masks/additive layers, procedural IK incl. VR & foot grounding, root motion, events/notifies, GPU morph targets, compression/retargeting, and Editor panels on `ui_graph.c` + curve canvas).
+Started: characters from glTF files play their animations in scenes, fade between them, and tell when a foot touches the ground, with an `Animator` ([animation-history.md](animation-history.md)). Planned in [roadmap-animation.md](roadmap-animation.md) (unified curve/keyframe timelines for skeletal + reflected `YPROPERTY_DESC` properties, compiled flat `ANIM_GRAPH` with state machines/1D-2D blend trees/masks/additive layers, procedural IK incl. VR & foot grounding, root motion, GPU morph targets, compression/retargeting, and Editor panels on `ui_graph.c` + curve canvas).
 
 - Animating any value with curves and timelines, sound and function calls included **(G)**
 - Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**

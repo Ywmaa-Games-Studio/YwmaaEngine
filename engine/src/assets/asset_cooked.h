@@ -30,7 +30,7 @@ struct GEOMETRY_CONFIG;
 #define ASSET_COOKED_EXTENSION ".y_model"
 #define ASSET_COOKED_TEXTURE_EXTENSION ".y_texture"
 /** @brief Raise it when the form of the file, or what the cooker does with a document, changes. Files are then made again. */
-#define ASSET_COOKED_VERSION 4
+#define ASSET_COOKED_VERSION 5
 
 /** @brief What the files are for. Models are the same for all of them so far. Pictures are BC7 on PCs, ASTC on Android and Quest,
  * and as they are on the web. Without a screen they have no pixels, only their size. */
@@ -193,7 +193,7 @@ typedef struct COOKED_JOINT {
     u32 node;
 } COOKED_JOINT;
 
-// An animation is its count of channels (u32) and, from byte 16 on, these.
+// An animation is its count of channels (u32), its count of events (u32), where those are (u32) and, from byte 16 on, these. The events are ANIMATION_EVENTs by their times.
 typedef struct COOKED_CHANNEL {
     u32 node;
     u32 path;           // E_ANIMATION_PATH
@@ -202,6 +202,7 @@ typedef struct COOKED_CHANNEL {
     u32 times;
     u32 values;
 } COOKED_CHANNEL;
+
 typedef enum E_COOKED_TEXTURE {
     COOKED_TEXTURE_FLIPPED = 0x1,      // Begins with the lowest row, as materials need it.
     COOKED_TEXTURE_TRANSPARENT = 0x2,  // A pixel is less than fully opaque.

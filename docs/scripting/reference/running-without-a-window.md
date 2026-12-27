@@ -16,7 +16,7 @@ if (game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = "res://scenes/main.y_s
 }
 ```
 
-A frame: 1. The library's `update`, and the systems of `STAGE_INPUT` and `STAGE_PRE_PHYSICS`. 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the systems of `game->fixed_schedule` for these two stages, the bodies move, and then its other systems. 3. The systems up to `STAGE_TRANSFORM`. Everything that moved is brought to where it is drawn. 4. The systems of the last stages. 5. Sounds, from where everything is now.
+A frame: 1. The library's `update`, and the systems of `STAGE_INPUT` and `STAGE_PRE_PHYSICS`. 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the systems of `game->fixed_schedule` for these two stages, the bodies move, and then its other systems. 3. The systems up to `STAGE_TRANSFORM`. Everything that moved is brought to where it is drawn. 4. Animations, which tell their events to the next `update`. 5. The systems of the last stages. 6. Sounds, from where everything is now.
 
 ### GAME_RUN_CONFIG
 
@@ -67,7 +67,7 @@ One frame. `run->game.quits` tells whether the game wants to go on.
 void game_run_step(GAME_RUN* run);
 ```
 
-Exactly one step, without `update` and without drawing: for a server that has its own clock, or for learning.
+Exactly one step, without `update` and without drawing: for a server that has its own clock, or for learning. Animations move on too, and the next `fixed_update` can read their events.
 
 ### game_run_stop
 

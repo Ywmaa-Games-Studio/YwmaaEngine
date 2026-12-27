@@ -8,6 +8,7 @@
 static void clear(GAME_RUN* run) {
     if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
     if (run->game.fixed_schedule) plugin_schedule_destroy(run->game.fixed_schedule);
+    scene_animation_destroy(run->game.animation);
     scene_audio_destroy(run->game.audio);
     scene_physics_destroy(run->game.physics);
     if (run->game.tree) scene_tree_destroy(run->game.tree);
@@ -58,8 +59,9 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     physics.user_data = run;
     if (game->tree) game->physics = scene_physics_create(&physics);
     if (game->tree) game->audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = game->tree, .camera = config->camera, .leaves_output_closed = config->leaves_audio_output_closed});
+    if (game->tree) game->animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = game->tree, .render_scene = config->render_scene, .audio = game->audio});
     const char* problem = 0;
-    if (!game->physics || !game->audio || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
+    if (!game->physics || !game->audio || !game->animation || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
     // First, so that the scene's components have their types.
     else if (run->library->types_register && !run->library->types_register(game->tree->world)) problem = "its library couldn't register its component types";
     if (!problem) {
@@ -88,6 +90,7 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     game->delta_time = delta_time;
     stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
     scene_tree_update(game->tree);
+    scene_animation_update(game->animation, delta_time);
     stages_run(game, game->schedule, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
     scene_audio_update(game->audio, delta_time);
     ++game->frame;
@@ -97,6 +100,7 @@ void game_run_step(GAME_RUN* run) {
     GAME* game = &run->game;
     if (!game->tree) return;
     scene_physics_step(game->physics);
+    scene_animation_update(game->animation, scene_physics_step_time(game->physics));
     game->time += (f64)scene_physics_step_time(game->physics);
 }
 

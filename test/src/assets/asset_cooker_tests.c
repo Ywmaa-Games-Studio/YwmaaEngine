@@ -3,6 +3,7 @@
 #include "../test_manager.h"
 
 #include <assets/asset_cooker.h>
+#include <assets/asset_import.h>
 #include <assets/asset_doc.h>
 #include <core/ymemory.h>
 #include <data_structures/darray.h>
@@ -439,7 +440,12 @@ static u8 models_know_their_memory(void) {
     return true;
 }
 
-// A fox with a skeleton, three animations and a picture inside.
+static const char* event_path_get(ASSET_ID id, void* user) {
+    (void)id, (void)user;
+    return "res://step.wav";
+}
+
+// A fox with a skeleton, three animations, one with events, and a picture inside.
 static u8 animated_models_know_their_memory(void) {
     TEST test;
     u64 size = 0;
@@ -451,6 +457,11 @@ static u8 animated_models_know_their_memory(void) {
     test.cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_PC});
     asset_registry_target_set(test.registry, ASSET_TARGET_PC);
     expect_should_be('c', cook(&test, "res://fox.glb"));
+    YTEXT* import = ytext_load("res://fox.glb.import", false);
+    expect_to_be_true(import && asset_import_events_set(import, "anim:Walk", (ANIMATION_EVENT[]){{.time = 100.0f, .volume = 1.0f, .name = "late"}, {.time = 0.25f, .volume = 0.5f, .sound = {.hi = 1, .lo = 2}, .name = "step"}}, 2, event_path_get, 0));
+    expect_to_be_true(ytext_save(import, "res://fox.glb.import", 0));
+    ytext_destroy(import);
+    expect_should_be('c', cook(&test, "res://fox.glb"));
     ASSET_INFO info;
     ASSET_MEMORY_FOOTPRINT footprint;
     expect_to_be_true(asset_registry_find(test.registry, "res://fox.glb", "", &info) && asset_registry_footprint(test.registry, info.id, &footprint));
@@ -461,7 +472,14 @@ static u8 animated_models_know_their_memory(void) {
     u64 kept = sizeof(SKELETON) + sizeof(SKELETON_JOINT) * skeleton->joint_count + sizeof(ANIMATION_CLIP) * skeleton->clip_count;
     for (u32 c = 0; c < skeleton->clip_count; ++c) {
         const ANIMATION_CLIP* clip = &skeleton->clips[c];
-        kept += sizeof(ANIMATION_CHANNEL) * clip->channel_count;
+        kept += sizeof(ANIMATION_CHANNEL) * clip->channel_count + sizeof(ANIMATION_EVENT) * clip->event_count;
+        const b8 is_walk = strcmp(clip->name, "Walk") == 0;
+        expect_should_be(is_walk ? 2 : 0, clip->event_count);
+        if (is_walk) {
+            expect_to_be_true(strcmp(clip->events[0].name, "step") == 0 && clip->events[0].time == 0.25f && clip->events[0].volume == 0.5f && clip->events[0].sound.lo == 2);
+            // It was after the end.
+            expect_to_be_true(strcmp(clip->events[1].name, "late") == 0 && clip->events[1].time == clip->duration);
+        }
         for (u32 i = 0; i < clip->channel_count; ++i) {
             const ANIMATION_CHANNEL* channel = &clip->channels[i];
             const u32 numbers = (channel->path == ANIMATION_PATH_ROTATION ? 4 : 3) * (channel->interpolation == ANIMATION_INTERPOLATION_CUBIC ? 3 : 1);

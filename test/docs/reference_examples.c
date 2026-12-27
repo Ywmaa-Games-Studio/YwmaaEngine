@@ -11,6 +11,7 @@
 #include <math/ymath.h>
 #include <memory/yheap.h>
 #include <renderer/camera.h>
+#include <scene/scene_animation.h>
 #include <scene/scene_audio.h>
 #include <scene/scene_file.h>
 #include <scene/scene_physics.h>
@@ -255,6 +256,46 @@ scene_audio_play(audio, door);
 }
 //END scene/scene_audio.h
 
+//START scene/scene_animation.h
+static u8 animation_run(void) {
+    SCENE_TREE* tree = scene_tree_create(0);
+    struct RENDER_SCENE* render_scene = 0;
+    SCENE_AUDIO* audio = 0;
+    const f32 delta_time = 0.05f;
+    const ENTITY_HANDLE hero = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->mesh_instance, 0}, {tree->animator, 0}}, 3);
+SCENE_ANIMATION* animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = tree, .render_scene = render_scene, .audio = audio});
+
+// Every frame, after scene_tree_update and before scene_audio_update.
+scene_animation_update(animation, delta_time);
+
+// From the game's code, for an entity with an Animator and a MeshInstance:
+scene_animation_play(animation, hero, "Walk", true, 0.2f);
+    // It has no model. docs/scripting/animation.md has one.
+    expect_to_be_false(scene_animation_is_playing(animation, hero, "Walk"));
+    scene_animation_destroy(animation);
+    scene_tree_destroy(tree);
+    return true;
+}
+//END scene/scene_animation.h
+
+//START systems/animation_clip.h
+static u8 clips_run(void) {
+    SKELETON_JOINT hand = {.name = "Hand", .parent = -1, .scale = {{{1, 1, 1}}}};
+    const SKELETON* skeleton = &(SKELETON){.joint_count = 1, .joints = &hand};
+ANIMATION_CLIP wave;
+animation_clip_init(&wave, "Wave");
+const Quaternion up = Quaternion_from_axis_angle(Vector3_create(0, 0, 1), 1.0f, true);
+animation_clip_key_set(&wave, animation_joint_find(skeleton, "Hand"), ANIMATION_PATH_ROTATION, 0.5f, up.elements);
+animation_clip_event_add(&wave, &(ANIMATION_EVENT){.time = 0.5f, .volume = 1.0f, .name = "hello"});
+    JOINT_POSE pose;
+    animation_clip_sample(skeleton, &wave, 0.5f, &pose);
+    expect_float_to_be(up.z, pose.rotation.z);
+    expect_to_be_true(wave.duration == 0.5f && wave.event_count == 1);
+animation_clip_free(&wave);
+    return true;
+}
+//END systems/animation_clip.h
+
 u8 docs_reference_examples_run(void) {
-    return physics_run() && audio_run() && game_runs() && worlds_run() && trees_run();
+    return physics_run() && audio_run() && animation_run() && clips_run() && game_runs() && worlds_run() && trees_run();
 }

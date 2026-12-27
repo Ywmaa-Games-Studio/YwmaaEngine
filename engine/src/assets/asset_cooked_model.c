@@ -5,6 +5,7 @@
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
 #include "math/ymath.h"
+#include "systems/animation_clip.h"
 #include "systems/animation_system.h"
 #include "systems/geometry_system.h"
 
@@ -242,6 +243,19 @@ static b8 clip_read(const CHUNK* chunk, const u32* joint_of_node, u32 node_count
         memcpy(channel->values, values, sizeof(f32) * value_count);
         out->duration = YMAX(out->duration, times[source->key_count - 1]);
     }
+    const u32* head = items(chunk, 0, 3, sizeof(u32));
+    if (head && head[1]) {
+        const ANIMATION_EVENT* events = items(chunk, head[2], head[1], sizeof(ANIMATION_EVENT));
+        if (!events) return false;
+        out->events = yallocate_aligned(sizeof(ANIMATION_EVENT) * head[1], 8, MEMORY_TAG_ARRAY);
+        memcpy(out->events, events, sizeof(ANIMATION_EVENT) * head[1]);
+        out->event_count = head[1];
+        for (u32 i = 0; i < out->event_count; ++i) {
+            // What isn't a joint can have been longer.
+            out->events[i].time = YMIN(out->events[i].time, out->duration);
+            out->events[i].name[SKELETON_NAME_MAX_LENGTH - 1] = 0;
+        }
+    }
     if (chunk->name[0]) {
         snprintf(out->name, sizeof(out->name), "%s", chunk->name);
     } else {
@@ -272,7 +286,7 @@ static b8 skeleton_read(MODEL* model, SKELETON* skeleton, u32* joint_of_node) {
         ++skeleton->clip_count;  // So that it is freed after a mistake.
         if (!chunk_find(model, COOKED_CHUNK_ANIMATION, i, &chunk) || !clip_read(&chunk, joint_of_node, model->node_count, i, clip)) return false;
         if (clip->channel_count) continue;
-        if (clip->channels) yfree(clip->channels);
+        animation_clip_free(clip);
         --skeleton->clip_count;
     }
     return true;

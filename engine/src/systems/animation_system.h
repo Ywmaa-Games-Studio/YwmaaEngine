@@ -72,6 +72,22 @@ YAPI b8 animation_player_play(ANIMATION_PLAYER* player, const SKELETON* skeleton
 /** @brief Moves the clips forward. The fade takes real time, whatever the speed. */
 YAPI void animation_player_update(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds);
 
+typedef void (*PFN_ANIMATION_EVENT)(const ANIMATION_EVENT* event, void* user_data);
+/**
+ * @brief Moves a layer, and tells the events that it comes by, in their order.
+ *
+ * An event is told when the time leaves it or a clip ends at it, so once each time round, however the steps are divided: forwards
+ * from `time` up to where it arrives, which itself is told with the next step. A step of more than 1000 rounds tells 1000.
+ *
+ * @param clip The one that layer->clip means.
+ * @param delta_seconds Below 0: backwards.
+ * @param on_event Can be 0.
+ * @return True if the layer doesn't loop and is at the end that it moves to. Nothing is told anymore when it already was there.
+ */
+YAPI b8 animation_layer_advance(ANIMATION_LAYER* layer, const ANIMATION_CLIP* clip, f32 delta_seconds, PFN_ANIMATION_EVENT on_event, void* user_data);
+/** @brief As animation_player_update, with the events of the current clip. What is faded out tells nothing. @return As animation_layer_advance, for the current clip. */
+YAPI b8 animation_player_update_events(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds, PFN_ANIMATION_EVENT on_event, void* user_data);
+
 /** @brief The pose to show now. scratch and out_pose are two different arrays. */
 YAPI void animation_player_pose(const ANIMATION_PLAYER* player, const SKELETON* skeleton, JOINT_POSE* scratch, JOINT_POSE* out_pose);
 
@@ -93,6 +109,7 @@ typedef struct ANIMATION_BATCH_ITEM {
     Matrice4* out_joint_matrices;  // optional (skeleton->joint_count long)
     Matrice4* out_skin_matrices;   // optional (skeleton->joint_count long)
     JOINT_POSE* out_pose;          // optional (skeleton->joint_count long)
+    const JOINT_POSE* fade_from;   // optional: faded out in place of player->previous, such as the pose of a fade that was interrupted. May be out_pose
     b8 force_evaluate;             // evaluate even if !is_moving
     b8 evaluated;                  // output: true if pose/matrices were evaluated
 } ANIMATION_BATCH_ITEM;

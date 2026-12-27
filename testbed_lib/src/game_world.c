@@ -33,7 +33,7 @@ ASSET_ID game_world_sound_find(const char* name) {
     return asset_find("sounds", name, extensions, 1);
 }
 
-static ASSET_ID model_find(const char* name) {
+ASSET_ID game_world_model_find(const char* name) {
     static const char* const extensions[] = {".obj", ".glb", ".gltf"};
     return asset_find("models", name, extensions, 3);
 }
@@ -84,6 +84,7 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree, .before_step = character_course_step, .user_data = state});
     // Only those who have an AudioSource need it, so without memory for it the scene is silent.
     if (world->physics) world->audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = world->tree, .camera = state->world_camera});
+    if (world->physics) world->animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = world->tree, .render_scene = state->scene, .audio = world->audio});
     if (!world->physics) {
         scene_tree_destroy(world->tree);
         world->tree = 0;
@@ -149,7 +150,7 @@ b8 game_world_load_characters(TESTBED_GAME_STATE* state, u32 count) {
 
     SCENE_TREE* tree = state->world.tree;
     const char* model = engine_character_model_get();
-    const ASSET_ID mesh = model_find(model);
+    const ASSET_ID mesh = game_world_model_find(model);
     if (!asset_id_is_valid(mesh)) return false;
     b8 is_fox = strings_equal(model, "Fox");
     static const char* fox_animations[] = {"Survey", "Walk", "Run"};
@@ -172,16 +173,10 @@ b8 game_world_load_characters(TESTBED_GAME_STATE* state, u32 count) {
         place.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, (f32)(i % 7u) * 0.4f, false);
         const ENTITY_HANDLE character = mesh_spawn(tree, "character", mesh, place);
         if (!scene_tree_parent_set(tree, character, group)) return false;
-    }
-
-    // Animations belong to what is drawn, which is there after an update.
-    scene_tree_update(tree);
-    u32 i = 0;
-    for (ENTITY_HANDLE entity = scene_tree_next(tree, group, group); entity_handle_is_valid(entity); entity = scene_tree_next(tree, group, entity), ++i) {
-        const RENDER_INSTANCE_HANDLE instance = scene_tree_render_instance_get(tree, entity);
-        if (!render_instance_handle_is_valid(instance)) return false;
-        render_scene_instance_animation_play(state->scene, instance, is_fox ? fox_animations[i % 3u] : 0, true, 0.0f);
-        render_scene_instance_animation_time_set(state->scene, instance, (f32)(i % 11u) * 0.07f);
+        yworld_add(tree->world, character, tree->animator, 0);
+        // They wait for the model.
+        scene_animation_play(state->world.animation, character, is_fox ? fox_animations[i % 3u] : 0, true, 0.0f);
+        scene_animation_time_set(state->world.animation, character, (f32)(i % 11u) * 0.07f);
     }
 
     camera_position_set(state->world_camera, (Vector3){{{0.0f, 2.5f + width * 0.25f, width * 0.5f + 4.0f}}});
@@ -196,6 +191,7 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
     game_editor_scene_detach(state);
+    scene_animation_destroy(state->world.animation);
     scene_audio_destroy(state->world.audio);
     scene_physics_destroy(state->world.physics);
     scene_tree_destroy(state->world.tree);
@@ -249,7 +245,7 @@ void game_world_looks_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f3
     // The sun of the main scene is at a height of 35 degrees, behind someone who looks at them and to the right.
     parts[1] = mesh_spawn(tree, "looks_beam", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, 2.4f, 1.6f}}}, (Vector3){{{width, 0.1f, 0.2f}}}));
     for (u32 i = 0; i < 2; ++i) game_world_material_set(world, parts[i], "look_floor");
-    const ASSET_ID duck = model_find("Duck");
+    const ASSET_ID duck = game_world_model_find("Duck");
     for (u32 i = 0; i < count; ++i) {
         parts[2 + i] = mesh_spawn(tree, materials[i], duck, place_make((Vector3){{{((f32)i - (f32)(count - 1) * 0.5f) * spacing, 0.0f, 0.0f}}}, Vector3_one()));
         game_world_material_set(world, parts[2 + i], materials[i]);
@@ -277,7 +273,7 @@ void game_world_flags_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f3
     for (u32 i = 0; i < 2; ++i) {
         const f32 x = -3.4f + 4.0f * (f32)i;
         parts[2 + i] = mesh_spawn(tree, "flags_pole", SCENE_BOX_MESH, place_make((Vector3){{{x - 0.03f, 1.6f, 0.0f}}}, (Vector3){{{0.06f, 3.2f, 0.06f}}}));
-        parts[4 + i] = mesh_spawn(tree, materials[i], model_find("flag"), place_make((Vector3){{{x, 2.2f, 0.0f}}}, Vector3_one()));
+        parts[4 + i] = mesh_spawn(tree, materials[i], game_world_model_find("flag"), place_make((Vector3){{{x, 2.2f, 0.0f}}}, Vector3_one()));
         game_world_material_set(world, parts[4 + i], materials[i]);
     }
     for (u32 i = 0; i < 4; ++i) game_world_material_set(world, parts[i], "look_floor");
@@ -300,12 +296,12 @@ void game_world_outlines_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg,
     ENTITY_HANDLE parts[6];
     parts[0] = mesh_spawn(tree, "outlines_floor", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, -0.1f, 0.0f}}}, (Vector3){{{10.0f, 0.2f, 3.6f}}}));
     parts[1] = mesh_spawn(tree, "outlines_wall", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, 1.5f, -1.7f}}}, (Vector3){{{10.0f, 3.0f, 0.2f}}}));
-    parts[2] = mesh_spawn(tree, materials[0], model_find("Duck"), place_make((Vector3){{{-3.9f, 0.0f, 0.0f}}}, Vector3_one()));
+    parts[2] = mesh_spawn(tree, materials[0], game_world_model_find("Duck"), place_make((Vector3){{{-3.9f, 0.0f, 0.0f}}}, Vector3_one()));
     TRANSFORM_COMP box = place_make((Vector3){{{-1.9f, 0.6f, 0.0f}}}, (Vector3){{{1.0f, 1.2f, 0.8f}}});
     box.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(35.0f), false);
     parts[3] = mesh_spawn(tree, materials[1], SCENE_BOX_MESH, box);
     for (u32 i = 0; i < 2; ++i) {
-        parts[4 + i] = mesh_spawn(tree, materials[2 + i], model_find("flag"), place_make((Vector3){{{-0.7f + 2.8f * (f32)i, 1.5f, 0.0f}}}, (Vector3){{{0.75f, 0.75f, 0.75f}}}));
+        parts[4 + i] = mesh_spawn(tree, materials[2 + i], game_world_model_find("flag"), place_make((Vector3){{{-0.7f + 2.8f * (f32)i, 1.5f, 0.0f}}}, (Vector3){{{0.75f, 0.75f, 0.75f}}}));
     }
     for (u32 i = 0; i < 2; ++i) game_world_material_set(world, parts[i], "look_floor");
     for (u32 i = 0; i < 4; ++i) game_world_material_set(world, parts[2 + i], materials[i]);
@@ -409,5 +405,6 @@ void game_world_update(TESTBED_GAME_STATE* state, f32 delta_time) {
     scene_physics_update(state->world.physics, delta_time);
     scene_tree_update(state->world.tree);
     if (has_course) character_course_look(state, delta_time);
+    scene_animation_update(state->world.animation, delta_time);
     scene_audio_update(state->world.audio, delta_time);
 }

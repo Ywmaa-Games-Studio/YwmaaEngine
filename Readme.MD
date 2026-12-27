@@ -166,7 +166,7 @@ To try it without a headset, Monado has a simulated one: ```SIMULATED_ENABLE=1 m
  - Left thumbstick: move where you look
  - Right thumbstick: turn (left/right), fly (up/down)
  - A button or right trigger: load/unload the scene
- - With ```--character-course``` (on the Quest: ```--ez character_course true```), you walk through a course instead: right thumbstick up jumps, down crouches, and the moving platforms hum from where they are
+ - With ```--character-course``` (on the Quest: ```--ez character_course true```), you walk through a course instead: right thumbstick up jumps, down crouches, and the moving platforms hum from where they are. On a PC and a phone, the camera is behind the character, and C on the keyboard changes to its eyes
 
 ### Known limitations
 

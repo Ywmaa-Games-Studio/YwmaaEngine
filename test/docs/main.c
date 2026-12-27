@@ -14,12 +14,14 @@
 #include <io/filesystem.h>
 #include <io/vfs.h>
 #include <renderer/debug_lines.h>
+#include <scene/scene_animation.h>
 #include <scene/scene_audio.h>
 #include <scene/scene_tree.h>
 #include <stdio.h>
 #include <string.h>
 #include <systems/asset_system.h>
 #include <systems/job_system.h>
+#include <systems/model_system.h>
 #include <systems/resource_system.h>
 
 #ifndef YPHYSICS_NONE
@@ -304,7 +306,6 @@ static u8 characters(const char* library) {
     return true;
 }
 
-#ifdef YAUDIO_MINIAUDIO
 static void* system_start(b8 (*init)(u64*, void*, void*), void* config) {
     u64 size = 0;
     init(&size, 0, config);
@@ -313,6 +314,7 @@ static void* system_start(b8 (*init)(u64*, void*, void*), void* config) {
     return init(&size, state, config) ? state : 0;
 }
 
+#ifdef YAUDIO_MINIAUDIO
 // The volume on both sides at the end of the next frame. The files have the same value everywhere.
 static Vector2 frame_hear(PLAYED* played) {
     static f32 samples[4800 * 2];
@@ -411,6 +413,74 @@ static u8 sound(const char* library) {
 #endif
 }
 
+static b8 plays(PLAYED* played, const char* clip) {
+    return scene_animation_is_playing(played->run.game.animation, entity_get(played, "Fox"), clip);
+}
+
+static u8 animation_check(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library,
+        "!version = 1\n\n[ext_resource]\n1 = { id = \"77777777-0000-4000-8000-000000000001\", path = \"res://models/Fox.glb\" }\n\n"
+        "[entity id=\"1\" name=\"main\"]\n\n"
+        "[entity id=\"2\" name=\"Fox\" parent=\"1\"]\nTransform = { scale = [0.02, 0.02, 0.02] }\nMeshInstance = { mesh = @ext(1) }\nAnimator = { clip = \"Walk\", plays_at_start = false }\n"));
+    frames(&played, 1);
+    job_system_drain();
+    asset_system_update();
+    frames(&played, 1);
+    expect_to_be_true(plays(&played, "Survey"));
+    // 1 s of walking, which takes 0.7 s: two steps in the first round, and the one at 0.1 s again.
+    input_process_key(KEY_W, true);
+    u32 steps = 0;
+    for (u32 i = 0; i < 9; ++i) {
+        frames(&played, 1);
+        steps += scene_animation_event_count(played.run.game.animation, entity_get(&played, "Fox"), "step");
+    }
+    expect_to_be_true(plays(&played, "Walk") && steps == 3);
+    input_process_key(KEY_LSHIFT, true);
+    frames(&played, 1);
+    expect_to_be_true(plays(&played, "Run"));
+    docs_key_press_later(KEY_P, 0);
+    frames(&played, 2);
+    SCENE_ANIMATION_STATE state, later;
+    expect_to_be_true(scene_animation_state_get(played.run.game.animation, entity_get(&played, "Fox"), &state) && state.is_paused);
+    frames(&played, 3);
+    expect_to_be_true(scene_animation_state_get(played.run.game.animation, entity_get(&played, "Fox"), &later) && later.time == state.time);
+    input_process_key(KEY_W, false);
+    input_process_key(KEY_LSHIFT, false);
+    docs_key_press_later(KEY_P, 0);
+    frames(&played, 2);
+    expect_to_be_true(plays(&played, "Survey"));
+    end(&played);
+    return true;
+}
+
+static u8 animation_page(const char* library) {
+    u64 size = 0;
+    void* model = filesystem_read_file("assets/models/Fox.glb", &size);
+    expect_to_be_true(model != 0);
+    filesystem_create_parent_folders(FOLDER "/assets/models/Fox.glb");
+    const b8 is_written = filesystem_write_file(FOLDER "/assets/models/Fox.glb", model, size);
+    yfree(model);
+    expect_to_be_true(is_written && docs_file_write(FOLDER "/assets/models/Fox.glb.import", "!version = 1\nid = \"77777777-0000-4000-8000-000000000001\"\n\n[sub_asset_overrides]\nanim:Walk.events = [{ name = \"step\", time = 0.1 }, { name = \"step\", time = 0.45 }]\n"));
+    vfs_mount("cache", FOLDER "/cache", false);
+    void* console = system_start(console_init, 0);
+    void* events = system_start(event_system_init, 0);
+    void* resources = system_start(resource_system_init, &(RESOURCE_SYSTEM_CONFIG){.max_loader_count = 16, .asset_base_path = FOLDER "/assets"});
+    void* assets = system_start(asset_system_init, 0);
+    model_system_init();
+    const b8 ok = console && events && resources && assets && animation_check(library);
+    asset_system_update();
+    job_system_drain();
+    asset_system_shutdown(assets);
+    resource_system_shutdown(resources);
+    event_system_shutdown(events);
+    console_shutdown(console);
+    void* const states[] = {console, events, resources, assets};
+    for (u32 i = 0; i < 4; ++i) yfree(states[i]);
+    vfs_unmount("cache");
+    return vfs_mount("res", FOLDER "/assets", false) && ok;
+}
+
 static u8 systems(const char* library) {
     PLAYED played;
     expect_to_be_true(play(&played, library, SPINNERS "HEALTH = { now = 90.0 }\nDRIFT = {}\n"));
@@ -451,7 +521,7 @@ static const struct {
     u8 (*run)(const char* library);
 } pages[] = {
     {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
-    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"animation", animation_page}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
 

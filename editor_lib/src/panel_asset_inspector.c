@@ -44,10 +44,11 @@ static void edit_remove(PANEL_ASSET_INSPECTOR_STATE* state, u32 index) {
     ASSET_EDIT edit;
     darray_pop_at(state->edits, index, &edit);
     string_free(edit.key);
+    if (edit.events) darray_destroy(edit.events);
 }
 
 void panel_asset_inspector_init(PANEL_ASSET_INSPECTOR_STATE* state) {
-    *state = (PANEL_ASSET_INSPECTOR_STATE){.edits = darray_create(ASSET_EDIT), .choices = darray_create(ASSET_CHOICES), .shows_parts = false, .shows_users = true};
+    *state = (PANEL_ASSET_INSPECTOR_STATE){.edits = darray_create(ASSET_EDIT), .choices = darray_create(ASSET_CHOICES), .shows_parts = false, .shows_users = true, .shows_animations = true};
 }
 
 void panel_asset_inspector_reset(PANEL_ASSET_INSPECTOR_STATE* state) {
@@ -133,10 +134,10 @@ void panel_asset_inspector_refresh(EDITOR* editor) {
 //END State
 
 //START Edits
-static i32 edit_find(const PANEL_ASSET_INSPECTOR_STATE* state, const char* key, b8 is_material) {
+static i32 edit_find(const PANEL_ASSET_INSPECTOR_STATE* state, const char* key, E_ASSET_EDIT kind) {
     for (u32 i = 0; i < darray_length(state->edits); ++i) {
         const ASSET_EDIT* edit = &state->edits[i];
-        if (edit->is_material == is_material && asset_id_equal(edit->asset, state->id) && strcmp(edit->key, key) == 0) return (i32)i;
+        if (edit->kind == kind && asset_id_equal(edit->asset, state->id) && strcmp(edit->key, key) == 0) return (i32)i;
     }
     return -1;
 }
@@ -167,16 +168,16 @@ static f64 setting_default(const ASSET_SETTING* setting) {
 f64 panel_asset_inspector_setting_get(PANEL_ASSET_INSPECTOR_STATE* state, const char* key) {
     const ASSET_SETTING* setting = setting_find(state, key);
     if (!setting) return 0.0;
-    const i32 index = edit_find(state, key, false);
+    const i32 index = edit_find(state, key, ASSET_EDIT_SETTING);
     if (index >= 0) return state->edits[index].is_default ? setting_default(setting) : state->edits[index].number;
     b8 is_there;
     return setting_read(state, setting, &is_there);
 }
 
-static ASSET_EDIT* edit_begin(PANEL_ASSET_INSPECTOR_STATE* state, const char* key, b8 is_material) {
-    const i32 index = edit_find(state, key, is_material);
+static ASSET_EDIT* edit_begin(PANEL_ASSET_INSPECTOR_STATE* state, const char* key, E_ASSET_EDIT kind) {
+    const i32 index = edit_find(state, key, kind);
     if (index >= 0) return &state->edits[index];
-    ASSET_EDIT edit = {.asset = state->id, .key = string_duplicate(key), .is_material = is_material};
+    ASSET_EDIT edit = {.asset = state->id, .key = string_duplicate(key), .kind = kind};
     darray_push(state->edits, edit);
     return &state->edits[darray_length(state->edits) - 1];
 }
@@ -187,11 +188,11 @@ void panel_asset_inspector_setting_set(PANEL_ASSET_INSPECTOR_STATE* state, const
     b8 is_there;
     if (setting_read(state, setting, &is_there) == number) {
         // As it was: nothing is left to write.
-        const i32 index = edit_find(state, key, false);
+        const i32 index = edit_find(state, key, ASSET_EDIT_SETTING);
         if (index >= 0) edit_remove(state, (u32)index);
         return;
     }
-    ASSET_EDIT* edit = edit_begin(state, key, false);
+    ASSET_EDIT* edit = edit_begin(state, key, ASSET_EDIT_SETTING);
     edit->number = number;
     edit->is_default = number == setting_default(setting);
 }
@@ -207,7 +208,7 @@ static ASSET_ID material_read(PANEL_ASSET_INSPECTOR_STATE* state, const char* pa
 }
 
 static ASSET_ID material_get(PANEL_ASSET_INSPECTOR_STATE* state, const char* part) {
-    const i32 index = edit_find(state, part, true);
+    const i32 index = edit_find(state, part, ASSET_EDIT_MATERIAL);
     b8 is_there;
     return index >= 0 ? state->edits[index].material : material_read(state, part, &is_there);
 }
@@ -216,13 +217,40 @@ void panel_asset_inspector_material_set(PANEL_ASSET_INSPECTOR_STATE* state, cons
     b8 is_there;
     const ASSET_ID now = material_read(state, part, &is_there);
     if (is_there == asset_id_is_valid(material) && asset_id_equal(now, material)) {
-        const i32 index = edit_find(state, part, true);
+        const i32 index = edit_find(state, part, ASSET_EDIT_MATERIAL);
         if (index >= 0) edit_remove(state, (u32)index);
         return;
     }
-    ASSET_EDIT* edit = edit_begin(state, part, true);
+    ASSET_EDIT* edit = edit_begin(state, part, ASSET_EDIT_MATERIAL);
     edit->material = material;
     edit->is_default = !asset_id_is_valid(material);
+}
+
+u32 panel_asset_inspector_events_get(PANEL_ASSET_INSPECTOR_STATE* state, const char* part, ANIMATION_EVENT out_events[ASSET_EVENTS_MAX]) {
+    const i32 index = edit_find(state, part, ASSET_EDIT_EVENTS);
+    if (index < 0) return asset_import_events_get(state->import, part, out_events);
+    const u32 count = (u32)darray_length(state->edits[index].events);
+    memcpy(out_events, state->edits[index].events, sizeof(ANIMATION_EVENT) * count);
+    return count;
+}
+
+static b8 events_same(const ANIMATION_EVENT* a, const ANIMATION_EVENT* b, u32 count) {
+    for (u32 i = 0; i < count; ++i) if (a[i].time != b[i].time || a[i].volume != b[i].volume || !asset_id_equal(a[i].sound, b[i].sound) || strcmp(a[i].name, b[i].name) != 0) return false;
+    return true;
+}
+
+void panel_asset_inspector_events_set(PANEL_ASSET_INSPECTOR_STATE* state, const char* part, const ANIMATION_EVENT* events, u32 count) {
+    ANIMATION_EVENT now[ASSET_EVENTS_MAX];
+    if (count > ASSET_EVENTS_MAX) return;
+    if (asset_import_events_get(state->import, part, now) == count && events_same(now, events, count)) {
+        const i32 index = edit_find(state, part, ASSET_EDIT_EVENTS);
+        if (index >= 0) edit_remove(state, (u32)index);
+        return;
+    }
+    ASSET_EDIT* edit = edit_begin(state, part, ASSET_EDIT_EVENTS);
+    if (!edit->events) edit->events = darray_create(ANIMATION_EVENT);
+    darray_clear(edit->events);
+    for (u32 i = 0; i < count; ++i) darray_push(edit->events, events[i]);
 }
 
 b8 panel_asset_inspector_is_changed(const PANEL_ASSET_INSPECTOR_STATE* state) {
@@ -234,16 +262,23 @@ void panel_asset_inspector_revert(PANEL_ASSET_INSPECTOR_STATE* state) {
     for (u32 i = (u32)darray_length(state->edits); i-- > 0;) if (asset_id_equal(state->edits[i].asset, state->id)) edit_remove(state, i);
 }
 
+static const char* asset_path_get(ASSET_ID id, void* user) {
+    (void)user;
+    ASSET_INFO info;
+    return asset_registry_get(resource_system_registry(), id, &info) ? info.path : "";
+}
+
 static b8 edit_write(YTEXT* text, const PANEL_ASSET_INSPECTOR_STATE* state, const ASSET_EDIT* edit) {
-    YTEXT_SECTION* section = ytext_section_ensure(text, edit->is_material ? "sub_asset_overrides" : "settings");
+    if (edit->kind == ASSET_EDIT_EVENTS) return asset_import_events_set(text, edit->key, edit->events, (u32)darray_length(edit->events), asset_path_get, 0);
+    YTEXT_SECTION* section = ytext_section_ensure(text, edit->kind == ASSET_EDIT_MATERIAL ? "sub_asset_overrides" : "settings");
     char key[512];
-    if (snprintf(key, sizeof(key), "%s%s", edit->key, edit->is_material ? ASSET_OVERRIDE_MATERIAL : "") >= (int)sizeof(key)) return false;
+    if (snprintf(key, sizeof(key), "%s%s", edit->key, edit->kind == ASSET_EDIT_MATERIAL ? ASSET_OVERRIDE_MATERIAL : "") >= (int)sizeof(key)) return false;
     if (edit->is_default) {
         ytext_remove(&section->values, key);
         if (!section->values.count) ytext_section_remove(text, section);
         return true;
     }
-    if (edit->is_material) {
+    if (edit->kind == ASSET_EDIT_MATERIAL) {
         ASSET_INFO info;
         if (!asset_registry_get(resource_system_registry(), edit->material, &info)) return false;
         ytext_set_asset(text, &section->values, key, edit->material, info.path);
@@ -416,7 +451,7 @@ static void settings_build(EDITOR* editor, b8 is_readonly) {
         const ASSET_SETTING* setting = &settings[i];
         ui_push_id_str(setting->key);
         const f64 now = panel_asset_inspector_setting_get(state, setting->key);
-        const b8 is_pending = edit_find(state, setting->key, false) >= 0;
+        const b8 is_pending = edit_find(state, setting->key, ASSET_EDIT_SETTING) >= 0;
         UI_BOX* name = ui_label(setting->label);
         name->style.text_color = is_pending ? ui_theme_get()->accent : ui_theme_get()->text;
         ui_tooltip(setting->tooltip);
@@ -465,7 +500,7 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         name->size[UI_AXIS_X] = UI_FIT();
         name->size[UI_AXIS_X].max = 130.0f;
         name->style.text_max_lines = 1;
-        name->style.text_color = edit_find(state, part->key, true) >= 0 ? ui_theme_get()->accent : ui_theme_get()->text;
+        name->style.text_color = edit_find(state, part->key, ASSET_EDIT_MATERIAL) >= 0 ? ui_theme_get()->accent : ui_theme_get()->text;
         ui_tooltip(part->key + 4);
         ASSET_ID id = material_get(state, part->key);
         const b8 is_own = !asset_id_is_valid(id);
@@ -478,6 +513,102 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         ui_pop_id();
     }
     if (has_any) ui_grid_end();
+}
+
+// One event, in two lines: when and what, and its sound. True if it was changed.
+static b8 event_build(EDITOR* editor, ANIMATION_EVENT* event, b8 is_readonly, b8* out_is_removed) {
+    b8 is_changed = false;
+    UI_BOX* row = ui_row_begin("##when");
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.gap = 4.0f;
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    is_changed |= ui_number_input("##time", &event->time, 0.0f, 10000.0f, 0.01f);
+    if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
+    ui_last_box()->size[UI_AXIS_X] = UI_FIXED(72.0f);
+    ui_tooltip("When, in seconds from the beginning. The preview of an Animator shows the time");
+    ui_accessible_name("Time in seconds");
+    is_changed |= (ui_text_input("##name", event->name, sizeof(event->name)) & UI_TEXT_INPUT_CHANGED) != 0;
+    if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
+    ui_last_box()->size[UI_AXIS_X] = UI_GROW(1);
+    ui_last_box()->size[UI_AXIS_X].min = 60.0f;
+    ui_tooltip("What code asks for: scene_animation_event_count(animation, entity, \"step\")");
+    ui_accessible_name("Name");
+    if (!is_readonly) {
+        *out_is_removed = ui_button_key("##remove", UI_ICON_TRASH_2);
+        ui_tooltip("Remove the event");
+        ui_accessible_name("Remove the event");
+    }
+    ui_row_end();
+    row = ui_row_begin("##what");
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.gap = 4.0f;
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    is_changed |= editor_asset_slot_build(editor, &(ASSET_SLOT){.key = "##sound", .label = "Sound", .type = ASSET_TYPE_AUDIO, .none = "(No Sound)", .is_readonly = is_readonly}, &event->sound);
+    if (asset_id_is_valid(event->sound)) {
+        is_changed |= ui_number_input("##volume", &event->volume, 0.0f, 100.0f, 0.01f);
+        if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
+        ui_last_box()->size[UI_AXIS_X] = UI_FIXED(64.0f);
+        ui_tooltip("Volume. 1 is as in the file");
+        ui_accessible_name("Volume");
+    }
+    ui_row_end();
+    return is_changed;
+}
+
+static void events_build(EDITOR* editor, const char* key, ANIMATION_EVENT* events, u32 count, b8 is_readonly) {
+    b8 is_changed = false;
+    for (u32 i = 0; i < count; ++i) {
+        ui_push_id_u64(i);
+        b8 is_removed = false;
+        is_changed |= event_build(editor, &events[i], is_readonly, &is_removed);
+        ui_pop_id();
+        if (!is_removed) continue;
+        memmove(&events[i], &events[i + 1], sizeof(ANIMATION_EVENT) * (count - i - 1));
+        --count;
+        is_changed = true;
+        break;
+    }
+    if (!is_readonly && count < ASSET_EVENTS_MAX) {
+        if (ui_button_key("##add", UI_ICON_PLUS " Event")) {
+            // Most often the same again, such as the other foot.
+            events[count] = count ? events[count - 1] : (ANIMATION_EVENT){.volume = 1.0f, .name = "step"};
+            if (count) events[count].time += 0.1f;
+            ++count;
+            is_changed = true;
+        }
+        ui_tooltip("Something that happens at a time in the animation: a sound, or a name that code looks for");
+    }
+    if (is_changed) panel_asset_inspector_events_set(&editor->asset_inspector, key, events, count);
+}
+
+static void animations_build(EDITOR* editor, b8 is_readonly) {
+    PANEL_ASSET_INSPECTOR_STATE* state = &editor->asset_inspector;
+    u32 count = 0;
+    for (u32 i = 0; i < darray_length(state->parts); ++i) count += state->parts[i].type == ASSET_TYPE_ANIMATION;
+    if (!count) return;
+    char label[128];
+    ui_separator("Animations");
+    snprintf(label, sizeof(label), "Events of %u animation%s", count, count == 1 ? "" : "s");
+    if (!ui_collapsible_begin_key("animations", label, &state->shows_animations)) return;
+    ANIMATION_EVENT events[ASSET_EVENTS_MAX];
+    for (u32 i = 0; i < darray_length(state->parts); ++i) {
+        const ASSET_PART* part = &state->parts[i];
+        if (part->type != ASSET_TYPE_ANIMATION) continue;
+        const u32 event_count = panel_asset_inspector_events_get(state, part->key, events);
+        const u64 hash = yname_hash(part->key);
+        b8 is_open = state->open_animation == hash;
+        const b8 was_open = is_open;
+        ui_push_id_str(part->key);
+        if (event_count) snprintf(label, sizeof(label), "%.90s (%u)%s", part->key + 5, event_count, edit_find(state, part->key, ASSET_EDIT_EVENTS) >= 0 ? " *" : "");
+        else snprintf(label, sizeof(label), "%.90s%s", part->key + 5, edit_find(state, part->key, ASSET_EDIT_EVENTS) >= 0 ? " *" : "");
+        if (ui_collapsible_begin_key("##clip", label, &is_open)) {
+            events_build(editor, part->key, events, event_count, is_readonly);
+            ui_collapsible_end();
+        }
+        ui_pop_id();
+        if (is_open != was_open) state->open_animation = is_open ? hash : 0;
+    }
+    ui_collapsible_end();
 }
 
 static const char* size_text(u64 bytes) {
@@ -685,6 +816,7 @@ void panel_asset_inspector_build(EDITOR* editor) {
     buttons_build(editor, is_readonly);
     settings_build(editor, is_readonly);
     materials_build(editor, is_readonly);
+    animations_build(editor, is_readonly);
     memory_build(editor);
     ui_separator(0);
     parts_build(state);

@@ -1,0 +1,12 @@
+!version = 1
+id = "f408c893-927c-4788-be3a-d5ccaf1e949e"
+importer = "gltf"
+type = "model"
+
+[ext_resource]
+1 = { id = "8c945dbb-e870-4a1e-86cb-d6c82219b1fb", path = "res://sounds/step.wav" }
+
+[sub_asset_overrides]
+anim:Jump_Land.events = [{ name = "step", sound = @ext(1), time = 0.03 }]
+anim:Running_A.events = [{ name = "step", sound = @ext(1), time = 0.15 }, { name = "step", sound = @ext(1), time = 0.55 }]
+anim:Walking_A.events = [{ name = "step", sound = @ext(1), time = 0.05, volume = 0.6 }, { name = "step", sound = @ext(1), time = 0.58, volume = 0.6 }]

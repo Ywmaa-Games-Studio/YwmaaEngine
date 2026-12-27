@@ -3,6 +3,7 @@
 #include "core/ymemory.h"
 #include "math/ymath.h"
 #include "memory/scratch_arena.h"
+#include "systems/animation_clip.h"
 #include "systems/job_system.h"
 
 #include <math.h>  // fmodf
@@ -14,18 +15,7 @@ void skeleton_destroy(SKELETON* skeleton) {
         return;
     }
     for (u32 c = 0; c < skeleton->clip_count; ++c) {
-        ANIMATION_CLIP* clip = &skeleton->clips[c];
-        for (u32 i = 0; i < clip->channel_count; ++i) {
-            if (clip->channels[i].times) {
-                yfree(clip->channels[i].times);
-            }
-            if (clip->channels[i].values) {
-                yfree(clip->channels[i].values);
-            }
-        }
-        if (clip->channels) {
-            yfree(clip->channels);
-        }
+        animation_clip_free(&skeleton->clips[c]);
     }
     if (skeleton->clips) {
         yfree(skeleton->clips);
@@ -101,6 +91,8 @@ void animation_clip_sample(const SKELETON* skeleton, const ANIMATION_CLIP* clip,
     animation_pose_rest(skeleton, out_pose);
     for (u32 i = 0; i < clip->channel_count; ++i) {
         const ANIMATION_CHANNEL* channel = &clip->channels[i];
+        // One made in code may be for another skeleton.
+        if (channel->joint >= skeleton->joint_count || !channel->key_count) continue;
         f32 value[4];
         channel_sample(channel, time, value);
         JOINT_POSE* joint = &out_pose[channel->joint];
@@ -165,30 +157,67 @@ b8 animation_player_play(ANIMATION_PLAYER* player, const SKELETON* skeleton, i32
     return true;
 }
 
-static void layer_advance(ANIMATION_LAYER* layer, const SKELETON* skeleton, f32 delta) {
-    if (layer->clip < 0) {
-        return;
-    }
-    f32 duration = skeleton->clips[layer->clip].duration;
-    layer->time += delta;
-    if (duration <= 0.0f) {
-        layer->time = 0.0f;
-    } else if (layer->loop) {
-        layer->time = fmodf(layer->time, duration);
-        if (layer->time < 0.0f) {
-            layer->time += duration;
-        }
-    } else {
-        layer->time = YCLAMP(layer->time, 0.0f, duration);
+#define ROUNDS_MAX 1000.0f
+
+// From low to high, or the other way round. Each side counts or doesn't.
+static void events_tell(const ANIMATION_CLIP* clip, f32 low, b8 with_low, f32 high, b8 with_high, b8 is_backwards, PFN_ANIMATION_EVENT on_event, void* user_data) {
+    for (u32 i = 0; i < clip->event_count; ++i) {
+        const ANIMATION_EVENT* event = &clip->events[is_backwards ? clip->event_count - 1 - i : i];
+        const b8 is_above = with_low ? event->time >= low : event->time > low;
+        const b8 is_below = with_high ? event->time <= high : event->time < high;
+        if (is_above && is_below) on_event(event, user_data);
     }
 }
 
-void animation_player_update(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds) {
-    layer_advance(&player->current, skeleton, delta_seconds * player->speed);
+b8 animation_layer_advance(ANIMATION_LAYER* layer, const ANIMATION_CLIP* clip, f32 delta_seconds, PFN_ANIMATION_EVENT on_event, void* user_data) {
+    const f32 duration = clip->duration, from = layer->time;
+    const b8 is_backwards = delta_seconds < 0.0f;
+    if (!clip->event_count) on_event = 0;
+    if (duration <= 0.0f) {
+        layer->time = 0.0f;
+        return !layer->loop;
+    }
+    if (!layer->loop) {
+        layer->time = YCLAMP(from + delta_seconds, 0.0f, duration);
+        if (delta_seconds == 0.0f) return false;
+        const b8 is_over = is_backwards ? layer->time <= 0.0f : layer->time >= duration;
+        if (!on_event || (is_backwards ? from <= 0.0f : from >= duration)) return is_over;
+        if (is_backwards) events_tell(clip, layer->time, is_over, from, true, true, on_event, user_data);
+        else events_tell(clip, from, true, layer->time, is_over, false, on_event, user_data);
+        return is_over;
+    }
+
+    const f32 goal = from + delta_seconds;
+    layer->time = fmodf(goal, duration);
+    if (layer->time < 0.0f) {
+        layer->time += duration;
+    }
+    if (!on_event || delta_seconds == 0.0f) return false;
+    // Where the clip begins again, both of its ends are passed.
+    const f32 way = is_backwards ? layer->time - goal : goal - layer->time;
+    const u32 rounds = (u32)YMIN(way / duration + 0.5f, ROUNDS_MAX);
+    if (is_backwards) {
+        for (u32 i = 0; i < rounds; ++i) events_tell(clip, 0.0f, true, i ? duration : from, true, true, on_event, user_data);
+        events_tell(clip, layer->time, false, rounds ? duration : from, true, true, on_event, user_data);
+    } else {
+        for (u32 i = 0; i < rounds; ++i) events_tell(clip, i ? 0.0f : from, true, duration, true, false, on_event, user_data);
+        events_tell(clip, rounds ? 0.0f : from, true, layer->time, false, false, on_event, user_data);
+    }
+    return false;
+}
+
+b8 animation_player_update_events(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds, PFN_ANIMATION_EVENT on_event, void* user_data) {
+    const f32 delta = delta_seconds * player->speed;
+    const b8 is_over = player->current.clip >= 0 && animation_layer_advance(&player->current, &skeleton->clips[player->current.clip], delta, on_event, user_data);
     if (player->fade_time < player->fade_duration) {
-        layer_advance(&player->previous, skeleton, delta_seconds * player->speed);
+        if (player->previous.clip >= 0) animation_layer_advance(&player->previous, &skeleton->clips[player->previous.clip], delta, 0, 0);
         player->fade_time += delta_seconds;
     }
+    return is_over;
+}
+
+void animation_player_update(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds) {
+    animation_player_update_events(player, skeleton, delta_seconds, 0, 0);
 }
 
 static void layer_pose(const ANIMATION_LAYER* layer, const SKELETON* skeleton, JOINT_POSE* out_pose) {
@@ -241,6 +270,7 @@ static void animation_item_evaluate(
 
     u32 joint_count = skeleton->joint_count;
     b8 need_pose_buf = (item->out_pose == 0);
+    const b8 fades_from_pose = item->fade_from && player->fade_time < player->fade_duration;
     b8 need_scratch_buf = (player->fade_time < player->fade_duration);
     b8 need_matrices = (item->out_joint_matrices != 0 || item->out_skin_matrices != 0);
     b8 need_joint_mat_buf = (need_matrices && item->out_joint_matrices == 0);
@@ -294,7 +324,12 @@ static void animation_item_evaluate(
         }
     }
 
-    animation_player_pose(player, skeleton, scratch, pose);
+    if (fades_from_pose) {
+        layer_pose(&player->current, skeleton, scratch);
+        animation_pose_blend(joint_count, item->fade_from, scratch, player->fade_time / player->fade_duration, pose);
+    } else {
+        animation_player_pose(player, skeleton, scratch, pose);
+    }
     if (need_matrices) {
         animation_pose_matrices(skeleton, pose, joint_matrices, item->out_skin_matrices);
     }

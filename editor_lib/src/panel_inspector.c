@@ -488,6 +488,43 @@ static void reset_button_build(EDITOR* editor, const PROP_PATH* path, const char
 
 static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset);
 
+// The clip of an Animator, out of those that the model has. False if they aren't known, and the name has to be typed.
+static b8 clip_choice_build(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, yname clip, b8 is_mixed) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, editor->selection.entities[0], tree->mesh_instance);
+    for (u32 i = 1; mesh && i < editor->selection.count; ++i) {
+        const MESH_INSTANCE_COMP* other = yworld_get(tree->world, editor->selection.entities[i], tree->mesh_instance);
+        if (!other || !asset_id_equal(other->mesh, mesh->mesh)) return false;
+    }
+    const char* const* clips;
+    const u32 count = mesh ? editor_animation_clips(editor, mesh->mesh, &clips) : 0;
+    const char** names = count ? ui_frame_allocate(sizeof(const char*) * (count + 2)) : 0;
+    if (!names) return false;
+    names[0] = "(The Model's First)";
+    i32 selected = clip == YNAME_NONE ? 0 : -1;
+    for (u32 i = 0; i < count; ++i) {
+        names[i + 1] = clips[i];
+        if (yname_hash(clips[i]) == clip) selected = (i32)i + 1;
+    }
+    const b8 is_missing = selected < 0 && !is_mixed;
+    char missing[160];
+    if (is_missing) {
+        snprintf(missing, sizeof(missing), "%.120s (missing)", yname_string(clip));
+        names[count + 1] = missing;
+        selected = (i32)count + 1;
+    }
+    if (is_mixed) selected = -1;
+    if (ui_combo("##clip", &selected, names, count + 1 + is_missing) && selected >= 0 && selected <= (i32)count) {
+        const yname chosen = selected ? yname_create(clips[selected - 1]) : YNAME_NONE;
+        apply_subvalue(editor, path, prop, &chosen, sizeof(yname), prop_label(prop), false);
+    }
+    UI_BOX* box = ui_last_box();
+    if (box) box->size[UI_AXIS_X] = UI_GROW(1);
+    ui_accessible_name(prop_label(prop));
+    if (is_missing) ui_tooltip("The model has no animation with this name");
+    return true;
+}
+
 static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val, b8 is_mixed, b8 readonly) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
     YUNDO* journal = editor->undo_journal;
@@ -714,6 +751,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
 
         case YPROPERTY_TYPE_YNAME: {
             const yname n = *(const yname*)first_val;
+            if (path->comp_id == editor->scene_tree->animator && path->top_prop_name == yname_hash("clip") && !readonly && clip_choice_build(editor, path, prop, n, is_mixed)) break;
             draw_buffered_text_prop(editor, path, prop, n != YNAME_NONE ? yname_string(n) : "", is_mixed, readonly);
         } break;
 
@@ -1343,6 +1381,7 @@ void panel_inspector_build(EDITOR* editor) {
                     ui_pop_id();
                 }
                 if (cid == tree->mesh_instance && materials_build(editor)) pending_revert = tree->mesh_materials;
+                if (cid == tree->animator) editor_animation_build(editor);
             }
             ui_column_end();
         }

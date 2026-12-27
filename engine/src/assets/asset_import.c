@@ -8,6 +8,7 @@
 #include "io/vfs.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 b8 asset_import_path(const char* asset_path, char* out_path) {
@@ -50,6 +51,69 @@ b8 asset_import_material_get(YTEXT* import, const char* key, YTEXT_ASSET* out_as
     // Written by hand, only the path.
     *out_asset = (YTEXT_ASSET){.path = value->type == YTEXT_TYPE_STRING ? value->string : ""};
     return out_asset->path[0] != 0;
+}
+static b8 events_key(const char* key, char out_key[512]) {
+    const i32 length = snprintf(out_key, 512, "%s%s", key, ASSET_OVERRIDE_EVENTS);
+    return length > 0 && length < 512;
+}
+
+static int events_compare(const void* a, const void* b) {
+    const f32 first = ((const ANIMATION_EVENT*)a)->time, second = ((const ANIMATION_EVENT*)b)->time;
+    return first < second ? -1 : first > second;
+}
+
+u32 asset_import_events_get(YTEXT* import, const char* key, ANIMATION_EVENT out_events[ASSET_EVENTS_MAX]) {
+    const YTEXT_SECTION* overrides = import ? ytext_section(import, "sub_asset_overrides") : 0;
+    char name[512];
+    const YTEXT_VALUE* list = overrides && events_key(key, name) ? ytext_get(&overrides->values, name) : 0;
+    if (!list) return 0;
+    if (list->type != YTEXT_TYPE_ARRAY) {
+        PRINT_WARNING("'%s' has to be a list, such as [{ name = \"step\", time = 0.2 }].", name);
+        return 0;
+    }
+    u32 count = 0;
+    for (u32 i = 0; i < list->count; ++i) {
+        const YTEXT_TABLE* table = list->items[i].type == YTEXT_TYPE_TABLE ? list->items[i].table : 0;
+        const f64 time = ytext_get_f64(table, "time", -1.0), volume = ytext_get_f64(table, "volume", 1.0);
+        if (!table || !(time >= 0.0 && time < 1000000.0) || !(volume >= 0.0 && volume < 1000000.0) || count == ASSET_EVENTS_MAX) {
+            PRINT_WARNING("Event %u of '%s' can't be used. It needs a time in seconds, and there can be %u.", i + 1, name, ASSET_EVENTS_MAX);
+            continue;
+        }
+        ANIMATION_EVENT* event = &out_events[count++];
+        *event = (ANIMATION_EVENT){.time = (f32)time, .volume = (f32)volume};
+        snprintf(event->name, sizeof(event->name), "%s", ytext_get_string(table, "name", ""));
+        const YTEXT_VALUE* sound = ytext_get(table, "sound");
+        YTEXT_ASSET asset;
+        if (sound && ytext_value_asset(import, sound, &asset)) event->sound = asset.id;
+        if (sound && !asset_id_is_valid(event->sound)) PRINT_WARNING("The sound of event %u of '%s' has no ID.", i + 1, name);
+    }
+    qsort(out_events, count, sizeof(ANIMATION_EVENT), events_compare);
+    return count;
+}
+
+b8 asset_import_events_set(YTEXT* import, const char* key, const ANIMATION_EVENT* events, u32 count, PFN_ASSET_PATH_GET path_get, void* user) {
+    char name[512];
+    if (!events_key(key, name) || count > ASSET_EVENTS_MAX) return false;
+    YTEXT_SECTION* section = ytext_section_ensure(import, "sub_asset_overrides");
+    if (!count) {
+        ytext_remove(&section->values, name);
+        if (!section->values.count) ytext_section_remove(import, section);
+        return true;
+    }
+    YTEXT_VALUE* list = ytext_set_array(import, &section->values, name, count);
+    // Adding the tables moves the list, so they are made first.
+    YTEXT_TABLE* tables[ASSET_EVENTS_MAX];
+    static const char* const place = "~";
+    for (u32 i = 0; i < count; ++i) {
+        tables[i] = ytext_set_table(import, &section->values, place);
+        ytext_remove(&section->values, place);
+        if (events[i].name[0]) ytext_set_string(import, tables[i], "name", events[i].name);
+        if (asset_id_is_valid(events[i].sound)) ytext_set_asset(import, tables[i], "sound", events[i].sound, path_get(events[i].sound, user));
+        ytext_set_f32(import, tables[i], "time", events[i].time);
+        if (events[i].volume != 1.0f) ytext_set_f32(import, tables[i], "volume", events[i].volume);
+    }
+    for (u32 i = 0; i < count; ++i) list[i] = (YTEXT_VALUE){.type = YTEXT_TYPE_TABLE, .table = tables[i]};
+    return true;
 }
 //END Settings
 

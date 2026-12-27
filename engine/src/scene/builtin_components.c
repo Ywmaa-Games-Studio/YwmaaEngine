@@ -118,7 +118,7 @@ YPROPERTY_STRUCT(AUDIO_SOURCE_COMP, AUDIO_SOURCE_COMP_DEFAULT,
     YPROPERTY_F32(AUDIO_SOURCE_COMP, volume, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("1: as in the file. 0: silent")),
     YPROPERTY_F32(AUDIO_SOURCE_COMP, pitch, YPROP_ALL, .min = 0.0625, .max = 8.0, .step = 0.05, .tooltip = YHELP("2: an octave higher, and twice as fast")),
     YPROPERTY_BOOL(AUDIO_SOURCE_COMP, is_looping, YPROP_ALL, .label = "Looping", .tooltip = YHELP("From the beginning again after the end")),
-    YPROPERTY_BOOL(AUDIO_SOURCE_COMP, plays_at_start, YPROP_ALL, .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")),
+    YPROPERTY_BOOL(AUDIO_SOURCE_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start", .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")),
     YPROPERTY_BOOL(AUDIO_SOURCE_COMP, is_3d, YPROP_ALL, .label = "3D", .tooltip = YHELP("It comes from where the entity is, and is quieter farther away. Without, it is the same everywhere, such as music")),
     YPROPERTY_ENUM(AUDIO_SOURCE_COMP, falloff, audio_falloffs, YPROP_ALL, .tooltip = YHELP("Natural: half as loud at twice the distance. Linear: evenly quieter up to the maximal distance")),
     YPROPERTY_F32(AUDIO_SOURCE_COMP, min_distance, YPROP_ALL, .max = INFINITY, .step = 0.1, .tooltip = YHELP("In meters. Up to here it has its full volume")),
@@ -128,6 +128,12 @@ YPROPERTY_STRUCT(AUDIO_SOURCE_COMP, AUDIO_SOURCE_COMP_DEFAULT,
 YPROPERTY_STRUCT(AUDIO_LISTENER_COMP, AUDIO_LISTENER_COMP_DEFAULT,
     YPROPERTY_BOOL(AUDIO_LISTENER_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Whether it hears in place of the camera")));
 //END Sound
+
+YPROPERTY_STRUCT(ANIMATOR_COMP, ANIMATOR_COMP_DEFAULT,
+    YPROPERTY_YNAME(ANIMATOR_COMP, clip, YPROP_ALL, .tooltip = YHELP("An animation of the model. Empty: its first one")),
+    YPROPERTY_F32(ANIMATOR_COMP, speed, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.05, .tooltip = YHELP("2: twice as fast. 0: it stands still. Below 0: backwards")),
+    YPROPERTY_BOOL(ANIMATOR_COMP, is_looping, YPROP_ALL, .label = "Looping", .tooltip = YHELP("From the beginning again after the end")),
+    YPROPERTY_BOOL(ANIMATOR_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start", .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")));
 
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),
@@ -145,4 +151,5 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .character_controller = YSTRUCT_OF(CHARACTER_CONTROLLER_COMP),
     .audio_source = YSTRUCT_OF(AUDIO_SOURCE_COMP),
     .audio_listener = YSTRUCT_OF(AUDIO_LISTENER_COMP),
+    .animator = YSTRUCT_OF(ANIMATOR_COMP),
 };

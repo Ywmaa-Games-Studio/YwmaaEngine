@@ -187,6 +187,7 @@ b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root) {
 //START Scene lifecycle & undo
 void editor_scene_close(EDITOR* editor) {
     editor_preview_close(editor);
+    editor_animation_scene_close(editor);
     editor_clipboard_scene_forget(editor);
     panel_viewport_scene_close(editor);
     if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
@@ -696,6 +697,7 @@ void editor_destroy(EDITOR* editor) {
     editor_assets_destroy(editor);
     editor_clipboard_destroy(editor);
     editor_materials_destroy(&editor->materials);
+    editor_animation_destroy(&editor->animation);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -993,8 +995,9 @@ void editor_build(EDITOR* editor) {
     }
 
     if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
+    editor_animation_update(editor);
     editor_preview_update(editor);
-    // Loads what is new and removes what is gone. Animations stand still.
+    // Loads what is new and removes what is gone. Only editor_animation_show lets an animation move.
     if (!editor->is_embedded && editor->viewport.render_scene) render_scene_update(editor->viewport.render_scene, 0.0f);
     panel_viewport_draw(editor);
 

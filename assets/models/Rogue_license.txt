@@ -1,0 +1,9 @@
+Rogue.glb
+=========
+
+"Rogue_Hooded" from the KayKit Character Pack: Adventurers 1.0 by Kay Lousberg, www.kaylousberg.com:
+https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0
+
+- License: CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). Naming the author isn't needed, but is nice.
+- Changed: without the weapons and the cape, with 7 of its 76 animations, and without the movement of the joints that only
+  Blender's rig uses.

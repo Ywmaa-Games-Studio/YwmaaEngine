@@ -70,6 +70,7 @@ struct Camera;
 struct PLUGIN_SCHEDULE;
 struct PROJECT;
 struct RENDER_SCENE;
+struct SCENE_ANIMATION;
 struct SCENE_AUDIO;
 struct SCENE_PHYSICS;
 struct SCENE_TREE;
@@ -115,6 +116,8 @@ typedef struct GAME {
     u64 step;
     /** @brief Plays the AudioSources (scene/scene_audio.h): scene_audio_play(game->audio, entity). */
     struct SCENE_AUDIO* audio;
+    /** @brief Plays the Animators (scene/scene_animation.h): scene_animation_play(game->animation, entity, "Walk", true, 0.2f). */
+    struct SCENE_ANIMATION* animation;
 } GAME;
 
 typedef struct GAME_LIB {

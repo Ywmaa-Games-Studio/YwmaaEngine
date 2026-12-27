@@ -22,6 +22,7 @@
 #include <scene/scene_inherit.h>
 #include <systems/asset_system.h>
 #include <systems/job_system.h>
+#include <systems/model_system.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <ui/ui_widgets.h>
@@ -155,6 +156,7 @@ static void end(TEST_ASSETS* test) {
     editor_assets_destroy(editor);
     editor_clipboard_destroy(editor);
     editor_materials_destroy(&editor->materials);
+    editor_animation_destroy(&editor->animation);
     editor_scenes_clear(editor);
     ui_context_destroy(&test->ui);
     yfree(editor);
@@ -621,6 +623,93 @@ static u8 parts_get_materials(void) {
     return true;
 }
 
+// The fox, whose Walk is 0.708 s long.
+static u8 animations_are_shown(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_INSPECTOR_STATE* state = &editor->asset_inspector;
+    u64 size = 0;
+    void* bytes = filesystem_read_file("assets/models/Fox.glb", &size);
+    expect_to_be_true(bytes && filesystem_write_file("res://models/fox.glb", bytes, size) && editor_scene_open(editor, MAIN) && asset_registry_scan(resource_system_registry(), true, 0));
+    yfree(bytes);
+    model_system_init();
+    SCENE_TREE* tree = editor->scene_tree;
+    const ENTITY_HANDLE crate = named(editor, "Crate");
+    const char* const* names;
+    expect_should_be(0, editor_animation_clips(editor, id_of(CRATE), &names));
+    editor_selection_set(editor, crate);
+    yworld_add(tree->world, crate, tree->animator, 0);
+    frame(&test);
+    expect_to_be_false(editor_animation_is_shown(editor, crate));
+    ((MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->mesh = id_of("res://models/fox.glb");
+    scene_tree_update(tree);
+    expect_should_be(3, editor_animation_clips(editor, id_of("res://models/fox.glb"), &names));
+    expect_to_be_true(strcmp(names[0], "Run") == 0 && strcmp(names[2], "Walk") == 0);
+    frame(&test);
+
+    // It plays, and nothing of it is a change of the scene.
+    ANIMATOR_COMP* animator = yworld_get(tree->world, crate, tree->animator);
+    animator->clip = yname_create("Walk");
+    expect_to_be_true(editor_animation_can_show(editor) && editor_animation_show(editor, crate));
+    editor_animation_step(editor, 0.0f);
+    work_wait();
+    editor_animation_step(editor, 0.1f);
+    SCENE_ANIMATION_STATE now;
+    expect_to_be_true(scene_animation_state_get(editor->animation.scene, crate, &now) && now.clip == yname_hash("Walk") && yabs(now.time - 0.1f) < 0.001f);
+    frame(&test);
+    // Another clip and no loop, as the component says.
+    animator->clip = yname_create("Run");
+    editor_animation_step(editor, 0.0f);
+    editor_animation_step(editor, 0.1f);
+    animator->is_looping = false;
+    editor_animation_step(editor, 0.1f);
+    expect_to_be_true(scene_animation_state_get(editor->animation.scene, crate, &now) && now.clip == yname_hash("Run") && yabs(now.time - 0.2f) < 0.001f && !now.is_looping);
+    editor_animation_step(editor, 5.0f);
+    expect_to_be_true(scene_animation_has_ended(editor->animation.scene, crate) && editor_animation_is_shown(editor, crate));
+    frame(&test);
+    // One that isn't there can still be seen in the list.
+    animator->clip = yname_create("Fly");
+    frame(&test);
+    editor_animation_step(editor, 0.1f);
+    expect_to_be_false(editor_animation_is_shown(editor, crate));
+    // It ends with the selection, and with its entity.
+    animator->clip = YNAME_NONE;
+    expect_to_be_true(editor_animation_show(editor, crate));
+    editor_selection_clear(editor);
+    editor_animation_step(editor, 0.1f);
+    expect_to_be_true(!editor_animation_is_shown(editor, crate) && !scene_animation_is_playing(editor->animation.scene, crate, 0));
+    editor_selection_set(editor, crate);
+    expect_to_be_true(editor_animation_show(editor, crate) && scene_undo_component_remove(editor->scene_undo, crate, tree->animator));
+    editor_animation_step(editor, 0.1f);
+    expect_to_be_true(!editor_animation_is_shown(editor, crate) && editor_undo(editor) && yworld_has(tree->world, crate, tree->animator));
+
+    // Events wait for the import too.
+    editor_assets_select(editor, "res://models/fox.glb");
+    frame(&test);
+    frame(&test);
+    ANIMATION_EVENT events[ASSET_EVENTS_MAX] = {{.time = 0.5f, .volume = 1.0f, .name = "right"}, {.time = 0.1f, .volume = 0.5f, .name = "left"}};
+    expect_should_be(0, panel_asset_inspector_events_get(state, "anim:Walk", events + 2));
+    panel_asset_inspector_events_set(state, "anim:Walk", events, 2);
+    state->open_animation = yname_hash("anim:Walk");
+    frame(&test);
+    frame(&test);
+    expect_to_be_true(panel_asset_inspector_is_changed(state) && !text_has("res://models/fox.glb.import", "events"));
+    panel_asset_inspector_events_set(state, "anim:Walk", 0, 0);
+    expect_to_be_false(panel_asset_inspector_is_changed(state));
+    panel_asset_inspector_events_set(state, "anim:Walk", events, 2);
+    expect_to_be_true(panel_asset_inspector_import(editor) && !panel_asset_inspector_is_changed(state));
+    work_wait();
+    frame(&test);
+    expect_to_be_true(text_has("res://models/fox.glb.import", "anim:Walk.events = [{ "));
+    expect_to_be_true(panel_asset_inspector_events_get(state, "anim:Walk", events + 2) == 2 && strcmp(events[2].name, "left") == 0 && events[2].volume == 0.5f);
+    panel_asset_inspector_events_set(state, "anim:Walk", 0, 0);
+    expect_to_be_true(panel_asset_inspector_import(editor) && !text_has("res://models/fox.glb.import", "events"));
+    work_wait();
+    end(&test);
+    return true;
+}
+
 static u8 drags_are_shown(void) {
     TEST_ASSETS test;
     expect_to_be_true(begin(&test));
@@ -794,6 +883,7 @@ void editor_asset_register_tests(void) {
     test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");
     test_manager_register_test(assets_are_dropped, "Asset Browser: scenes, models and materials are dropped into the scene, with undo");
     test_manager_register_test(parts_get_materials, "Editor materials: each part of a model can have its own");
+    test_manager_register_test(animations_are_shown, "Editor animation: clips are chosen and previewed, and their events are edited");
     test_manager_register_test(drags_are_shown, "Editor preview: what is dragged is shown, and isn't in the scene");
     test_manager_register_test(entities_are_copied, "Editor clipboard: entities are copied, cut, pasted and duplicated, also into another scene");
     test_manager_register_test(files_are_copied, "Editor clipboard: files are copied and get their own IDs");

@@ -1,5 +1,7 @@
 #include "render_scene.h"
 
+#include <string.h>
+
 #include "renderer/camera_texture.h"
 #include "renderer/views/render_view_pick.h"
 
@@ -74,6 +76,7 @@ typedef struct RENDER_SCENE_ANIMATION {
     char clip_name[SKELETON_NAME_MAX_LENGTH];
     // One element per joint. Only there while the mesh is loaded and has a skeleton.
     Matrice4* skin_matrices;
+    b8 is_posed;  // skin_matrices are from outside, and the player stands still.
     b8 pose_changed;
     u64 batch;  // of skinning, that the last pose went into
 } RENDER_SCENE_ANIMATION;
@@ -280,6 +283,15 @@ static void instance_parts_free(RENDER_SCENE_INSTANCE_SLOT* slot) {
     slot->shown_model = 0;
 }
 
+static void skin_rest_set(const SKELETON* skeleton, Matrice4* out_skin_matrices) {
+    JOINT_POSE* pose = yallocate_aligned(sizeof(JOINT_POSE) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
+    Matrice4* joints = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
+    animation_pose_rest(skeleton, pose);
+    animation_pose_matrices(skeleton, pose, joints, out_skin_matrices);
+    yfree(joints);
+    yfree(pose);
+}
+
 // The model of an instance, or 0 while it is loading. It may be another one than the last time.
 static const MODEL* instance_model_get(RENDER_SCENE_INSTANCE_SLOT* slot) {
     const MODEL* model = model_get(slot->model);
@@ -293,6 +305,7 @@ static const MODEL* instance_model_get(RENDER_SCENE_INSTANCE_SLOT* slot) {
     slot->posed = yallocate_aligned(sizeof(GEOMETRY*) * model->part_count, 8, MEMORY_TAG_SCENE);
     for (u32 i = 0; i < model->part_count; ++i) slot->posed[i] = model->parts[i].config.skin_vertices ? geometry_system_create(&model->parts[i].config) : 0;
     slot->animation.skin_matrices = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
+    if (slot->animation.is_posed) skin_rest_set(skeleton, slot->animation.skin_matrices);  // until there is a new pose for it
     slot->animation.pose_changed = true;
     // It goes on with the same animation, if that is still there.
     ANIMATION_PLAYER* player = &slot->animation.player;
@@ -837,6 +850,46 @@ const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* 
         : 0;
 }
 
+b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* skin_matrices, u32 joint_count) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) return false;
+    RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    if (!skin_matrices) {
+        if (!animation->is_posed) return true;
+        animation->is_posed = false;
+        animation->pose_changed = true;
+        ++scene->picture_revision;
+        return true;
+    }
+    const MODEL* model = instance_model_get(slot);
+    if (!model || !model->skeleton || model->skeleton->joint_count != joint_count) return false;
+    const u64 size = sizeof(Matrice4) * joint_count;
+    if (animation->is_posed && memcmp(animation->skin_matrices, skin_matrices, size) == 0) return true;
+    memcpy(animation->skin_matrices, skin_matrices, size);
+    animation->is_posed = true;
+    animation->pose_changed = true;
+    ++scene->picture_revision;
+    return true;
+}
+
+b8 render_scene_instance_pose_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const JOINT_POSE* pose, u32 joint_count) {
+    if (!pose) return render_scene_instance_skin_set(scene, handle, 0, 0);
+    const SKELETON* skeleton = render_scene_instance_skeleton_get(scene, handle);
+    if (!skeleton || skeleton->joint_count != joint_count) return false;
+    Matrice4* matrices = yallocate_aligned(sizeof(Matrice4) * 2 * joint_count, 16, MEMORY_TAG_SCENE);
+    if (!matrices) return false;
+    animation_pose_matrices(skeleton, pose, matrices, matrices + joint_count);
+    const b8 is_set = render_scene_instance_skin_set(scene, handle, matrices + joint_count, joint_count);
+    yfree(matrices);
+    return is_set;
+}
+
+const SKELETON* render_scene_instance_skeleton_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle) {
+    const RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get_const(scene, handle);
+    const MODEL* model = slot ? model_get(slot->model) : 0;
+    return model ? model->skeleton : 0;
+}
+
 // Starts what was asked for while the mesh was loading.
 static void instance_animation_request_apply(RENDER_SCENE_INSTANCE_SLOT* slot, const SKELETON* skeleton) {
     RENDER_SCENE_ANIMATION* animation = &slot->animation;
@@ -900,6 +953,21 @@ static void scene_animation_batch_reserve(RENDER_SCENE* scene, u32 needed) {
     scene->animation_batch_capacity = new_capacity;
 }
 
+// Hands the pose of an instance to skinning.
+static void instance_pose_push(RENDER_SCENE* scene, RENDER_SCENE_INSTANCE_SLOT* slot, const SKELETON* skeleton) {
+    RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
+    for (u32 j = 0; j < slot->object_count; ++j) {
+        GEOMETRY* geometry = scene->objects.objects[slot->first_object + j].draw.geometry;
+        if (geometry->skin) {
+            skinning_geometry_push(geometry, joint_first, animation->skin_matrices);
+            render_object_list_shape_changed(&scene->objects, slot->first_object + j);
+        }
+    }
+    animation->pose_changed = false;
+    animation->batch = skinning_batch_get();
+}
+
 // Moves the animations on in parallel across job_system v2's Frame-Compute pool,
 // then hands every pose that is new to skinning serially on the calling thread.
 static void scene_animations_update(RENDER_SCENE* scene) {
@@ -919,6 +987,10 @@ static void scene_animations_update(RENDER_SCENE* scene) {
         const SKELETON* skeleton = model_get(slot->model)->skeleton;
         ANIMATION_PLAYER* player = &animation->player;
 
+        if (animation->is_posed) {
+            if (animation->pose_changed || !skinning_is_done(animation->batch)) instance_pose_push(scene, slot, skeleton);
+            continue;
+        }
         b8 might_move = delta != 0.0f &&
                         ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration);
         b8 force_eval = animation->pose_changed || !skinning_is_done(animation->batch);
@@ -947,25 +1019,12 @@ static void scene_animations_update(RENDER_SCENE* scene) {
     animation_batch_evaluate(scene->animation_batch, batch_count, delta, ANIMATION_BATCH_DEFAULT_GRAIN, ANIMATION_JOB_OWNER_TAG);
 
     // Pass 2 (Main thread, post-barrier, canonical instance order): GPU skinning uploads & object list updates.
-    u64 current_batch = skinning_batch_get();
     for (u32 i = 0; i < batch_count; ++i) {
         if (!scene->animation_batch[i].evaluated) {
             continue;
         }
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[scene->animation_batch_slots[i]];
-        RENDER_SCENE_ANIMATION* animation = &slot->animation;
-        const SKELETON* skeleton = scene->animation_batch[i].skeleton;
-
-        u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
-        for (u32 j = 0; j < slot->object_count; ++j) {
-            GEOMETRY* geometry = scene->objects.objects[slot->first_object + j].draw.geometry;
-            if (geometry->skin) {
-                skinning_geometry_push(geometry, joint_first, animation->skin_matrices);
-                render_object_list_shape_changed(&scene->objects, slot->first_object + j);
-            }
-        }
-        animation->pose_changed = false;
-        animation->batch = current_batch;
+        instance_pose_push(scene, slot, scene->animation_batch[i].skeleton);
     }
 }
 //END Skeletal animation
@@ -1507,6 +1566,7 @@ u64 render_scene_picture_revision_get(struct RENDER_SCENE* scene) {
     scene_objects_refresh(scene);
     if (scene->animation_delta != 0.0f) {
         for (u32 i = 0; i < scene->skinned_count; ++i) {
+            if (scene->instances[scene->skinned_instances[i]].animation.is_posed) continue;
             const ANIMATION_PLAYER* player = &scene->instances[scene->skinned_instances[i]].animation.player;
             if ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration) {
                 ++scene->picture_revision;

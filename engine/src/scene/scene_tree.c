@@ -620,6 +620,7 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(character_controller, "CharacterController", CHARACTER_CONTROLLER_COMP, .description = YHELP("Somebody who walks, such as a player or an enemy: up stairs and slopes, along walls and on moving platforms. The game's code says how fast. It needs a Transform, and no RigidBody or Collider: its shape is a capsule."), .properties = builtin_properties.character_controller, .drop = component_changed, .changed = component_changed);
     REGISTER(audio_source, "AudioSource", AUDIO_SOURCE_COMP, .description = YHELP("A sound that comes from where the entity is, or music that is the same everywhere. It plays at the start, or when the game's code says so. The camera hears it, or an AudioListener."), .properties = builtin_properties.audio_source);
     REGISTER(audio_listener, "AudioListener", AUDIO_LISTENER_COMP, .description = YHELP("Hears in place of the camera, such as a character that the camera looks at from far away. A scene without one is fine: then the camera hears."), .properties = builtin_properties.audio_listener);
+    REGISTER(animator, "Animator", ANIMATOR_COMP, .description = YHELP("Plays the animations of the entity's MeshInstance, such as those of a character from a glTF file: one at the start, and others when the game's code says so."), .properties = builtin_properties.animator);
     REGISTER(drawn_transform, "DrawnTransform", TRANSFORM_COMP, .drop = component_changed);
     REGISTER(physics_body, "PhysicsBody", PHYSICS_LINK_COMP);
     REGISTER(physics_collider, "PhysicsCollider", PHYSICS_LINK_COMP);
@@ -654,6 +655,10 @@ void scene_tree_destroy(SCENE_TREE* tree) {
     if (!tree) return;
     if (tree->physics) {
         PRINT_ERROR("scene_tree_destroy was called before scene_physics_destroy. The tree stays.");
+        return;
+    }
+    if (tree->animation) {
+        PRINT_ERROR("scene_tree_destroy was called before scene_animation_destroy. The tree stays.");
         return;
     }
     SCENE_TREE_STATE* state = tree->state;

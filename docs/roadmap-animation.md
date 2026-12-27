@@ -25,6 +25,8 @@ Outputs
   └── Editor Panels (Animation Graph on ui_graph.c · Timeline/Curve Editor on existing curve canvas)
 ```
 
+Finished: the `Animator` component, events in clips, and poses and clips for own programs, in place of parts of steps 1 and 3 ([animation-history.md](animation-history.md)).
+
 ## Constraints
 
 - **Caller-owned, zero steady-state allocations:** Extends the existing [animation_system.h](../engine/src/systems/animation_system.h) design — poses, parameters, and state live in caller-owned arrays or `YWORLD` archetype chunks, using `scratch_arena` for temporary blend buffers.
@@ -37,11 +39,15 @@ Outputs
 | Part | What it does |
 |---|---|
 | [animation_system.h](../engine/src/systems/animation_system.h) | Caller-owned `JOINT_POSE`, `ANIMATION_LAYER`, and `ANIMATION_PLAYER` (2-clip crossfade, rest pose, clip sampling, pose blending, joint/skin matrix output) with zero per-frame allocations |
+| [animation_clip.h](../engine/src/systems/animation_clip.h) | Makes clips in code, copies them, and changes their keys and events |
+| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs the `Animator` components beside a scene tree, as `scene_audio.h` does for sounds: play by name, fade, stop, pause, events with sounds, poses that code changes, where joints are |
+| `.import` files of models | The events of each clip (`anim:Walk.events`), edited in the Inspector of the model and cooked into its `.y_model` |
+| `editor_lib/src/editor_animation.{h,c}` | Previews an Animator in the Viewport |
 | `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
 | `mesh_loader.c` | Loads skeletons and animation clips of glTF files, cooked into `.y_model` files ([assets](roadmap-assets.md)) |
 | `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
 
-**Missing today:** multi-clip state machines, 1D/2D blend trees, bone masks & additive layers, procedural IK, root motion, animation events/notifies, morph targets (blend shapes), unified property/UI/camera timelines, animation compression, and Editor authoring tools.
+**Missing today:** multi-clip state machines, 1D/2D blend trees, bone masks & additive layers, procedural IK, root motion, morph targets (blend shapes), unified property/UI/camera timelines, animation compression, and Editor authoring tools.
 
 ## Core Design
 
@@ -82,21 +88,24 @@ Runs as composable post-blend passes directly on `JOINT_POSE` arrays (so IK work
 
 Each step fits roughly one session.
 
-### 1. Unified Curve Core, Property Timelines & Event/Notify Dispatch
-- **Scope:** Build the shared curve/keyframe evaluator (`STEP`/`LINEAR`/`CUBIC_BEZIER`/`HERMITE` + tween easings), `.y_anim` canonical `ytext` clip format, generic `YPROPERTY_DESC` property-track binding (for lights, cameras, transforms, audio, UI), and deterministic frame-crossing event/notify queue (handling loops and reverse playback).
+### 1. Unified Curve Core & Property Timelines
+- **Is there already:** events in clips, told once in both directions and across loops (`animation_layer_advance`), and clips made in code.
+- **Scope:** Build the shared curve/keyframe evaluator (`STEP`/`LINEAR`/`CUBIC_BEZIER`/`HERMITE` + tween easings), `.y_anim` canonical `ytext` clip format, generic `YPROPERTY_DESC` property-track binding (for lights, cameras, transforms, audio, UI), with events as they are now. Clips made in code can be saved as `.y_anim`, and an entity's Animator can name such files besides its model's own clips, as a new property.
 - **Files:** `engine/src/animation/{yanim_curve,yanim_clip,yanim_timeline}.{h,c}`, tests in `test/src/animation/`.
 - **Watch out:** Keep `animation_system.h` backwards compatible while refactoring skeletal sampling onto the shared curve core; ensure zero per-frame allocations.
-- **Done when:** Unit tests verify curve accuracy, reverse/loop event crossings, tweening reflected `YWORLD` properties, and zero allocations during playback.
+- **Done when:** Unit tests verify curve accuracy, tweening reflected `YWORLD` properties, and zero allocations during playback.
 
 ### 2. Compiled Flat `ANIM_GRAPH` (State Machines, 1D/2D Blend Trees, Masks & Additive)
+- **In scenes:** a new property `graph` of the `Animator`. Without one, it plays `clip` as now, so saved scenes stay as they are.
 - **Scope:** Implement `.y_anim_graph` parsing/compilation into flat runtime nodes, typed parameter block (`FLOAT`/`BOOL`/`INT`/`TRIGGER`), state machines with transitions/exit-time/crossfades, 1D/2D blend trees, bone masks (upper/lower body layers), and additive pose blending.
 - **Files:** `engine/src/animation/{yanim_graph,yanim_blend}.{h,c}`, tests in `test/src/animation/`.
 - **Watch out:** Guard against zero-length bones, degenerate 2D blend triangles, and cyclic instant transitions in one tick.
 - **Done when:** A character blends smoothly between idle/walk/run/strafe with an upper-body masked aim overlay and additive hit reaction, evaluated with zero heap allocations.
 
 ### 3. Root Motion Extraction & `YWORLD` ECS Integration
-- **Scope:** Add reflected `Animator` / `SkeletonInstance` / `TimelinePlayer` components (`YPROPERTY_DESC`) to `YWORLD`, parallel `job_system` pose evaluation with distance/visibility LOD throttling, and optional root-motion delta extraction forwarding to `CharacterController` / `RigidBody`.
-- **Files:** `engine/src/animation/animation_components.{h,c}`, tests in `test/src/animation/`.
+- **Is there already:** the `Animator` component, poses on all cores, and skipping those of hidden entities (`mesh_instance.is_hidden`).
+- **Scope:** Add a `TimelinePlayer` component, fewer updates for characters that are far away or outside of the view, rigid parts that hang on a joint (now they stay where they are), and optional root-motion delta extraction forwarding to `CharacterController` / `RigidBody`.
+- **Files:** `engine/src/scene/scene_animation.{h,c}`, `engine/src/animation/`, tests in `test/src/animation/`.
 - **Watch out:** Keep loop-wrap root motion deltas continuous (never teleport backward when a walk cycle loops).
 - **Done when:** Root-motion locomotion drives a testbed character cleanly across loops and state transitions, and 100+ animated characters update in parallel across `job_system`.
 
@@ -134,6 +143,9 @@ Each step fits roughly one session.
 
 ## Decisions
 
+- **Events belong to the clip** (owner, 2026-12-27): in the model's `.import`, so that all scenes have the same ones and none has to say anything. Not in the Animator.
+- **Own programs get poses and clips in code** (owner, 2026-12-27): files for them come with `.y_anim` in step 1.
+- **An Animator names its clip by text** (2026-12-27), so it survives another version of the model, and later things are new properties beside it.
 - **Unified animation core** (owner, 2026-12-25): one curve/keyframe timeline system powering skeletal characters, morph targets, and arbitrary reflected `YPROPERTY_DESC` properties (UI, cameras, lights, audio, shaders).
 - **Compiled flat `ANIM_GRAPH` + `ui_graph.c` editor** (owner, 2026-12-25): state machines, 1D/2D blend trees, bone masks, and additive layers compiled flat with zero per-frame allocs.
 - **Full v1 character suite** (owner, 2026-12-25): procedural IK (Two-Bone, FABRIK, Look-At, foot grounding, VR hand/head), root motion, animation events/notifies, and GPU morph targets all included in v1.

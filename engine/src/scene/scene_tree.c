@@ -555,16 +555,16 @@ static b8 components_register(SCENE_TREE* tree) {
     tree->field = yworld_component_register(world, &(COMPONENT_DESC){.name = component_name, .size = sizeof(type), .alignment = _Alignof(type), \
                                                                      .user_data = tree, __VA_ARGS__});                      \
     if (!tree->field) return false
-    REGISTER(transform, "Transform", TRANSFORM_COMP, .properties = builtin_properties.transform, .drop = component_changed, .changed = component_changed);
+    REGISTER(transform, "Transform", TRANSFORM_COMP, .description = YHELP("Where an entity is, how it is turned and how large it is, relative to its parent. Without one, an entity isn't drawn."), .properties = builtin_properties.transform, .drop = component_changed, .changed = component_changed);
     REGISTER(world_transform, "WorldTransform", WORLD_TRANSFORM_COMP, .init = world_transform_init);
     REGISTER(hierarchy, "Hierarchy", HIERARCHY_COMP, .drop = hierarchy_drop);
-    REGISTER(name, "Name", NAME_COMP, .properties = builtin_properties.name);
-    REGISTER(mesh_instance, "MeshInstance", MESH_INSTANCE_COMP, .properties = builtin_properties.mesh_instance, .drop = component_changed, .changed = component_changed);
-    REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .properties = builtin_properties.directional_light, .drop = component_changed, .changed = component_changed);
-    REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .properties = builtin_properties.point_light, .drop = component_changed, .changed = component_changed);
-    REGISTER(camera, "Camera", CAMERA_COMP, .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
-    REGISTER(sky, "Sky", SKY_COMP, .properties = builtin_properties.sky);
-    REGISTER(mesh_materials, "MeshMaterials", MESH_MATERIALS_COMP, .properties = builtin_properties.mesh_materials, .drop = component_changed, .changed = component_changed);
+    REGISTER(name, "Name", NAME_COMP, .description = YHELP("What people call the entity. Several entities can have the same name."), .properties = builtin_properties.name);
+    REGISTER(mesh_instance, "MeshInstance", MESH_INSTANCE_COMP, .description = YHELP("Shows a model where the entity is. It needs a Transform."), .properties = builtin_properties.mesh_instance, .drop = component_changed, .changed = component_changed);
+    REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .description = YHELP("The sun: light from one direction, the same everywhere. It shines along the entity's -Z axis, so turn the entity to turn the light. If there are several, only one is used."), .properties = builtin_properties.directional_light, .drop = component_changed, .changed = component_changed);
+    REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .description = YHELP("Shines in all directions from where the entity is, like a lamp."), .properties = builtin_properties.point_light, .drop = component_changed, .changed = component_changed);
+    REGISTER(camera, "Camera", CAMERA_COMP, .description = YHELP("What the player sees. It looks along the entity's -Z axis. If several are active, only one is used."), .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
+    REGISTER(sky, "Sky", SKY_COMP, .description = YHELP("What is behind everything, and the light that comes from it. It needs no Transform. If there are several, only one is used."), .properties = builtin_properties.sky);
+    REGISTER(mesh_materials, "MeshMaterials", MESH_MATERIALS_COMP, .description = YHELP("Other materials for single parts of the entity's MeshInstance. The editor adds it when a material is dropped on a part of a model."), .properties = builtin_properties.mesh_materials, .drop = component_changed, .changed = component_changed);
 #undef REGISTER
     return true;
 }

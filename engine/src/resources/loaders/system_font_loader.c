@@ -65,7 +65,7 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
 
     out_resource->full_path = string_duplicate(full_file_path);
 
-    SYSTEM_FONT_RESOURCE_DATA resource_data;
+    SYSTEM_FONT_RESOURCE_DATA resource_data = {0};
 
     b8 result = false;
     switch (type) {
@@ -74,6 +74,10 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
             char ysf_file_name[VFS_PATH_MAX];
             result = resource_path_with_extension(full_file_path, ".fontcfg", ".ysf", ysf_file_name) &&
                      import_fontconfig_file(&f, full_file_path, ysf_file_name, &resource_data);
+            if (!result) {
+                if (resource_data.fonts) darray_destroy(resource_data.fonts);
+                if (resource_data.font_binary) yfree(resource_data.font_binary);
+            }
             break;
         }
         case SYSTEM_FONT_FILE_TYPE_YSF:
@@ -89,6 +93,8 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
 
     if (!result) {
         PRINT_ERROR("Failed to process system font file '%s'.", full_file_path);
+        string_free(out_resource->full_path);
+        out_resource->full_path = 0;
         out_resource->data = 0;
         out_resource->data_size = 0;
         return false;

@@ -81,7 +81,7 @@ static b8 load(EDITOR* editor, GAME_LIB_LOADED* out) {
 
 b8 editor_game_lib_types_register(EDITOR* editor, SCENE_TREE* tree) {
     const EDITOR_GAME_LIB* lib = &editor->game_lib;
-    return !lib->is_loaded || lib->loaded.functions.types_register(tree->world);
+    return !lib->is_loaded || !lib->loaded.functions.types_register || lib->loaded.functions.types_register(tree->world);
 }
 //END Loading
 
@@ -247,6 +247,7 @@ static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
         panel_inspector_on_undo(&editor->inspector_panel);
         editor->inspector_panel.color_open = false;
     }
+    panel_help_project_changed(&editor->help);
     if (had_library && old.functions.unload) old.functions.unload();
     game_lib_unload(&old);
     engine_request_redraw();
@@ -375,8 +376,12 @@ void editor_game_lib_update(EDITOR* editor) {
     if (editor->is_embedded || !editor->has_project) return;
     // The field in the Project pane is saved when it is left.
     if (!strings_equal(editor->project_saved.game_lib, lib->name)) {
+        // A build is of the whole project and goes on: Ctrl+B right after typing the name comes before it is saved.
+        const u32 process = lib->process;
+        lib->process = 0;
         editor_game_lib_close(editor);
         editor_game_lib_open(editor);
+        lib->process = process;
         return;
     }
     if (!lib->has_changed) return;

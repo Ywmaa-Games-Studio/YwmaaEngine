@@ -5,6 +5,8 @@
 //     ...
 //     scene_file_save(tree, house, "res://scenes/house.y_scene", 0);
 //
+// What is in such a file:
+//
 //     !version = 1
 //     id = "9b2a4c10-7e31-4f8a-9c12-3d4e5f607182"
 //

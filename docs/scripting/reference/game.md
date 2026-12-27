@@ -1,0 +1,118 @@
+# The game's library
+
+`GAME_LIB`, what the engine calls, and `GAME`, what it gives you.
+
+```c
+#include "core/game_lib.h"
+```
+
+A project's own library: its component types, for the editor and the game, and the game's code, which only runs while it is played ([`core/game_run.h`](running-without-a-window.md)). project.yproj names the library (\[plugins\] `game_lib` = "`my_game`"), and the editor loads it again whenever it was built.
+
+```c
+typedef struct SPINNER {
+    f32 speed;
+} SPINNER;
+YPROPERTY_STRUCT(SPINNER, ((SPINNER){.speed = 1.0f}), YPROPERTY_F32(SPINNER, speed, YPROP_ALL));
+
+static COMPONENT_ID spinner;
+
+static b8 types_register(struct YWORLD* world) {
+    spinner = yworld_component_register(world, &COMPONENT_DESC_OF(SPINNER, .properties = YSTRUCT_OF(SPINNER)));
+    return spinner != COMPONENT_ID_INVALID;
+}
+
+// Every frame, simple and one after the other.
+static void update(GAME* game) {
+    YQUERY query = yquery_begin(game->tree->world, &(YQUERY_DESC){.with = {spinner, game->tree->transform}});
+    while (yquery_next(&query)) {
+        const SPINNER* spinners = yquery_column(&query, spinner);
+        TRANSFORM_COMP* places = yquery_column(&query, game->tree->transform);
+        for (u32 i = 0; i < query.count; ++i) places[i].rotation = turned(places[i].rotation, spinners[i].speed * game->delta_time);
+        yquery_tag_add(&query, game->tree->dirty);
+    }
+    if (input_is_key_just_pressed(KEY_ESCAPE)) game->quits = true;
+}
+
+// Named like the library.
+GAME_LIB_EXPORT b8 my_game_create(GAME_LIB* out_library) {
+    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = types_register, .update = update};
+    return true;
+}
+```
+
+What should run on several cores goes into `game->schedule` in `start`, as systems that say what they read and write ([`core/plugin_schedule.h`](systems.md)). They can be mixed with `update`:
+
+```c
+static b8 start(GAME* game) {
+    return plugin_schedule_handle_is_valid(plugin_schedule_add(game->schedule, &(PLUGIN_SCHEDULE_SYSTEM_DESC){
+        .name = "spinners_turn", .stage = STAGE_PRE_PHYSICS, .fn = spinners_turn,
+        .reads = {spinner}, .writes = {game->tree->transform, game->tree->dirty}}));
+}
+```
+
+The project's build.zig makes a dynamic library with this name, with the engine's src folder as an include path and `linker_allow_shlib_undefined = true`: the engine's functions are those of the program that loads it. `zig build` puts it into zig-out/lib (zig-out/bin on Windows), where the editor looks. A library that was built somewhere else goes into `bin/<system>`, such as `bin/x86_64-linux`.
+
+What a reload in the editor keeps: all properties, found by their names, with the same rules as files ([`core/yreflect.h`](properties.md)). A type that isn't registered anymore stays with its entities and in the scene's file until somebody removes it.
+
+### GAME_LIB_API_VERSION
+
+```c
+#define GAME_LIB_API_VERSION 2
+```
+
+Rises when older libraries can't be used anymore. New members at the end don't need that.
+
+### GAME_LIB_API_VERSION_OLDEST
+
+```c
+#define GAME_LIB_API_VERSION_OLDEST 2
+```
+
+### GAME
+
+```c
+typedef struct GAME {
+    // The running world, with the scene in it. More scenes can be added with scene_file_load.
+    struct SCENE_TREE* tree;
+    // The first entity of the scene that the game started with.
+    ENTITY_HANDLE scene;
+    // What draws the tree. 0 on a server, or in a test.
+    struct RENDER_SCENE* render_scene;
+    // What the player sees. It follows the scene's active Camera, if there is one. 0 if nothing is drawn.
+    struct Camera* camera;
+    // Systems that run on several cores, every frame after `update`. Their context's frame_user_data is this GAME.
+    struct PLUGIN_SCHEDULE* schedule;
+    // Seconds since the last frame, and since the start.
+    f32 delta_time;
+    f64 time;
+    u64 frame;
+    // Set it to end the game after this frame.
+    b8 quits;
+    // The library's own.
+    void* state;
+} GAME;
+```
+
+The game while it is played. The same one from `start` to `stop`.
+
+### GAME_LIB
+
+```c
+typedef struct GAME_LIB {
+    // GAME_LIB_API_VERSION, as the library was compiled with.
+    u32 api_version;
+    // Optional: registers the component types in a world. Called for each world that the editor makes, also for some that it
+    // only tries this with, so it can't expect to be called once. The last call is for the scene that is open. False: it
+    // didn't work, and the editor goes on with the library it had.
+    b8 (*types_register)(struct YWORLD* world);
+    // Optional: before the library goes. Its types aren't used anymore.
+    void (*unload)(void);
+    // The game's code. All of it is optional, and the editor never calls it.
+    // After the scene was loaded, before the first frame. False: the game can't start, `stop` isn't called.
+    b8 (*start)(GAME* game);
+    // Every frame, before the systems of game->schedule. What moved is drawn in the same frame.
+    void (*update)(GAME* game);
+    // At the end, while everything is still there. Not after a crash.
+    void (*stop)(GAME* game);
+} GAME_LIB;
+```

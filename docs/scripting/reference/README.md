@@ -1,0 +1,35 @@
+# Reference
+
+Everything here is made from the engine itself: from its components, and from the comments in its headers. Don't change these pages by hand: change the comment, and run `zig build docs`.
+
+New here? Start with the [guide](../README.md).
+
+## Components
+
+- [Transform](components/Transform.md): Where an entity is, how it is turned and how large it is, relative to its parent.
+- [Name](components/Name.md): What people call the entity.
+- [MeshInstance](components/MeshInstance.md): Shows a model where the entity is.
+- [DirectionalLight](components/DirectionalLight.md): The sun: light from one direction, the same everywhere.
+- [PointLight](components/PointLight.md): Shines in all directions from where the entity is, like a lamp.
+- [Camera](components/Camera.md): What the player sees.
+- [Sky](components/Sky.md): What is behind everything, and the light that comes from it.
+- [MeshMaterials](components/MeshMaterials.md): Other materials for single parts of the entity's MeshInstance.
+
+## Functions and types
+
+- [The game's library](game.md): `GAME_LIB`, what the engine calls, and `GAME`, what it gives you.
+- [Properties](properties.md): The table that tells the editor and files what is in a component.
+- [Entities and components](world.md): Register component types, make and remove entities, and go through them with queries.
+- [The running scene](scene-tree.md): Parents and children, and the numbers of the engine's components.
+- [Scene files](scene-files.md): Add scenes to the game while it runs, and what is in a `.y_scene` file.
+- [The engine's components in code](components-in-code.md): The structs behind Transform, PointLight and the others.
+- [Input](input.md): Keys, mouse, touch, gamepads and headsets.
+- [Input actions](input-actions.md): Names such as "jump" in place of keys, which players can change.
+- [Systems](systems.md): Code that says what it reads and writes, and runs on several cores.
+- [Queries on several cores](parallel-queries.md): One query over many entities, shared by all cores.
+- [Vectors and colors](math-types.md): `Vector3`, `Quaternion`, `Color` and the like.
+- [Math](math.md): Functions for numbers, vectors, rotations and matrices.
+- [Names](names.md): `yname`: texts that are compared often, as numbers.
+- [Messages](log.md): Write to the console.
+- [Lines for finding mistakes](debug-lines.md): Draw lines, boxes and arrows in the world for one frame.
+- [Running a game without a window](running-without-a-window.md): For tests and servers.

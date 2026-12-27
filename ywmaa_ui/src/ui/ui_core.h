@@ -263,6 +263,7 @@ typedef struct UI_CONTEXT {
     E_UI_CURSOR cursor;
     b8 pointer_cancelled;  // by ui_pointer_cancel, until the next ui_begin_frame
     UI_ID hot_id;      // topmost clickable box under the pointer
+    UI_ID tip_id;      // topmost box under the pointer that has a tooltip but isn't clickable, such as a label. Goes before the tooltip of hot_id
     UI_ID zoom_id;     // the UI_BOX_FLAG_ZOOM box under the pointer
     UI_ID pending_zoom_id;  // the same for HTML, reported with each zoom
     UI_ID finger_zoom_id;   // the one that two fingers zoom, until one of them lifts

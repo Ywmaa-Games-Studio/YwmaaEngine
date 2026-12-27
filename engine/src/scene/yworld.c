@@ -1098,6 +1098,7 @@ static void text_free(YWORLD* world, const char* text) {
 static void type_free(YWORLD* world, COMPONENT_TYPE* type) {
     text_free(world, type->desc.name);
     text_free(world, type->desc.old_name);
+    text_free(world, type->desc.description);
     ystruct_free((YSTRUCT_DESC*)type->desc.properties, &world->storage.memory.allocator, type->properties_size);
 }
 
@@ -1106,9 +1107,10 @@ static b8 type_make(YWORLD* world, const COMPONENT_DESC* desc, COMPONENT_TYPE* o
     *out_type = (COMPONENT_TYPE){.desc = *desc, .name = yname_hash(desc->name), .old_name = yname_hash(desc->old_name)};
     out_type->desc.name = text_keep(world, desc->name);
     out_type->desc.old_name = desc->old_name ? text_keep(world, desc->old_name) : 0;
+    out_type->desc.description = desc->description ? text_keep(world, desc->description) : 0;
     out_type->desc.properties = desc->properties ? ystruct_copy(desc->properties, &world->storage.memory.allocator, MEMORY_TAG_ENTITY, &out_type->properties_size) : 0;
     if (out_type->desc.properties) ++world->storage.memory.allocation_count;
-    if (out_type->desc.name && !out_type->desc.old_name == !desc->old_name && !out_type->desc.properties == !desc->properties) return true;
+    if (out_type->desc.name && !out_type->desc.old_name == !desc->old_name && !out_type->desc.description == !desc->description && !out_type->desc.properties == !desc->properties) return true;
     type_free(world, out_type);
     return false;
 }

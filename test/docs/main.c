@@ -1,0 +1,303 @@
+// The programs of the guide, each as the library that somebody gets who copies it: loaded like the editor and the game load it, and
+// played without a window. Arguments: <page>=<library>, more than once.
+#include "docs_tests.h"
+#include "../src/expect.h"
+
+#include <core/event.h>
+#include <core/game_lib.h>
+#include <core/game_run.h>
+#include <core/project.h>
+#include <core/ymemory.h>
+#include <core/yname.h>
+#include <io/filesystem.h>
+#include <io/vfs.h>
+#include <renderer/debug_lines.h>
+#include <scene/scene_tree.h>
+#include <stdio.h>
+#include <string.h>
+#include <systems/job_system.h>
+
+#define FOLDER ".zig-cache/docs_test"
+#define SECONDS 0.1f
+
+static INPUT_STATE* input;
+static E_KEYS later_key;
+static u32 later_frames;
+
+//START Helpers
+b8 docs_file_write(const char* path, const char* text) {
+    return filesystem_write_file(path, text, strlen(text));
+}
+
+b8 docs_heap_create(YHEAP* out_heap) {
+    return yheap_create(&(YHEAP_CONFIG){.name = "docs"}, out_heap);
+}
+void docs_heap_destroy(YHEAP* heap) {
+    yheap_destroy(heap);
+}
+
+void docs_key_press_later(E_KEYS key, u32 frames) {
+    later_key = key;
+    later_frames = frames + 1;
+}
+
+void docs_input_frame(void) {
+    if (later_frames && !--later_frames) input_process_key(later_key, true);
+}
+
+void docs_input_frame_end(void) {
+    input_update(0);
+    if (later_key && !later_frames) {
+        input_process_key(later_key, false);
+        later_key = (E_KEYS)0;
+    }
+}
+
+typedef struct PLAYED {
+    PROJECT project;
+    GAME_LIB_LOADED library;
+    GAME_RUN run;
+} PLAYED;
+
+#define HEAD "!version = 1\n\n[entity id=\"1\" name=\"main\"]\n\n"
+
+static b8 play(PLAYED* played, const char* library, const char* scene) {
+    *played = (PLAYED){0};
+    snprintf(played->project.folder, sizeof(played->project.folder), "%s", FOLDER);
+    char problem[384];
+    if (!game_lib_load(&played->project, "my_game", library, &played->library, problem, sizeof(problem))) {
+        PRINT_ERROR("%s: %s", library, problem);
+        return false;
+    }
+    return docs_file_write("res://scenes/main.y_scene", scene) &&
+           game_run_start(&played->run, &(GAME_RUN_CONFIG){.scene_path = "res://scenes/main.y_scene", .library = &played->library.functions});
+}
+
+static void frames(PLAYED* played, u32 count) {
+    for (u32 i = 0; i < count && !played->run.game.quits; ++i) {
+        docs_input_frame();
+        debug_lines_clear();
+        game_run_update(&played->run, SECONDS);
+        docs_input_frame_end();
+    }
+}
+
+static void end(PLAYED* played) {
+    game_run_stop(&played->run);
+    game_lib_unload(&played->library);
+}
+
+static ENTITY_HANDLE entity_get(const PLAYED* played, const char* name) {
+    const SCENE_TREE* tree = played->run.game.tree;
+    const ENTITY_HANDLE root = played->run.game.scene;
+    for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
+        const NAME_COMP* found = yworld_get(tree->world, entity, tree->name);
+        if (found && found->name == yname_hash(name)) return entity;
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+static TRANSFORM_COMP place_get(const PLAYED* played, const char* name) {
+    const SCENE_TREE* tree = played->run.game.tree;
+    const TRANSFORM_COMP* place = yworld_get(tree->world, entity_get(played, name), tree->transform);
+    return place ? *place : (TRANSFORM_COMP){0};
+}
+
+// Around Y.
+static f32 angle_get(const PLAYED* played, const char* name) {
+    const Quaternion q = place_get(played, name).rotation;
+    return rad_to_deg(2.0f * yatan2(q.y, q.w));
+}
+
+static u32 entity_count(const PLAYED* played, COMPONENT_ID with) {
+    u32 count = 0;
+    YQUERY query = yquery_begin(played->run.game.tree->world, &(YQUERY_DESC){.with = {with}});
+    while (yquery_next(&query)) count += query.count;
+    return count;
+}
+
+static f32 number_get(const PLAYED* played, const char* entity, const char* component, const char* property) {
+    const YWORLD* world = played->run.game.tree->world;
+    const COMPONENT_ID type = yworld_component_find(world, yname_hash(component));
+    const u8* value = type ? yworld_get(world, entity_get(played, entity), type) : 0;
+    if (!value) return -1.0f;
+    const YSTRUCT_DESC* table = yworld_component_desc(world, type)->properties;
+    for (u32 i = 0; i < table->property_count; ++i) if (strcmp(table->properties[i].name, property) == 0) return *(const f32*)(value + table->properties[i].offset);
+    return -1.0f;
+}
+//END Helpers
+
+//START The pages
+static u8 first_steps(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD));
+    frames(&played, 2);
+    expect_to_be_true(played.run.game.frame == 2 && !played.library.functions.types_register);
+    end(&played);
+    return true;
+}
+
+#define SPINNERS HEAD                                                                  \
+    "[entity id=\"2\" name=\"Slow\" parent=\"1\"]\nTransform = {}\nSPINNER = {}\n\n"   \
+    "[entity id=\"3\" name=\"Fast\" parent=\"1\"]\nTransform = {}\nSPINNER = { speed = 180.0 }\n"
+
+static u8 spins(const char* library, b8 has_texts) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, SPINNERS));
+    frames(&played, 5);
+    expect_float_to_be(45.0f, angle_get(&played, "Slow"));
+    expect_float_to_be(90.0f, angle_get(&played, "Fast"));
+    const YWORLD* world = played.run.game.tree->world;
+    const COMPONENT_DESC* desc = yworld_component_desc(world, yworld_component_find(world, yname_hash("SPINNER")));
+    expect_to_be_true((desc->description != 0) == has_texts && (desc->properties->properties[0].tooltip != 0) == has_texts);
+    end(&played);
+    return true;
+}
+static u8 first_component(const char* library) { return spins(library, true); }
+// With -DYHELP_TEXTS_OFF.
+static u8 first_component_small(const char* library) { return spins(library, false); }
+
+static u8 start_update_stop(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD));
+    frames(&played, 100);
+    expect_to_be_true(played.run.game.quits && played.run.game.frame >= 30 && played.run.game.frame <= 31);
+    end(&played);
+    return true;
+}
+
+static u8 input_page(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD "[entity id=\"2\" name=\"Player\" parent=\"1\"]\nTransform = {}\nPLAYER = {}\n"));
+    input_process_key(KEY_D, true);
+    frames(&played, 5);
+    expect_float_to_be(2.0f, place_get(&played, "Player").position.x);
+    input_process_key(KEY_D, false);
+    input_process_key(KEY_W, true);
+    input_process_key(KEY_SPACE, true);
+    frames(&played, 5);
+    expect_float_to_be(2.0f, place_get(&played, "Player").position.x);
+    expect_float_to_be(-4.0f, place_get(&played, "Player").position.z);
+    input_process_key(KEY_W, false);
+    input_process_key(KEY_SPACE, false);
+    docs_key_press_later(KEY_ESCAPE, 2);
+    frames(&played, 10);
+    expect_to_be_true(played.run.game.quits && played.run.game.frame == 13);
+    end(&played);
+    return true;
+}
+
+static u8 scenes(const char* library) {
+    PLAYED played;
+    expect_to_be_true(docs_file_write("res://scenes/enemy.y_scene", "!version = 1\n\n[entity id=\"1\" name=\"Enemy\"]\nTransform = {}\n"));
+    expect_to_be_true(play(&played, library, HEAD "[entity id=\"2\" name=\"Lamp\" parent=\"1\"]\nTransform = {}\nPointLight = {}\n"));
+    const SCENE_TREE* tree = played.run.game.tree;
+    docs_key_press_later(KEY_SPACE, 0);
+    frames(&played, 3);
+    expect_to_be_true(entity_count(&played, tree->mesh_instance) == 1);
+    frames(&played, 30);
+    expect_to_be_true(entity_count(&played, tree->mesh_instance) == 0);
+    docs_key_press_later(KEY_L, 0);
+    frames(&played, 1);
+    const POINT_LIGHT_COMP* light = yworld_get(tree->world, entity_get(&played, "Lamp"), tree->point_light);
+    expect_float_to_be(0.1f, light->color.y);
+    docs_key_press_later(KEY_E, 0);
+    frames(&played, 1);
+    expect_to_be_true(entity_handle_is_valid(entity_get(&played, "Enemy")));
+    end(&played);
+    // Without a lamp, there is only a warning.
+    expect_to_be_true(play(&played, library, HEAD));
+    docs_key_press_later(KEY_L, 0);
+    frames(&played, 2);
+    end(&played);
+    return true;
+}
+
+static u8 systems(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, SPINNERS "HEALTH = { now = 90.0 }\nDRIFT = {}\n"));
+    frames(&played, 5);
+    expect_float_to_be(90.0f, angle_get(&played, "Fast"));
+    expect_float_to_be(0.25f, place_get(&played, "Fast").position.x);
+    expect_float_to_be(92.5f, number_get(&played, "Fast", "HEALTH", "now"));
+    frames(&played, 30);
+    expect_float_to_be(100.0f, number_get(&played, "Fast", "HEALTH", "now"));
+    end(&played);
+    return true;
+}
+
+static u8 finding_mistakes(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD
+        "[entity id=\"2\" name=\"Alarm\" parent=\"1\"]\nTransform = {}\nALARM = { target = @entity(3) }\n\n"
+        "[entity id=\"3\" name=\"Thief\" parent=\"1\"]\nTransform = { position = [4.0, 0.0, 0.0] }\n"));
+    frames(&played, 1);
+    const u32 lines = debug_lines_count();
+    expect_to_be_true(lines > 8 && debug_lines_vertices()[0].color == 0xFF00FF00u);
+    const SCENE_TREE* tree = played.run.game.tree;
+    yworld_property_set(tree->world, entity_get(&played, "Thief"), tree->transform, yname_hash("position"), &(Vector3){2.0f, 0.0f, 0.0f});
+    frames(&played, 1);
+    expect_to_be_true(debug_lines_count() == lines && debug_lines_vertices()[0].color == 0xFF0000FFu);
+    yworld_despawn(tree->world, entity_get(&played, "Thief"));
+    frames(&played, 1);
+    expect_to_be_true(debug_lines_count() == 0);
+    end(&played);
+    return true;
+}
+
+static u8 zig(const char* library) { return spins(library, true); }
+//END The pages
+
+static const struct {
+    const char* page;
+    u8 (*run)(const char* library);
+} pages[] = {
+    {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
+    {"input", input_page}, {"scenes", scenes}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+};
+#define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
+
+int main(int count, char** arguments) {
+    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0}) || !yname_system_init()) return 1;
+    JOB_SYSTEM_CONFIG jobs = {.frame_worker_count = 3, .io_worker_count = 1};
+    u64 jobs_size = 0;
+    if (!job_system_init(&jobs_size, 0, &jobs)) return 1;
+    void* jobs_state = yallocate_aligned(jobs_size, 64, MEMORY_TAG_ENGINE);
+    if (!job_system_init(&jobs_size, jobs_state, &jobs)) return 1;
+    filesystem_create_parent_folders(FOLDER "/assets/scenes/x");
+    if (!vfs_mount("res", FOLDER "/assets", false)) return 1;
+    input = input_state_create();
+    input_state_set_current(input);
+    input_process_focus_gained();
+
+    u32 failed = !docs_reference_examples_run();
+    if (failed) PRINT_ERROR("[FAILED]: the examples of the headers");
+    b8 was_run[PAGE_COUNT] = {0};
+    for (int i = 1; i < count; ++i) {
+        const char* library = strchr(arguments[i], '=');
+        u32 page = 0;
+        while (library && page < PAGE_COUNT && (strlen(pages[page].page) != (size_t)(library - arguments[i]) || strncmp(pages[page].page, arguments[i], (size_t)(library - arguments[i])) != 0)) ++page;
+        if (!library || page == PAGE_COUNT) {
+            // A new page of the guide needs a test here.
+            PRINT_ERROR("[FAILED]: there is no test for '%s'", arguments[i]);
+            ++failed;
+            continue;
+        }
+        was_run[page] = true;
+        if (pages[page].run(library + 1)) continue;
+        PRINT_ERROR("[FAILED]: docs/scripting/%s.md", pages[page].page);
+        ++failed;
+    }
+    for (u32 i = 0; i < PAGE_COUNT; ++i) {
+        if (was_run[i]) continue;
+        PRINT_ERROR("[FAILED]: '%s' wasn't built", pages[i].page);
+        ++failed;
+    }
+    if (!failed) PRINT_INFO("All examples of docs/scripting work.");
+    input_state_set_current(0);
+    input_state_destroy(input);
+    vfs_unmount("res");
+    job_system_shutdown(jobs_state);
+    yfree(jobs_state);
+    return failed ? 1 : 0;
+}

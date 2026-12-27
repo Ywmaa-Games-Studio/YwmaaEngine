@@ -695,8 +695,11 @@ void ui_tooltip(const char* text) {
     if (!context || !target || !text || !text[0]) return;
     ui_box_tooltip_set(target, text);
     if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
-    if (!ui_box_signal(target).hovered || context->dragging) return;
-    if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
+    const UI_ID id = context->tip_id != UI_ID_NONE ? context->tip_id : context->hot_id;
+    if (id == UI_ID_NONE || target->id != id || context->dragging) return;
+    // An open dropdown's menu is there. Items in a menu have their own.
+    const UI_BOX* parent = &context->boxes[target->parent];
+    if (!(parent->flags & UI_BOX_FLAG_POPUP) && ui_popup_is_open(parent->id)) return;
     pointer_text("##tooltip", text, target->theme ? target->theme : program_theme_get(), context->pointer.position, false);  // like the widget, also after ui_theme_pop
 }
 

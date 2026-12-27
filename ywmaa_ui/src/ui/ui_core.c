@@ -721,7 +721,8 @@ static b8 pointer_is_for_tool(const UI_CONTEXT* context, u32 top) {
 }
 
 // The topmost opaque box at a point, as last drawn. For the inspector, which can pick any, also one that shows nothing.
-static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
+// `only_tips`: only a box that isn't clickable and has a tooltip, and none that is covered.
+static u32 box_find_at_point(const UI_CONTEXT* context, Vector2 point, b8 only_tips) {
     UI_ID modal_id = active_modal_id(context);
     for (u32 i = context->draw_order_count; i > 0; --i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
@@ -729,9 +730,14 @@ static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
         if (item->box == context->root || box->id == UI_ID_NONE || (box->flags & UI_BOX_FLAG_OVERLAY)) continue;
         if (!rect_contains(box->rect, point) || !rect_contains(item->clip, point)) continue;
         if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id) && !box_is_in_tool(context, item->box)) continue;
-        if (box_is_opaque(box) || (context->tool_takes_pointer && !(box->flags & UI_BOX_FLAG_PASS_THROUGH))) return item->box;
+        if (only_tips && box->tooltip && !(box->flags & UI_BOX_FLAG_CLICKABLE)) return item->box;
+        if (box_is_opaque(box) || (context->tool_takes_pointer && !(box->flags & UI_BOX_FLAG_PASS_THROUGH))) return only_tips ? UI_INDEX_NONE : item->box;
     }
     return UI_INDEX_NONE;
+}
+
+static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
+    return box_find_at_point(context, point, false);
 }
 
 // The innermost box that takes files at a point, or UI_ID_NONE. One that shows nothing itself counts, too.
@@ -1083,6 +1089,8 @@ static void interaction_update(UI_CONTEXT* context) {
         }
         if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
     }
+    const u32 tip = top != UI_INDEX_NONE ? box_find_at_point(context, context->pointer.position, true) : UI_INDEX_NONE;
+    context->tip_id = tip != UI_INDEX_NONE ? context->boxes[tip].id : UI_ID_NONE;
     context->zoom_id = context->finger_zoom_id != UI_ID_NONE ? context->finger_zoom_id : context->pending_zoom_id;
     context->pending_zoom_id = UI_ID_NONE;
     if (context->zoom_id == UI_ID_NONE) context->zoom_id = zoom_box_find(context, top);

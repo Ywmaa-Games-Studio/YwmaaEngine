@@ -13,6 +13,7 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 ## Documentation
 
 - [Features](docs/Features.MD) — complete feature overview by subsystem
+- [Scripting](docs/scripting/README.md) — how to write a game's own code in C or Zig: a guide and a reference, also in the editor with F1
 - [Memory Roadmap](docs/roadmap-memory.md) — how the heap works, benchmarks and next steps
 - [Memory History](docs/memory-history.md) — finished steps and benchmark results
 - [Engine Roadmap](docs/roadmap-engine.md) — what is missing outside rendering (physics, audio, editor and more) and long-term directions

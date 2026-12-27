@@ -29,7 +29,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help"};
 
 //START Selection
 void editor_selection_clear(EDITOR* editor) {
@@ -307,6 +307,7 @@ static void layout_reset(EDITOR* editor) {
         ui_dock_add_tab(dock, top, EDITOR_PANE_PROJECT);
         ui_dock_add_tab(dock, middle, EDITOR_PANE_INSPECTOR);
         ui_dock_add_tab(dock, middle, EDITOR_PANE_CONSOLE);
+        ui_dock_add_tab(dock, middle, EDITOR_PANE_HELP);
         ui_dock_add_tab(dock, bottom, EDITOR_PANE_ASSETS);
         return;
     }
@@ -317,6 +318,7 @@ static void layout_reset(EDITOR* editor) {
     ui_dock_add_tab(dock, left, EDITOR_PANE_SCENE_TREE);
     ui_dock_add_tab(dock, left, EDITOR_PANE_PROJECT);
     ui_dock_add_tab(dock, middle, EDITOR_PANE_VIEWPORT);
+    ui_dock_add_tab(dock, middle, EDITOR_PANE_HELP);
     ui_dock_add_tab(dock, right, EDITOR_PANE_INSPECTOR);
     ui_dock_add_tab(dock, bottom, EDITOR_PANE_ASSETS);
     ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
@@ -341,6 +343,10 @@ static void layout_load(EDITOR* editor) {
     const b8 has_new = pane_count < EDITOR_PANE_COUNT;
     for (u32 pane = pane_count; pane < EDITOR_PANE_COUNT; ++pane) {
         const u32 console = ui_dock_find(&editor->dock, EDITOR_PANE_CONSOLE);
+        if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
+        // Long texts need room. It stays behind the pane that is there.
+        const u32 large = pane == EDITOR_PANE_HELP ? ui_dock_find(&editor->dock, editor->is_embedded ? EDITOR_PANE_INSPECTOR : EDITOR_PANE_VIEWPORT) : UI_DOCK_NONE;
+        if (large != UI_DOCK_NONE) ui_dock_add_tab(&editor->dock, large, pane);
         if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
         if (console == UI_DOCK_NONE || !ui_dock_place(&editor->dock, pane, console, UI_DOCK_CENTER, 0)) ui_dock_show(&editor->dock, pane);
     }
@@ -649,6 +655,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_profiler_init(&editor->profiler);
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
+    panel_help_init(&editor->help);
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
@@ -680,6 +687,7 @@ void editor_destroy(EDITOR* editor) {
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
     panel_viewport_destroy(&editor->viewport);
+    panel_help_destroy(&editor->help);
     editor_gizmo_destroy(&editor->gizmo);
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
@@ -701,6 +709,7 @@ void editor_code_load(EDITOR* editor) {
     if (!editor) return;
     events_listen(editor, true);
     editor_console_code_load(&editor->console);
+    panel_help_project_changed(&editor->help);
 }
 
 //START Building
@@ -713,6 +722,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_INSPECTOR) panel_inspector_build(editor);
     else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
     else if (pane == EDITOR_PANE_ASSETS) panel_asset_browser_build(editor);
+    else if (pane == EDITOR_PANE_HELP) panel_help_build(editor);
 }
 
 static void menus_build(EDITOR* editor) {
@@ -828,6 +838,14 @@ static void menus_build(EDITOR* editor) {
         }
         ui_submenu_end();
     }
+    if (ui_submenu_begin("Help")) {
+        if (ui_menu_item_ex("Search Help", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SEARCH, .shortcut = "F1"})) panel_help_search_begin(editor);
+        ui_separator(0);
+        if (ui_menu_item_ex("First Steps", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_BOOK_OPEN})) panel_help_open(editor, "first-steps");
+        if (ui_menu_item("Scripting")) panel_help_open(editor, "README");
+        if (ui_menu_item("Components, Functions and Types")) panel_help_open(editor, "reference/README");
+        ui_submenu_end();
+    }
     ui_menu_bar_end();
 }
 
@@ -843,6 +861,7 @@ static void start_screen_build(EDITOR* editor) {
         ui_row_begin("choices");
         if (ui_button(UI_ICON_FOLDER_OPEN " Open Project...")) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_OPEN);
         if (ui_button(UI_ICON_FOLDER_PLUS " New Project...")) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_NEW);
+        if (ui_button(UI_ICON_CIRCLE_HELP " First Steps")) panel_help_open(editor, "first-steps");
         ui_row_end();
     }
     ui_column_end();
@@ -861,6 +880,8 @@ static void shortcuts_update(EDITOR* editor) {
     }
     // While something is dragged, the scene is the gizmo's.
     const b8 is_typing = editor_is_typing() || editor_gizmo_is_dragging(&editor->gizmo);
+
+    if (input_is_key_just_pressed(KEY_F1)) panel_help_search_begin(editor);
 
     if (!editor->is_embedded) {
         if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
@@ -949,6 +970,8 @@ void editor_build(EDITOR* editor) {
             titles[EDITOR_PANE_VIEWPORT] = scene_title;
         }
         ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
+    } else if (editor->help.is_on_start_screen) {
+        panel_help_build(editor);
     } else {
         start_screen_build(editor);
     }

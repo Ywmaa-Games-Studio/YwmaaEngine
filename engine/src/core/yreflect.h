@@ -18,6 +18,8 @@
 //         YPROPERTY_STRING(TURRET, title, YPROP_ALL),
 //         YPROPERTY_LIST(TURRET, targets, YPROPERTY_VEC3(TURRET, targets.items[0], 0), YPROP_ALL));
 //
+// The table goes to the world with the component's type:
+//
 //     yworld_component_register(world, &COMPONENT_DESC_OF(TURRET, .properties = YSTRUCT_OF(TURRET)));
 //
 // A field whose C type doesn't fit its line doesn't compile.
@@ -87,6 +89,16 @@ typedef struct YENUM_VALUE {
 /** @brief YENUM("red", TEAM_RED). Other fields can follow: YENUM("red", TEAM_RED, .old_name = "crimson") */
 #define YENUM(text, ...) {.name = text, .value = __VA_ARGS__}
 
+/**
+ * @brief Around a text that only people in the editor read, such as `.tooltip` and COMPONENT_DESC.description. Compiled with
+ * -DYHELP_TEXTS_OFF it is 0, so a small game doesn't have these texts in the program or in memory. The structs stay the same.
+ */
+#ifdef YHELP_TEXTS_OFF
+#define YHELP(text) 0
+#else
+#define YHELP(text) (text)
+#endif
+
 struct YSTRUCT_DESC;
 
 typedef struct YPROPERTY_DESC {
@@ -96,6 +108,7 @@ typedef struct YPROPERTY_DESC {
     const char* old_name;
     /** @brief For people. 0: the name. */
     const char* label;
+    /** @brief What it does, for the Inspector and the Help pane. Can be 0. See YHELP. */
     const char* tooltip;
     E_YPROPERTY_TYPE type;
     /** @brief YPROPERTY_FLAGS. */

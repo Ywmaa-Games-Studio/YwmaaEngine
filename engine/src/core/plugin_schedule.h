@@ -1,16 +1,16 @@
 #pragma once
-// Bevy-style declarative parallel frame schedule (standalone, ready for plugin_manager integration).
+// Systems that run on several cores, as in Bevy. Each one is added to a stage of the frame, and says which components it
+// reads and writes. Two systems of a stage run at the same time if neither writes what the other one uses. Otherwise they
+// run one after the other, always in the same order.
 //
-// Systems register into explicit frame stages (STAGE_INPUT -> STAGE_RENDER_EXTRACT) with declared
-// component reads[]/writes[] (COMPONENT_ID), resource reads[]/writes[] (yname tokens), optional
-// before/after ordering tags, MAIN_THREAD_ONLY / EXCLUSIVE_WORLD flags, and an owner_tag for clean
-// plugin unload/hot-reload removal.
+// - `reads` and `writes`: components.
+// - `resource_reads` and `resource_writes`: anything else that systems share, by a name (yname_hash).
+// - `before` and `after`: other systems by their names, where the order matters.
+// - PLUGIN_SCHEDULE_FLAG_MAIN_THREAD_ONLY: for what only the main thread can do. PLUGIN_SCHEDULE_FLAG_EXCLUSIVE_WORLD: alone.
+// - `owner_tag`: to remove everything that belongs together at once.
 //
-// On build/rebuild, each stage constructs a conflict-free, transitively reduced DAG with cycle
-// detection. At runtime, independent systems execute concurrently across job_system v2's
-// Frame-Compute pool (MAIN_THREAD_ONLY systems run on the caller thread) with zero steady-state
-// heap allocations, and YWORLD structural/sparse-tag commands merge deterministically at stage
-// barriers in canonical topological order.
+// Entities that systems add or remove, and tags with COMP_FLAG_SPARSE_TAG that they change, are there from the next stage
+// on. Running the systems allocates no memory once the first frames are over.
 
 #include "defines.h"
 #include "core/yname.h"

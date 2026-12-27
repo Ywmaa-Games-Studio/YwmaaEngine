@@ -173,9 +173,7 @@ b8 game_lib_load(const PROJECT* project, const char* name, const char* path, GAM
         } else if (made.functions.api_version < GAME_LIB_API_VERSION_OLDEST || made.functions.api_version > GAME_LIB_API_VERSION) {
             snprintf(reason, sizeof(reason), "it was built for version %u of the engine's interface, and this program has %u. Build it again", made.functions.api_version, GAME_LIB_API_VERSION);
             problem = reason;
-        } else if (!made.functions.types_register) {
-            problem = "it has no types_register";
-        } else {
+        } else if (made.functions.types_register) {
             problem = types_problem(&made.functions);
         }
         out->functions = made.functions;

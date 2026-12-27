@@ -1270,6 +1270,14 @@ void panel_inspector_build(EDITOR* editor) {
             toggle_btn->style.font_size = 14.0f;
             if (override != SCENE_OVERRIDE_NONE) toggle_btn->style.text_color = theme->accent;
         }
+        if (desc->description) ui_tooltip(desc->description);
+        if (!is_detached) {
+            if (ui_button(UI_ICON_CIRCLE_HELP "##help_comp")) panel_help_component_open(editor, cid);
+            char what[128];
+            snprintf(what, sizeof(what), "Help about %.100s", desc->name);
+            ui_tooltip(what);
+            ui_accessible_name(what);
+        }
         if (override == SCENE_OVERRIDE_CHANGED) {
             if (ui_button(UI_ICON_ROTATE_CCW "##revert_comp")) pending_revert = cid;
             ui_last_box()->style.text_color = theme->accent;
@@ -1356,6 +1364,7 @@ void panel_inspector_build(EDITOR* editor) {
                 }
                 if (all_have || yworld_component_is_detached(world, cid)) continue;
                 if (ui_menu_item(desc->name)) pending_add = cid;
+                if (desc->description) ui_tooltip(desc->description);
             }
         }
         ui_menu_end();

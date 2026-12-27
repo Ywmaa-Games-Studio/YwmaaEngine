@@ -18,14 +18,15 @@
 // component moves the entity to other chunks. Tags with COMP_FLAG_SPARSE_TAG are bits beside them, and move nothing.
 //
 // Changing which entities and components there are has three forms:
-//   yworld_spawn, _add, _remove, _despawn   The usual ones. At once; while a query runs, when the outermost one ends.
-//   yworld_spawn_now, ...                   At once. While a query runs they log an error and change nothing.
-//   yworld_cmd_spawn, ...                   Always wait for yworld_flush.
+// - yworld_spawn, `_add`, `_remove`, `_despawn`: the usual ones. At once; while a query runs, when the outermost one ends.
+// - yworld_spawn_now and the like: at once. While a query runs they log an error and change nothing.
+// - yworld_cmd_spawn and the like: always wait for yworld_flush.
+//
 // What waits is applied in the order of the calls. Changing the values of components is allowed at any time.
-// For parallel chunk iteration across job_system v2 workers, see scene/yworld_jobs.h (yworld_query_parallel). During a
-// parallel query, sparse-tag writes and structural edits stage per worker and merge deterministically in canonical
-// (chunk_index, local_seq) order at the barrier; placeholder handles returned by yworld_spawn / yworld_cmd_spawn inside
-// a parallel callback are valid for chaining commands in that callback, not after the barrier.
+//
+// yworld_query_parallel (scene/yworld_jobs.h) shares a query between several cores. In it, tags with COMP_FLAG_SPARSE_TAG
+// and changes to which entities there are wait until all of it is done, and are then applied in the same order every time.
+// An entity that yworld_spawn returns there can be given to other functions in the same callback, but not kept for later.
 
 #include "core/yname.h"
 #include "core/yreflect.h"
@@ -80,6 +81,8 @@ typedef struct COMPONENT_DESC {
     const char* name;
     /** @brief Optional: what the type was called before. Files and a world that still have the old name then find it. Copied too. */
     const char* old_name;
+    /** @brief Optional: what it is for, one or a few sentences. The editor shows it in the Inspector and the Help pane. Copied too. See YHELP (core/yreflect.h). */
+    const char* description;
     /** @brief 0 for a tag. */
     u32 size;
     /** @brief A power of two. Can be 0 for a tag. */

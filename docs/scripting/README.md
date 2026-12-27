@@ -1,0 +1,38 @@
+# Scripting
+
+How to write your game's own code: components that show up in the editor, and what happens while the game is played.
+
+You can read these pages in two places. They are the same files:
+
+- In the editor: press **F1**, and type what you are looking for.
+- In the engine's folder: `docs/scripting/`.
+
+## Guide
+
+Read it in this order the first time. Each page has a whole program that you can copy.
+
+1. [First steps](first-steps.md): make a project, build its code, and play it. About 10 minutes.
+2. [A first component](first-component.md): something that you can add to entities, with values in the Inspector.
+3. [Start, update and stop](start-update-stop.md): when your code runs, and what the engine gives it.
+4. [Input](input.md): keys, mouse and gamepads.
+5. [Scenes and entities](scenes.md): find, make and remove entities while the game runs.
+6. [Systems on several cores](systems.md): for games with thousands of things.
+7. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
+
+[The same in Zig](zig.md): everything above works in Zig too.
+
+## Reference
+
+[All components, functions and types](reference/README.md), to look something up. In the Inspector, the **?** of a component opens its page.
+
+## Which languages there are
+
+| Language | |
+|---|---|
+| C | Works. The guide uses it |
+| Zig | Works. See [The same in Zig](zig.md) |
+| YScript, the engine's own language | Doesn't exist yet |
+| Visual scripts, made of blocks and lines | Don't exist yet |
+| WebAssembly (`.wasm`) from other languages | Doesn't exist yet |
+
+The last three are planned. They will get their own pages here.

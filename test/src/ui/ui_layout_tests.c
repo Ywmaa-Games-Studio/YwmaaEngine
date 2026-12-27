@@ -1718,6 +1718,47 @@ u8 ui_tooltip_placement() {
     return true;
 }
 
+// A label isn't clickable, but its tooltip is shown, instead of that of the button it is in. Items in a menu have theirs, too.
+static const char* tooltip_of(Vector2 pointer) {
+    TEST_POINTER input = {.pointer = pointer, .pointer_present = true};
+    for (u32 frame = 0; frame < 2; ++frame) {
+        test_pointer_set(&input);
+        ui_begin_frame(800, 600);
+        UI_BOX* row = ui_box_begin("row", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FLOATING);
+        row->layout.padding = UI_EDGES_ALL(20.0f);
+        ui_tooltip("row");
+        ui_label("a label");
+        ui_tooltip("label");
+        ui_box_end();
+        const UI_ID menu = ui_id_from_label("menu");
+        if (!ui_popup_is_open(menu)) ui_popup_open(menu);
+        if (ui_menu_begin("menu", (Vector2){{{300.0f, 300.0f}}})) {
+            ui_menu_item("item");
+            ui_tooltip("item");
+            ui_menu_end();
+        }
+        ui_end_frame();
+    }
+    u32 count = 0;
+    const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        const UI_BOX* box = &g_test_context.boxes[items[i].box];
+        if (box->flags & UI_BOX_FLAG_OVERLAY) return g_test_context.boxes[box->first_child].text;
+    }
+    return "";
+}
+
+u8 ui_tooltip_of_labels_and_menus() {
+    test_ui_begin(0);
+    tooltip_of((Vector2){{{700.0f, 500.0f}}});
+    expect_to_be_true(strings_equal(tooltip_of((Vector2){{{700.0f, 500.0f}}}), ""));
+    expect_to_be_true(strings_equal(tooltip_of((Vector2){{{25.0f, 25.0f}}}), "label"));
+    expect_to_be_true(strings_equal(tooltip_of((Vector2){{{5.0f, 5.0f}}}), "row"));
+    expect_to_be_true(strings_equal(tooltip_of((Vector2){{{310.0f, 312.0f}}}), "item"));
+    test_ui_end();
+    return true;
+}
+
 // A dropdown at the bottom of a scroll area, in a panel at the given height.
 static i32 g_dropdown_selected;
 static UI_ID g_dropdown_id;
@@ -2449,6 +2490,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
     test_manager_register_test(ui_tooltip_placement, "UI tooltip: near the pointer, unclipped, inside the window");
+    test_manager_register_test(ui_tooltip_of_labels_and_menus, "UI tooltip: on labels and on items in a menu");
     test_manager_register_test(ui_popup_layer, "UI popup: unclipped, above windows, flips, and closes");
     test_manager_register_test(ui_popup_input, "UI popup: wheel stays in it, dropped modals stop blocking");
     test_manager_register_test(ui_menu_placement, "UI menu: window coordinates, inside the window");

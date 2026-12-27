@@ -81,22 +81,14 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Asset Browser and import settings** ([editor-history.md](editor-history.md#asset-browser-and-import-settings-2026-12-27)): the pane (`panel_asset_browser.{h,c}`), assets in the Inspector (`panel_asset_inspector.{h,c}`), and dragging into the scene (`editor_assets.{h,c}`, `editor_place.c` for the place that was hit). A slot for an asset in any panel: `editor_asset_slot_build`. From the engine: `assets/asset_files.h` moves, renames and deletes, `platform/platform_trash.h`.
 - **Copying and previews** ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)): copy, cut, paste and duplicate (`editor_clipboard.{h,c}`), what is dragged is shown in the scene (`editor_preview.{h,c}`), and materials for single parts of a model (`editor_materials.{h,c}`).
 - **Play, and the editor inside a game** ([editor-history.md](editor-history.md#play-and-the-editor-inside-a-game-2026-12-27)): `editor_play.{h,c}` starts, stops and listens to the game, `editor/src/run.{h,c}` is `ywmaa --run`, and `core/game_run.h` in the engine runs a scene with the project's code, also without a window. Plays scenes and `game_lib`; `.yscript`, visual scripts and `.wasm` join `game_run` when they exist ([roadmap-scripting.md](roadmap-scripting.md)).
+- **Help and the documentation of scripting** ([editor-history.md](editor-history.md#documentation-for-scripting-and-a-help-pane-2026-12-27)): the guide and the reference in [docs/scripting](scripting/README.md), shown by `panel_help.{h,c}` (**F1**), with the pages in `help_book.{h,c}`. New components get their page from `.description` and `.tooltip`; after changing one, or a comment in a header of the reference, run `zig build docs`.
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](editor-history.md). Next is the [documentation for scripting](#next-documentation-for-scripting-and-a-help-pane). Steps 7 to 9 come after v0.1.
-
-### Next: Documentation for Scripting, and a Help Pane
-- **Scope:** Documentation for the project's own C or Zig library (`core/game_lib.h`, `core/game_run.h`), in a folder of its own, `docs/scripting/`, and readable in the editor, like Godot's help.
-  - **Guide** in `docs/scripting/`: first steps, a first component, `start`/`update`/`stop`, systems on several cores, input, scenes, finding mistakes.
-  - **Reference:** from the comments in the engine's headers, and the registered components and properties, also those of the project's library.
-  - **Help pane:** search, opened with **F1**. A component in the Inspector links to its page.
-- **Watch out:** One source for both places, so that they can't differ: the editor shows the files of `docs/scripting/`. YScript, visual scripts and WebAssembly don't exist yet: say so, and leave room for them ([roadmap-scripting.md](roadmap-scripting.md)).
-- **To decide with the owner, after looking at Godot, Unity and Unreal:** how the reference is made from the headers, and how the pages get into the program `ywmaa`.
-- **Done when:** Somebody new can write a component and its code with only the Help pane, F1 and the Inspector's links find the right page, and a test compiles and runs every example.
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -122,7 +114,8 @@ Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](e
 - **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
-- **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md).
+- **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md). Each one gets its pages in [docs/scripting](scripting/README.md).
+- **More for Help:** pages for shaders and materials, pages of plugins, and opening web addresses with a click.
 - **Plugin Manager Panel & `YEDITOR_TOOL_PLUGIN` seam:** browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).
 
 ## Decisions
@@ -136,3 +129,6 @@ Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](e
 - **Play saves first** (owner, 2026-12-27): the open scene is saved without a question, as in Godot, so the game always shows what is in the files.
 - **The game's code** (owner, 2026-12-27): `start`, `update` and `stop` in `GAME_LIB` for simple code, and a `PLUGIN_SCHEDULE` for systems on several cores. Both at once are fine.
 - **Renderer and start memory of the project are for the game only** (owner, 2026-12-27): the editor keeps its own `--renderer`.
+- **Reference by a small tool of our own** (owner, 2026-12-27): `zig build docs` writes it from the headers and the registered components, the pages are in git, and `zig build test` fails if they are out of date. No Doxygen or other program is needed.
+- **Pages are in the program `ywmaa`** (owner, 2026-12-27): they work without the engine's source and always fit the version.
+- **Descriptions can be left out** (owner, 2026-12-27): `.description` and `.tooltip` in `YHELP()`, and `-Dhelp-texts=false`, so that small programs don't carry them.

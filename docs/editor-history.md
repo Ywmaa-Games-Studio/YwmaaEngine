@@ -412,3 +412,67 @@ There is no Play here: the game runs already, and goes on while the editor is op
 - **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, Windows, web, Android, Quest, and without importers.
 - **Not tried:** running on Windows and Wayland. The code for macOS wasn't compiled.
+
+## Documentation for scripting, and a Help pane (2026-12-27)
+
+**Use:**
+
+| | |
+|---|---|
+| Search the help | **F1**, or Help > Search Help |
+| The page of a component | the **?** next to its name in the Inspector |
+| What a component or a value is | rest with the pointer on its name in the Inspector, or on it in Add Component |
+| Without the editor | [docs/scripting](scripting/README.md), the same files |
+| Without a project | the start screen has First Steps, and F1 works there too |
+
+**What there is:** a guide for somebody who is new (first steps, a first component, `start`/`update`/`stop`, input, scenes, systems on several cores, finding mistakes, the same in Zig), and a reference with a page for each component and for each header that a game's code needs. It is about the project's own C or Zig library. **YScript, visual scripts and WebAssembly don't exist yet.** The first page says so, and has a table where they will be added.
+
+**In the pane:** a list of all pages if it is wide enough, back and forward that keep the place, results while you type (Up, Down, Enter), and Copy for each piece of code. A component of the project's library has its page as soon as the library is built.
+
+### How it works
+
+- **One source:** `docs/scripting/`. The build puts its files into the program ([help_files.h](../editor_lib/src/help_files.h)), so the pane works without the engine's folder and always fits the version.
+- **The reference** is written by [docs_tool.c](../engine/tools/docs_tool.c), with `zig build docs`, from the comments in the headers and the registered components. The pages are in git, so a change of a comment can be seen on GitHub and in a review.
+- **A component's page** has its `.description` (new in `COMPONENT_DESC`), and for each property the `.tooltip`, the default and the limits. The editor makes the page of a project's own component with the same code ([help_component.c](../editor_lib/src/help_component.c)).
+- **`YHELP("...")`** around those texts leaves them out of programs that nobody edits in: `-Dhelp-texts=false`, which is the default for phones, headsets and the web without `-Deditor=true`. A project's library does the same with `-DYHELP_TEXTS_OFF`.
+- **`GAME_LIB_API_VERSION` is 2,** because of the new field. The editor says so if a library is older, and it has to be built again. `types_register` may now be missing.
+
+### To add or change something
+
+- **A page of the guide:** the file, an entry in [test/docs/main.c](../test/docs/main.c) and in `addDocsTests` of `build.zig`, and a link in the README.
+- **Code:** a block that begins with ` ```c file=src/my_game.c ` is a whole file, and is compiled and run. Every other block of C or Zig has to be a part of such a file. An example in a header's comment has to be in [reference_examples.c](../test/docs/reference_examples.c), too.
+- **A comment in a header, or a component:** then `zig build docs`.
+- `zig build test-docs` checks all this in a few seconds, also that every link leads to a page and a heading that exist. It is part of `zig build test`.
+
+### How others do it
+
+| | Reference made from | In the editor | A project's own code |
+|---|---|---|---|
+| Godot | XML files in git, which a tool of the engine keeps complete | built in, F1 searches | comments with `##`, or XML for extensions, shown in the same help |
+| Unity | its own pages | the help button opens a web browser | `[Tooltip]`, and `[HelpURL]` for a web address |
+| Unreal | comments in the headers | tooltips; pages open in a web browser | comments become tooltips |
+| **Here** | comments in the headers and the registered components, as Markdown in git | built in, F1 searches | `.description` and `.tooltip`, shown in the same help |
+
+### Fixed on the way
+
+The guide was followed word by word in a new project. That found:
+
+- **Ctrl+B right after typing the library's name stopped the build** without a word, because the name was saved a moment later. It goes on now.
+- **Tooltips on names in the Inspector and in menus were never shown.** The texts were there, but only things that can be clicked had one. This is in `ywmaa_ui`, so games have it too.
+- **The font for code wasn't found:** the path in two `.fontcfg` files was wrong. A font that can't be loaded also leaked memory.
+- Steps of the guide that didn't fit what is on the screen.
+
+**Known limits:**
+
+- Web addresses can only be copied, not opened.
+- The pages are in English only.
+- Search looks for parts of words, and doesn't know words that mean the same.
+
+**Checked:**
+
+- **By following the guide:** on a virtual X11 screen, by script and screenshots, a new project was made with only the text of the pages, up to a component that turns a box. Then input, scenes in scenes, drawing lines, a build that fails and a crash. The pages about systems and Zig were only compiled and run by the test.
+- **The pane:** search, links to headings, back and forward, Copy, a narrow pane, light and dark, Vulkan and WebGPU, on the start screen, and inside the testbed (F7).
+- **Tests:** 6 new ones: [editor_help_tests.c](../test/src/editor/editor_help_tests.c) (Markdown, links, a page for each component, search, the pane with every page), and tooltips in [ui_layout_tests.c](../test/src/ui/ui_layout_tests.c). `zig build test-docs` compiles and runs every example, and was seen to fail for a wrong link, a wrong heading, broken code, and a reference that is out of date. 639 unit tests and all other suites passed, with both UIs.
+- **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, `-Dhelp-texts=false`, `-Deditor=true`, Windows, web, Android, Quest, and without importers.
+- **Not tried:** running on Windows, Wayland and macOS, and by somebody who really is new to the engine.

@@ -246,7 +246,8 @@ YAPI b8 input_has_focus(void);
 /** @brief Sends EVENT_CODE_INPUT_CANCELLED: the releases that follow aren't clicks. */
 YAPI void input_process_cancelled(void);
 
-// keyboard input
+// ---- Keyboard ----
+
 /**
  * @brief True if the key went down (or up) since the previous frame. Also true for a tap that
  * was pressed and released within one frame, where input_is_key_pressed never becomes true.
@@ -314,7 +315,8 @@ YAPI b8 input_pointer_suspended(void);
 YAPI void input_gamepads_suspend(b8 suspended);
 YAPI b8 input_gamepads_suspended(void);
 
-// mouse input
+// ---- Mouse ----
+
 /** @brief Like the key versions, these also catch a click that starts and ends within one frame. */
 YAPI b8 input_is_button_just_pressed(E_BUTTONS button);
 YAPI b8 input_is_button_just_released(E_BUTTONS button);
@@ -363,7 +365,8 @@ YAPI void input_process_mouse_locked(b8 locked);
 /** @brief Scrolling in steps, right and up positive. */
 YAPI void input_process_mouse_wheel(f32 x, f32 y);
 
-// touch input
+// ---- Touch ----
+
 #define INPUT_MAX_TOUCHES 10
 
 typedef struct INPUT_TOUCH {
@@ -447,7 +450,8 @@ YAPI void input_process_touchpad_pinch_began(void);
 YAPI void input_process_touchpad_pinch_moved(f32 pan_x, f32 pan_y, f32 scale, f32 rotation);
 YAPI void input_process_touchpad_pinch_ended(b8 cancelled);
 
-// gamepad input
+// ---- Gamepads ----
+
 #define INPUT_MAX_GAMEPADS 4
 
 #define INPUT_VENDOR_MICROSOFT 0x045E
@@ -528,7 +532,7 @@ YAPI void input_process_gamepad_disconnected(u32 index);
  */
 YAPI void input_process_gamepad(u32 index, u32 buttons, const f32* axes);
 
-// vibration of the device itself, such as a phone
+// ---- Vibration of the device itself, such as a phone ----
 
 /** @brief Short vibrations that answer a touch. */
 typedef enum E_INPUT_HAPTIC {
@@ -556,7 +560,8 @@ YAPI b8 input_haptic(E_INPUT_HAPTIC haptic);
  */
 YAPI b8 input_vibrate(f32 strength, f32 seconds);
 
-// XR (VR) input
+// ---- Headsets (XR) ----
+
 typedef enum E_XR_HAND {
     XR_HAND_LEFT = 0,
     XR_HAND_RIGHT = 1,
@@ -677,7 +682,8 @@ YAPI void input_process_touch_pressed(u32 id, i16 x, i16 y);
 YAPI void input_process_touch_moved(u32 id, i16 x, i16 y);
 YAPI void input_process_touch_released(u32 id, i16 x, i16 y);
 
-// High-frequency pen / stylus input (pressure, tilt, eraser, coalesced samples).
+// ---- Pens: pressure, tilt and the eraser ----
+
 #define INPUT_MAX_PEN_SAMPLES 256
 
 typedef struct INPUT_PEN_SAMPLE {

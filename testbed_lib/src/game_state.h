@@ -11,8 +11,8 @@
 #include <renderer/render_scene.h>
 
 #include "debug_console.h"
-#ifdef YUI_YWMAA
 #include "physics_demo.h"
+#ifdef YUI_YWMAA
 #include "game_editor_mockup.h"
 #endif
 #include "game_touch_controls.h"

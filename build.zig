@@ -210,6 +210,9 @@ pub fn build(b: *std.Build) !void {
     if (editor_in_game and !ui_ywmaa) std.debug.panic("-Deditor=true needs the ywmaa UI.", .{});
     if (editor_in_game) try engine_flags.append("-DYEDITOR");
     if (!runtime_importers) try engine_flags.append("-DYASSETS_COOKED_ONLY");
+    // For people in the editor, which phones, headsets and browsers don't have (YHELP in core/yreflect.h).
+    const help_texts = b.option(bool, "help-texts", "Descriptions of components and their properties are in the program, for the editor [default: true on desktop and with -Deditor=true, otherwise false]") orelse (editor_in_game or !(is_android or is_web or target.result.os.tag == .freestanding));
+    if (!help_texts) try engine_flags.append("-DYHELP_TEXTS_OFF");
     const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
@@ -231,6 +234,7 @@ pub fn build(b: *std.Build) !void {
         try engine_flags.append("-DYPHYSICS_NONE");
         try testbed_flags.append("-DYPHYSICS_NONE");
     }
+    if (!help_texts) try testbed_flags.append("-DYHELP_TEXTS_OFF");
     // Engine Flag -DYEXPORT
     // Testbed Flag -DYIMPORT
 
@@ -515,6 +519,20 @@ pub fn build(b: *std.Build) !void {
             module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
         }
         try addCSources(b, io, module, "editor_lib/src", engine_flags.items);
+        try addHelpFiles(b, io, module);
+    }
+
+    // It asks the engine itself, so it can only run where this build does, and needs the texts.
+    const docs_tool: ?*std.Build.Step.Compile = if (editor_lib == null or is_android or !help_texts or !target.query.isNative()) null else b.addExecutable(.{
+        .name = "docs_tool",
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    if (docs_tool) |tool| {
+        tool.root_module.addIncludePath(b.path("engine/src"));
+        tool.root_module.addIncludePath(b.path("editor_lib/src"));
+        tool.root_module.addCSourceFile(.{ .file = b.path("engine/tools/docs_tool.c"), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
+        tool.root_module.linkLibrary(editor_lib.?);
+        tool.root_module.linkLibrary(libengine);
     }
     //END ************ EDITOR ************//
 
@@ -792,6 +810,14 @@ pub fn build(b: *std.Build) !void {
             if (imgui_ui_plugin) |plugin| b.installArtifact(plugin);
             if (physics_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
+            // docs/scripting/reference, from the headers and the components: engine/tools/docs_tool.c.
+            if (docs_tool) |tool| {
+                const run_docs = b.addRunArtifact(tool);
+                run_docs.setCwd(b.path("."));
+                run_docs.addArgs(&.{ "generate", "docs/scripting" });
+                run_docs.has_side_effects = true;
+                b.step("docs", "Write the reference in docs/scripting/reference from the headers and components").dependOn(&run_docs.step);
+            }
             // The editor as a program of its own: `zig build editor -- <project>`.
             if (runtime_importers) if (ywmaa_ui_plugin) |ui_plugin| {
                 const editor = b.addExecutable(.{
@@ -1137,6 +1163,11 @@ pub fn build(b: *std.Build) !void {
             for (run_unit_tests) |run| run.addArtifactArg(game_lib);
         };
         const test_step = b.step("test", "Run unit tests");
+        const test_docs_step = b.step("test-docs", "Check docs/scripting: the reference, the links, and that every example works. Part of test");
+        if (docs_tool) |tool| {
+            addDocsTests(b, test_docs_step, tool, libengine, target, testbed_flags.items);
+            test_step.dependOn(test_docs_step);
+        }
         if (!runtime_importers) test_step.dependOn(&b.addFail("The tests need the importers. test-cooked-only checks a build without them.").step);
         if (!runtime_importers and target.result.ofmt == .elf) addSymbolCheck(b, b.step("test-cooked-only", "Check that nothing of the importers is left in the engine"), libengine, &.{ "+asset_cooked_model_load", "-cgltf_", "-stbi_", "-asset_cook_", "-asset_importer_", "-texture_compress_block" });
         const unit_test_step = b.step("test-unit", "Run only the unit tests, which are part of test");
@@ -2591,6 +2622,90 @@ fn addCSources(b: *std.Build, io: std.Io, module: *std.Build.Module, dir_path: [
         if (entry.kind != .file or !std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) continue;
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
+}
+
+/// Every example of docs/scripting, taken out of the pages and compiled as somebody would who copies it.
+fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Compile, libengine: *std.Build.Step.Compile, target: std.Build.ResolvedTarget, flags: []const []const u8) void {
+    const check = b.addRunArtifact(tool);
+    check.setCwd(b.path("."));
+    check.addArgs(&.{ "check", "docs/scripting", "test/docs/reference_examples.c" });
+    check.has_side_effects = true; // it looks into folders
+    step.dependOn(&check.step);
+
+    const take = b.addRunArtifact(tool);
+    take.setCwd(b.path("."));
+    take.addArgs(&.{ "examples", "docs/scripting" });
+    const examples = take.addOutputDirectoryArg("examples");
+
+    const tests = b.addExecutable(.{ .name = "docs_tests", .root_module = b.createModule(.{ .target = target, .optimize = .debug, .link_libc = true }) });
+    tests.root_module.addIncludePath(b.path("engine/src"));
+    tests.root_module.addCSourceFiles(.{ .files = &.{ "test/docs/main.c", "test/docs/reference_examples.c" }, .flags = flags });
+    tests.root_module.linkLibrary(libengine);
+    const run = b.addRunArtifact(tests);
+    run.setCwd(b.path("."));
+    step.dependOn(&run.step);
+
+    const Page = struct { name: []const u8, page: []const u8, flag: []const u8 = "-Wall" };
+    for ([_]Page{
+        .{ .name = "first-component", .page = "first-component" },
+        .{ .name = "first-component-small", .page = "first-component", .flag = "-DYHELP_TEXTS_OFF" },
+        .{ .name = "start-update-stop", .page = "start-update-stop" },
+        .{ .name = "input", .page = "input" },
+        .{ .name = "scenes", .page = "scenes" },
+        .{ .name = "systems", .page = "systems" },
+        .{ .name = "finding-mistakes", .page = "finding-mistakes" },
+    }) |page| {
+        const library = b.addLibrary(.{ .name = b.fmt("docs_{s}", .{page.name}), .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = .debug, .link_libc = true }) });
+        library.root_module.addIncludePath(b.path("engine/src"));
+        library.root_module.addCSourceFile(.{ .file = examples.path(b, b.fmt("{s}/src/my_game.c", .{page.page})), .flags = &.{ "-DYIMPORT", page.flag, "-Wall", "-Werror", "-Wno-missing-braces" } });
+        if (target.result.os.tag == .windows) library.root_module.linkLibrary(libengine) else library.linker_allow_shlib_undefined = true;
+        run.addPrefixedArtifactArg(b.fmt("{s}=", .{page.name}), library);
+    }
+    // And with the guide's own build.zig.
+    for ([_][]const u8{ "first-steps", "zig" }) |page| {
+        const build_it = b.addSystemCommand(&.{ b.graph.zig_exe, "build" });
+        build_it.addPrefixedDirectoryArg("-Dengine=", b.path("."));
+        build_it.setName(b.fmt("zig build, as in docs/scripting/{s}.md", .{page}));
+        build_it.setCwd(examples.path(b, page));
+        build_it.addArg("--prefix");
+        const out = build_it.addOutputDirectoryArg("out");
+        build_it.has_side_effects = true; // headers can have changed
+        run.addPrefixedFileArg(b.fmt("{s}=", .{page}), out.path(b, if (target.result.os.tag == .windows) "bin/my_game.dll" else b.fmt("lib/libmy_game{s}", .{target.result.dynamicLibSuffix()})));
+    }
+}
+
+/// The pages of docs/scripting inside the program, for the Help pane: `help_files` in editor_lib/src/help_files.h.
+fn addHelpFiles(b: *std.Build, io: std.Io, module: *std.Build.Module) !void {
+    const folder = "docs/scripting";
+    var dir = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+    b.dependOnDirectoryContents(.{ .cwd_relative = folder });
+    var pages = std.array_list.Managed([]const u8).init(b.allocator);
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ folder, entry.path }) });
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".md")) continue;
+        const path = try b.allocator.dupe(u8, entry.path);
+        std.mem.replaceScalar(u8, path, '\\', '/');
+        try pages.append(path);
+    }
+    // The order differs between systems.
+    std.mem.sort([]const u8, pages.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, c: []const u8) bool {
+            return std.mem.lessThan(u8, a, c);
+        }
+    }.lessThan);
+    const files = b.addWriteFiles();
+    var texts: []const u8 = "#include \"help_files.h\"\n\n";
+    var list: []const u8 = "";
+    for (pages.items, 0..) |path, i| {
+        _ = files.addCopyFile(b.path(b.pathJoin(&.{ folder, path })), b.pathJoin(&.{ "pages", path }));
+        texts = b.fmt("{s}static const char page_{d}[] = {{\n#embed \"pages/{s}\"\n    , 0}};\n", .{ texts, i, path });
+        list = b.fmt("{s}    {{\"{s}\", page_{d}, sizeof(page_{d}) - 1}},\n", .{ list, path[0 .. path.len - ".md".len], i, i });
+    }
+    const source = files.add("help_files.c", b.fmt("{s}\nconst HELP_FILE help_files[] = {{\n{s}}};\nconst u32 help_file_count = {d};\n", .{ texts, list, pages.items.len }));
+    module.addCSourceFile(.{ .file = source, .flags = &.{"-Wno-c23-extensions"} });
 }
 
 /// Folder of the prebuilt naga library for the target, in vulkan_renderer/thirdparty/naga/bin.

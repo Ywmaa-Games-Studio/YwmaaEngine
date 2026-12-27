@@ -133,7 +133,7 @@ strip_interpreter_when_aot = true
 
 ## Steps
 
-Each step fits roughly one session. The documentation for what exists already, the C and Zig library, is a step of the [editor roadmap](roadmap-editor.md#next-documentation-for-scripting-and-a-help-pane), because the editor shows it too. Each new backend adds its pages there.
+Each step fits roughly one session. What exists already, the C and Zig library, is explained in [docs/scripting](scripting/README.md), which the editor shows too ([how that works](editor-history.md#documentation-for-scripting-and-a-help-pane-2026-12-27)). Each new backend adds its pages there, with examples that `zig build test-docs` compiles and runs, and changes the table of languages in its README.
 
 ### 1. `SCRIPT_BACKEND` ABI, `Script` Component & Host API (`yhost_*`)
 - **Scope:** Define `SCRIPT_BACKEND`, `YSCRIPT_API_VERSION`, `YSCRIPT_CAPABILITIES`, the `Script` component in `YWORLD`, the versioned pure-C host API (`yhost_*`) using generational handles, and live hot-reload snapshot/restore via `YPROPERTY_DESC`.

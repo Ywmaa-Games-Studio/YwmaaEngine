@@ -45,7 +45,7 @@
 // The project's build.zig makes a dynamic library with this name, with the engine's src folder as an include path and
 // `linker_allow_shlib_undefined = true`: the engine's functions are those of the program that loads it. `zig build` puts it
 // into zig-out/lib (zig-out/bin on Windows), where the editor looks. A library that was built somewhere else goes into
-// bin/<system>, such as bin/x86_64-linux.
+// `bin/<system>`, such as `bin/x86_64-linux`.
 //
 // What a reload in the editor keeps: all properties, found by their names, with the same rules as files (core/yreflect.h). A
 // type that isn't registered anymore stays with its entities and in the scene's file until somebody removes it.
@@ -62,8 +62,8 @@ struct RENDER_SCENE;
 struct SCENE_TREE;
 
 /** @brief Rises when older libraries can't be used anymore. New members at the end don't need that. */
-#define GAME_LIB_API_VERSION 1
-#define GAME_LIB_API_VERSION_OLDEST 1
+#define GAME_LIB_API_VERSION 2  // 2: COMPONENT_DESC.description
+#define GAME_LIB_API_VERSION_OLDEST 2
 
 #ifdef _WIN32
 #define GAME_LIB_EXPORT __declspec(dllexport)
@@ -97,7 +97,7 @@ typedef struct GAME_LIB {
     /** @brief GAME_LIB_API_VERSION, as the library was compiled with. */
     u32 api_version;
     /**
-     * @brief Registers the component types in a world. Called for each world that the editor makes, also for some that it
+     * @brief Optional: registers the component types in a world. Called for each world that the editor makes, also for some that it
      * only tries this with, so it can't expect to be called once. The last call is for the scene that is open. False: it
      * didn't work, and the editor goes on with the library it had.
      */

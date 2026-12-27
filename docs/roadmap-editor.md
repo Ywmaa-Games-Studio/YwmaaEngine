@@ -87,10 +87,19 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1, and step 7 can start.
+Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](editor-history.md). Next is the [documentation for scripting](#next-documentation-for-scripting-and-a-help-pane). Steps 7 to 9 come after v0.1.
 
 ### Before the next step
 - **Check on the phone and the Quest 3S:** materials of single parts ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)) changed the renderer and were only built for them. Same picture and speed as commit `646c0d7`, in turns.
+
+### Next: Documentation for Scripting, and a Help Pane
+- **Scope:** Documentation for the project's own C or Zig library (`core/game_lib.h`, `core/game_run.h`), in a folder of its own, `docs/scripting/`, and readable in the editor, like Godot's help.
+  - **Guide** in `docs/scripting/`: first steps, a first component, `start`/`update`/`stop`, systems on several cores, input, scenes, finding mistakes.
+  - **Reference:** from the comments in the engine's headers, and the registered components and properties, also those of the project's library.
+  - **Help pane:** search, opened with **F1**. A component in the Inspector links to its page.
+- **Watch out:** One source for both places, so that they can't differ: the editor shows the files of `docs/scripting/`. YScript, visual scripts and WebAssembly don't exist yet: say so, and leave room for them ([roadmap-scripting.md](roadmap-scripting.md)).
+- **To decide with the owner, after looking at Godot, Unity and Unreal:** how the reference is made from the headers, and how the pages get into the program `ywmaa`.
+- **Done when:** Somebody new can write a component and its code with only the Help pane, F1 and the Inspector's links find the right page, and a test compiles and runs every example.
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.

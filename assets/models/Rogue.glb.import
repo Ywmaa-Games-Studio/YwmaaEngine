@@ -10,3 +10,22 @@ type = "model"
 anim:Jump_Land.events = [{ name = "step", sound = @ext(1), time = 0.03 }]
 anim:Running_A.events = [{ name = "step", sound = @ext(1), time = 0.15 }, { name = "step", sound = @ext(1), time = 0.55 }]
 anim:Walking_A.events = [{ name = "step", sound = @ext(1), time = 0.05, volume = 0.6 }, { name = "step", sound = @ext(1), time = 0.58, volume = 0.6 }]
+
+[sub_assets]
+anim:Cheer = "b875cccc-1a60-4a58-a7e4-c0801e475abb"
+anim:Idle = "a6bfb3d1-a5c3-4316-8e48-2df652fb1434"
+anim:Jump_Idle = "234a3634-10d1-4aba-90a4-70e52035c6e1"
+anim:Jump_Land = "7c0e30e5-761f-44a2-8f40-1fb485d5d372"
+anim:Jump_Start = "ca04746f-01ed-4568-a750-50ad638906c8"
+anim:Running_A = "412a26df-36fc-4922-a514-97a4655aa488"
+anim:Walking_A = "74b63191-a1ba-4f88-9e6d-5dfea542f839"
+mat:rogue_texture = "5a4e9d3e-f9af-40d8-b055-a8c80fe71a00"
+mesh:Cube.12634 = "adcc8550-b799-4b9b-9cc0-d0d07dfd4246"
+mesh:Cube.187 = "e7a21c1b-78ce-4425-b500-e93511a39e36"
+mesh:Cube.194 = "22bab656-5531-4344-a40b-3c9439eca1a0"
+mesh:Cube.199 = "a8991e43-37ee-46d8-82a7-afe37ae639ae"
+mesh:Cube.202 = "07ca843c-4b69-486f-97fe-d796771ffbaf"
+mesh:PrototypePete_body.025 = "07bba3e3-3b9a-4eab-b283-5e2a5fff2011"
+scene:Scene = "e2dd150e-080c-4eef-866a-2b98885bcc83"
+skel:Rig = "5d6a000a-556b-4daf-8232-a01835050cd1"
+tex:rogue_texture = "ed51724a-50c4-45f3-b288-8c8ae58fd575"

@@ -16,8 +16,8 @@
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
     expect_should_be(48, sizeof(GPU_CULL_OBJECT));
-    expect_should_be(16512, sizeof(GPU_CULL_VISIBILITY));
-    expect_should_be(1168, sizeof(GPU_CULL_UNIFORM));
+    expect_should_be(24768, sizeof(GPU_CULL_VISIBILITY));
+    expect_should_be(1424, sizeof(GPU_CULL_UNIFORM));
     expect_should_be(0, sizeof(GPU_CULL_UNIFORM) % 16);
     expect_should_be(256, sizeof(GPU_CUBE_CULL_UNIFORM));
     expect_should_be(208, sizeof(GPU_CUBE_DRAW_UNIFORM));
@@ -324,6 +324,36 @@ static u8 test_object_list_revisions(void) {
     return true;
 }
 
+// The box has room for what vertex() can do, whatever the object's size, and follows the material's value.
+static u8 test_object_moves(void) {
+    GEOMETRY g = test_box(1.0f);
+    MATERIAL material = {.move_max = 0.5f}, still = {0};
+    RENDER_OBJECT_LIST list = {0};
+    for (u32 pass = 0; pass < 2; ++pass) {
+        render_object_list_begin(&list, false);
+        for (u32 i = 0; i < 2; ++i) {
+            GEOMETRY_RENDER_DATA draw = test_draw(&g, i + 1, 0.0f);
+            draw.model = Matrice4_scale((Vector3){{{3.0f, 1.0f, 1.0f}}});
+            draw.material = i ? &still : &material;
+            render_object_list_push(&list, &draw, false);
+        }
+        render_object_list_end(&list);
+        expect_float_to_be(pass ? 5.0f : 3.5f, list.objects[0].half_extents.x);
+        expect_float_to_be(pass ? 3.0f : 1.5f, list.objects[0].half_extents.y);
+        expect_float_to_be(1.0f, list.objects[1].half_extents.y);
+        material.move_max = 2.0f;
+    }
+    const u64 before = list.revision;
+    render_object_list_moves_refresh(&list);
+    expect_to_be_true(list.revision == before);
+    material.move_max = 0.0f;
+    render_object_list_moves_refresh(&list);
+    expect_float_to_be(1.0f, list.objects[0].half_extents.y);
+    expect_to_be_true(list.objects[0].revision > before && list.objects[1].revision <= before);
+    render_object_list_destroy(&list);
+    return true;
+}
+
 static u8 test_object_bounds_and_ray(void) {
     // A long box turned by 45 degrees needs a box around it that is wide in both directions.
     GEOMETRY g = {0};
@@ -499,6 +529,7 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_eyes_planes, "GPU-driven: planes for both XR eyes keep what one of them sees, and little else");
     test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");
     test_manager_register_test(test_object_list_revisions, "World objects: only what changed gets a new revision");
+    test_manager_register_test(test_object_moves, "World objects: boxes have room for vertex()");
     test_manager_register_test(test_object_bounds_and_ray, "World objects: rotated bounds and picking rays");
     test_manager_register_test(test_pick_pixel, "Picking: the pointer on a picture that is shown in a part of the window");
 }

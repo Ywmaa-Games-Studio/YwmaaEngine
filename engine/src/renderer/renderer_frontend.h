@@ -353,7 +353,7 @@ YAPI E_RHI_SHADER_STATUS renderer_shader_variant_prepare(struct SHADER* s, u32 v
 
 /**
  * @brief Makes what multi-draw needs for a shader, so that a mistake in it shows before something is drawn with it.
- * @param shader Its WGSL, for shader_source_load(). With is_shadow, the one for casters with holes.
+ * @param shader Its WGSL, for shader_source_load(). With is_shadow, the one for shadows, which has only the variant SHADER_VARIANT_CUTOUT.
  * @return False if the shader is wrong. True without device support, then it is drawn in another way.
  */
 YAPI b8 renderer_mdi_shader_prepare(RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);

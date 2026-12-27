@@ -169,6 +169,36 @@ static u8 test_shadow_cache_boxes(void) {
     return true;
 }
 
+// What waves in the wind is never late, also where other changes may be, and nothing else is drawn for it.
+static u8 test_shadow_cache_animated(void) {
+    SHADOW_CASCADE_DATA cascades;
+    shadow_map_compute_cascades(cache_sun, cache_position, cache_forward, 0, &cascades);
+    const Vector3 light_x = Vector3_normalized(Vector3_cross(cache_sun, (Vector3){{{0.0f, 1.0f, 0.0f}}})), half = {{{0.5f, 0.5f, 0.5f}}};
+    const struct {
+        f32 distance;
+        u32 cascades;
+    } boxes[] = {{0.0f, ALL_CASCADES}, {40.0f, 0xE}, {140.0f, 0x8}, {400.0f, 0}};
+    for (u32 i = 0; i < sizeof(boxes) / sizeof(boxes[0]); ++i) {
+        SHADOW_CACHE cache = {0};
+        shadow_cache_draw(&cache, &cascades, ALL_CASCADES);
+        for (u32 frame = 0; frame < 5; ++frame) {
+            shadow_cache_box_animated(&cache, Vector3_add(cache_position, Vector3_multiply_scalar(light_x, boxes[i].distance)), half);
+            const u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true);
+            expect_should_be(boxes[i].cascades, outdated);
+            shadow_cache_draw(&cache, &cascades, outdated);
+        }
+        // The time stands still.
+        expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true));
+    }
+    // Others that wait still get their turn.
+    SHADOW_CACHE cache = {0};
+    shadow_cache_draw(&cache, &cascades, ALL_CASCADES);
+    cache.cascades[0].is_animated = true;
+    cache.cascades[3].objects_changed = true;
+    expect_should_be(0x9, shadow_cache_outdated_cascades(&cache, &cascades, true));
+    return true;
+}
+
 static u8 test_shadow_cache_lag(void) {
     SHADOW_CASCADE_DATA cascades;
     shadow_map_compute_cascades(cache_sun, cache_position, cache_forward, 0, &cascades);
@@ -309,6 +339,7 @@ void shadow_map_register_tests(void) {
     test_manager_register_test(test_shadow_aabb_light_space_culling, "Shadow map: light-space AABB culling handles inside, outside, rotated, and degenerate bounds");
     test_manager_register_test(test_shadow_cache_scene_changes, "Shadow cache: all cascades are out of date after the sun turned");
     test_manager_register_test(test_shadow_cache_boxes, "Shadow cache: a changed object outdates only the cascades that show it");
+    test_manager_register_test(test_shadow_cache_animated, "Shadow cache: what moves with the time is never late");
     test_manager_register_test(test_shadow_cache_lag, "Shadow cache: with lag, distant cascades take turns and are never too late");
     test_manager_register_test(test_shadow_cache_camera_moves, "Shadow cache: cascades are out of date once the camera leaves their margin");
     test_manager_register_test(test_shadow_cache_settles, "Shadow cache: cascades take turns while the camera moves, and settle when it stops");

@@ -24,6 +24,8 @@ extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_look_demo_set(enabled: bool) void;
 extern fn engine_character_course_set(enabled: bool) void;
+extern fn engine_flag_demo_set(enabled: bool) void;
+extern fn engine_shader_cache_clear_set(enabled: bool) void;
 extern fn engine_material_look_set(name: [*:0]const u8) bool;
 extern fn engine_light_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
@@ -113,6 +115,12 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("look_demo")) {
         engine_look_demo_set(true);
+    }
+    if (android_extra_bool("flag_demo")) {
+        engine_flag_demo_set(true);
+    }
+    if (android_extra_bool("clear_shader_cache")) {
+        engine_shader_cache_clear_set(true);
     }
     if (platform_android_get_launch_extra("look", &value_buffer, value_buffer.len)) {
         _ = engine_material_look_set(@ptrCast(&value_buffer));
@@ -337,6 +345,11 @@ pub fn main(init: std.process.Init) !void {
             engine_character_course_set(true);
         } else if (std.mem.eql(u8, arg, "--look-demo")) {
             engine_look_demo_set(true);
+        } else if (std.mem.eql(u8, arg, "--flag-demo")) {
+            engine_flag_demo_set(true);
+        } else if (std.mem.eql(u8, arg, "--clear-shader-cache")) {
+            // As in the first start, to measure it.
+            engine_shader_cache_clear_set(true);
         } else if (std.mem.startsWith(u8, arg, "--look=")) {
             // Another look for all materials that don't choose one.
             const value = arg["--look=".len..];

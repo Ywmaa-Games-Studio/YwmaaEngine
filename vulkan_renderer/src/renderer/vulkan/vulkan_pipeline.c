@@ -1,8 +1,10 @@
 #include "vulkan_pipeline.h"
+#include "vulkan_shader_cache.h"
 #include "vulkan_utils.h"
 
 #include "core/ymemory.h"
 #include "core/logger.h"
+#include "platform/platform.h"
 
 #include "systems/shader_system.h"
 
@@ -182,13 +184,15 @@ b8 vulkan_graphics_pipeline_create(VULKAN_CONTEXT* context, const VULKAN_PIPELIN
     pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
     pipeline_create_info.basePipelineIndex = -1;
 
+    const f64 start_time = platform_get_absolute_time();
     VkResult result = vkCreateGraphicsPipelines(
         context->device.logical_device,
-        VK_NULL_HANDLE,
+        context->shader_cache.pipelines,
         1,
         &pipeline_create_info,
         context->allocator,
         &out_pipeline->handle);
+    vulkan_shader_cache_pipeline_made(context, platform_get_absolute_time() - start_time);
 
     if (vulkan_result_is_success(result)) {
         PRINT_DEBUG("Graphics pipeline created!");

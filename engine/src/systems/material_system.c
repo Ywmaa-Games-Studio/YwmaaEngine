@@ -88,6 +88,10 @@ typedef struct MATERIAL_SYSTEM_STATE {
     u64 shadow_revision;
     /** @brief See material_system_revision_get(). */
     u64 revision;
+    /** @brief See material_system_moves_revision_get(). */
+    u64 moves_revision;
+    /** @brief See material_system_has_animated_shadows(). */
+    b8 has_animated_shadows;
     /** @brief What shaders get as the time, in seconds. */
     f32 time;
 
@@ -118,6 +122,8 @@ typedef struct MATERIAL_SYSTEM_STATE {
 } MATERIAL_SYSTEM_STATE;
 
 static MATERIAL_SYSTEM_STATE* state_ptr = 0;
+// See material_system_fixed_time_set().
+static f32 fixed_time = -1.0f;
 
 static b8 fixed_material_create(MATERIAL* m, const char* name, Vector4 albedo);
 static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m);
@@ -179,7 +185,7 @@ static void material_asset_destroy(void* value) {
     const MATERIAL* m = value;
     // Another one is drawn in its place from now on.
     state_ptr->revision++;
-    if (m->alpha == MATERIAL_ALPHA_CUTOUT) state_ptr->shadow_revision++;
+    if (material_has_own_shadow(m)) state_ptr->shadow_revision++;
     render_retire_add(material_unused, &value, sizeof(value));
 }
 
@@ -434,6 +440,12 @@ static b8 config_value_set(MATERIAL* m, const char* name, const f32* numbers, co
     return false;
 }
 
+static void move_max_update(MATERIAL* m, const MATERIAL_SHADER_INFO* info) {
+    const f32 move_max = info ? material_shader_move_max(info, material_buffer_read(&state_ptr->values, m->place)) : 0.0f;
+    if (m->move_max != move_max) state_ptr->moves_revision++;
+    m->move_max = move_max;
+}
+
 b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count) {
     const b8 is_cutoff = strings_equal(name, "alpha_cutoff") && count == 1;
     const MATERIAL_SHADER_VERSION* version = m->is_bound ? version_get(m) : 0;
@@ -462,11 +474,12 @@ b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, 
     } else {
         material_shader_value_write(value, converted, data);
     }
-    // Any value of an author's shader could move the holes.
-    const b8 has_holes = m->alpha == MATERIAL_ALPHA_CUTOUT && (is_custom(m) || is_cutoff || strings_equal(name, "albedo"));
-    if (has_holes && memcmp(old, data, size) != 0) state_ptr->shadow_revision++;
+    // Any value of an author's shader could move the holes or the vertices.
+    const b8 is_in_shadow = material_has_own_shadow(m) && (is_custom(m) || is_cutoff || strings_equal(name, "albedo"));
+    if (is_in_shadow && memcmp(old, data, size) != 0) state_ptr->shadow_revision++;
     material_buffer_write(&state_ptr->values, m->place, 0, data, size);
     yfree(data);
+    move_max_update(m, &version->info);
     return true;
 }
 
@@ -480,6 +493,20 @@ f32 material_system_time_get(void) {
     const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
     if (active && active->materials.valid) return active->materials.time;
     return state_ptr ? state_ptr->time : 0.0f;
+}
+
+u64 material_system_moves_revision_get(void) {
+    return state_ptr ? state_ptr->moves_revision : 0;
+}
+
+b8 material_system_has_animated_shadows(void) {
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    if (active && active->materials.valid) return active->materials.has_animated_shadows;
+    return state_ptr && state_ptr->has_animated_shadows;
+}
+
+void material_system_fixed_time_set(f32 time) {
+    fixed_time = time;
 }
 
 MATERIAL* material_system_drawn_get(MATERIAL* m) {
@@ -533,6 +560,7 @@ void material_system_extract_snapshot(RENDER_EXTRACT_MATERIAL_SNAPSHOT* dst) {
     render_extract_copy_materials(dst, &state_ptr->values, state_ptr->shadow_revision);
     dst->revision = state_ptr->revision;
     dst->time = state_ptr->time;
+    dst->has_animated_shadows = state_ptr->has_animated_shadows;
 }
 
 b8 material_system_upload(void) {
@@ -658,8 +686,23 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
     return true;
 }
 
-b8 material_system_apply_shadow_global(u32 material_shader, const Matrice4* light_space, Vector3 view_position) {
-    const MATERIAL_SHADOW_LOCATIONS* locations = &material_shader_get(material_shader)->shadow_locations;
+// For draws one by one with a shader that has the material's values and textures from a location on.
+static b8 values_apply(MATERIAL* m, u32 instance, u16 location, u32* frame_number, u64 renderer_frame_number) {
+    const b8 needs_update = *frame_number != (u32)renderer_frame_number;
+    MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(instance));
+    if (needs_update) {
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(location, material_buffer_read(material_buffer_active_get(), m->place)));
+        for (u32 i = 0; i < m->map_count; ++i) {
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index((u16)(location + 1 + i), &m->maps[i]));
+        }
+    }
+    MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
+    *frame_number = (u32)renderer_frame_number;
+    return true;
+}
+
+b8 material_system_apply_shadow_global(u32 material_shader, u32 variant, const Matrice4* light_space, Vector3 view_position) {
+    const MATERIAL_SHADOW_SHADER* locations = material_shadow_shader_get(material_shader_get(material_shader), variant);
     MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(locations->light_space, light_space));
     MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(locations->view_position, &view_position));
     const f32 time = material_system_time_get();
@@ -670,21 +713,30 @@ b8 material_system_apply_shadow_global(u32 material_shader, const Matrice4* ligh
 
 b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number, const Matrice4* to_light, const Matrice4* model) {
     if (m->shadow_internal_id == INVALID_ID) return false;
-    const MATERIAL_SHADER_VERSION* version = version_get(m);
-    const b8 needs_update = m->shadow_frame_number != (u32)renderer_frame_number;
-    MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(m->shadow_internal_id));
-    if (needs_update) {
-        const RENDER_MATERIAL_BUFFER* values = material_buffer_active_get();
-        const u16 location = version->shadow_values_location;
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(location, material_buffer_read(values, m->place)));
-        for (u32 i = 0; i < m->map_count; ++i) {
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index((u16)(location + 1 + i), &m->maps[i]));
-        }
-    }
-    MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
-    m->shadow_frame_number = (u32)renderer_frame_number;
-    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(version->shadow_locations.model, to_light));
-    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(version->shadow_locations.world, model));
+    const MATERIAL_SHADOW_SHADER* shadow = material_shadow_shader_get(version_get(m), m->variant);
+    if (!values_apply(m, m->shadow_internal_id, shadow->values, &m->shadow_frame_number, renderer_frame_number)) return false;
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(shadow->model, to_light));
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(shadow->world, model));
+    return true;
+}
+
+b8 material_system_apply_pick_global(u32 material_shader, const Matrice4* projection, const Matrice4* view) {
+    const MATERIAL_PICK_SHADER* pick = &material_shader_get(material_shader)->pick;
+    const f32 time = material_system_time_get();
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(pick->projection, projection));
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(pick->view, view));
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(pick->time, &time));
+    MATERIAL_APPLY_OR_FAIL(shader_system_apply_global());
+    return true;
+}
+
+b8 material_system_apply_pick(MATERIAL* m, u64 renderer_frame_number, const Matrice4* model, Vector3 id_color) {
+    if (m->pick_internal_id == INVALID_ID) return false;
+    const MATERIAL_PICK_SHADER* pick = &version_get(m)->pick;
+    if (!values_apply(m, m->pick_internal_id, pick->values, &m->pick_frame_number, renderer_frame_number)) return false;
+    const Vector4 color = {{{id_color.x, id_color.y, id_color.z, 1.0f}}};
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(pick->model, model));
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(pick->id_color, &color));
     return true;
 }
 
@@ -717,7 +769,7 @@ void material_system_world_globals_get(
         out_globals->ambient_color = *ambient_color;
     }
     out_globals->mode = (i32)render_mode;
-    out_globals->time = state_ptr->time;
+    out_globals->time = material_system_time_get();
 
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
     out_globals->light_options = (Vector4){{{
@@ -852,7 +904,10 @@ static void material_unbind(MATERIAL* m) {
     const MATERIAL_SHADER_VERSION* version = version_get(m);
     maps_release(m);
     if (m->shadow_internal_id != INVALID_ID) {
-        renderer_shader_instance_resources_free_unused(shader_system_get_by_id(version->shadow_shader), m->shadow_internal_id);
+        renderer_shader_instance_resources_free_unused(shader_system_get_by_id(material_shadow_shader_get(version, m->variant)->id), m->shadow_internal_id);
+    }
+    if (m->pick_internal_id != INVALID_ID) {
+        renderer_shader_instance_resources_free_unused(shader_system_get_by_id(version->pick.id), m->pick_internal_id);
     }
     if (m->internal_id != INVALID_ID) {
         renderer_shader_instance_resources_free_unused(shader_system_get_by_id(m->shader_id), m->internal_id);
@@ -860,8 +915,13 @@ static void material_unbind(MATERIAL* m) {
     material_buffer_release(&state_ptr->values, m->place, material_shader_data_size(&version->info));
     m->internal_id = INVALID_ID;
     m->shadow_internal_id = INVALID_ID;
+    m->pick_internal_id = INVALID_ID;
     m->render_frame_number = INVALID_ID;
     m->shadow_frame_number = INVALID_ID;
+    m->pick_frame_number = INVALID_ID;
+    m->has_vertex = false;
+    m->has_animated_shadow = false;
+    move_max_update(m, 0);
     m->is_bound = false;
 }
 
@@ -895,32 +955,42 @@ static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
         return false;
     }
     m->is_bound = true;
+    m->has_vertex = version->info.has_vertex;
+    m->has_animated_shadow = version->info.uses_time && material_has_own_shadow(m);
+    move_max_update(m, &version->info);
     return true;
+}
+
+// The material's instance of another of its shaders, or INVALID_ID if there is no room.
+static u32 instance_acquire(MATERIAL* m, u32 shader) {
+    TEXTURE_MAP* maps[MATERIAL_MAX_TEXTURES];
+    for (u32 i = 0; i < m->map_count; ++i) maps[i] = &m->maps[i];
+    u32 instance = INVALID_ID;
+    return renderer_shader_instance_resources_acquire(shader_system_get_by_id(shader), maps, &instance) ? instance : INVALID_ID;
 }
 
 // Whether a material can be drawn now. Its shadows get their resources here, because only now is there surely a shader.
 static void readiness_update(MATERIAL* m) {
     if (m->is_ready || !m->is_bound || material_shader_status_get(m->material_shader, m->variant) != RHI_SHADER_READY) return;
     const MATERIAL_SHADER_VERSION* version = version_get(m);
-    if ((m->variant & SHADER_VARIANT_CUTOUT) && version->shadow_shader != INVALID_ID) {
-        TEXTURE_MAP* maps[MATERIAL_MAX_TEXTURES];
-        for (u32 i = 0; i < m->map_count; ++i) maps[i] = &m->maps[i];
-        if (!renderer_shader_instance_resources_acquire(shader_system_get_by_id(version->shadow_shader), maps, &m->shadow_internal_id)) {
-            PRINT_WARNING("Material '%s' has no shadows: there are no resources left.", m->name);
-            m->shadow_internal_id = INVALID_ID;
-        }
+    const u32 shadow_shader = material_shadow_shader_get(version, m->variant)->id;
+    if (material_has_own_shadow(m) && shadow_shader != INVALID_ID) {
+        m->shadow_internal_id = instance_acquire(m, shadow_shader);
+        if (m->shadow_internal_id == INVALID_ID) PRINT_WARNING("Material '%s' has no shadows: there are no resources left.", m->name);
+    }
+    if (version->pick.id != INVALID_ID) {
+        m->pick_internal_id = instance_acquire(m, version->pick.id);
+        if (m->pick_internal_id == INVALID_ID) PRINT_WARNING("What has material '%s' can't be picked: there are no resources left.", m->name);
     }
     m->is_ready = true;
     state_ptr->revision++;
-    if (m->variant & SHADER_VARIANT_CUTOUT) state_ptr->shadow_revision++;
+    if (material_has_own_shadow(m)) state_ptr->shadow_revision++;
 }
 
 void material_system_update(void) {
     if (!state_ptr) return;
     // Starts again every hour, or the numbers would get too coarse. Pictures always show the same moment.
-    const f32 time = engine_pictures_get() ? 10.0f : (f32)fmod(platform_get_absolute_time(), 3600.0);
-    const b8 has_time_changed = time != state_ptr->time;
-    state_ptr->time = time;
+    state_ptr->time = fixed_time >= 0.0f ? fixed_time : engine_pictures_get() ? 10.0f : (f32)fmod(platform_get_absolute_time(), 3600.0);
 
     const u64 old_revision = state_ptr->revision;
     const u32 changed_shaders = material_shaders_update();
@@ -940,14 +1010,13 @@ void material_system_update(void) {
         state_ptr->shadow_revision++;
     }
 
-    b8 have_holes_moved = false;
+    state_ptr->has_animated_shadows = false;
     for (u32 i = 0; i < state_ptr->registered_end; ++i) {
         MATERIAL* m = &state_ptr->registered_materials[i];
         if (m->id == INVALID_ID) continue;
         readiness_update(m);
-        have_holes_moved = have_holes_moved || (m->config && m->is_ready && has_time_changed && m->alpha == MATERIAL_ALPHA_CUTOUT && version_get(m)->info.uses_time);
+        state_ptr->has_animated_shadows |= m->is_ready && m->has_animated_shadow;
     }
-    if (have_holes_moved) state_ptr->shadow_revision++;
     // For programs that only draw when something changes, and camera textures.
     if (state_ptr->revision != old_revision) engine_request_redraw();
 }
@@ -955,7 +1024,8 @@ void material_system_update(void) {
 
 static void material_clear(MATERIAL* m) {
     *m = (MATERIAL){.id = INVALID_ID, .generation = INVALID_ID, .shader_id = INVALID_ID, .material_shader = INVALID_ID, .internal_id = INVALID_ID,
-                    .shadow_internal_id = INVALID_ID, .render_frame_number = INVALID_ID, .shadow_frame_number = INVALID_ID};
+                    .shadow_internal_id = INVALID_ID, .pick_internal_id = INVALID_ID, .render_frame_number = INVALID_ID, .shadow_frame_number = INVALID_ID,
+                    .pick_frame_number = INVALID_ID};
 }
 
 static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m) {

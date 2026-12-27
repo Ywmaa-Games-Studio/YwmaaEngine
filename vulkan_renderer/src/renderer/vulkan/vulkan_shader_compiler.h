@@ -5,15 +5,16 @@
 #include "../thirdparty/naga/include/ynaga.h"
 typedef struct SpirVBinary {
     u32 *words; // SPIR-V words
-    int size; // number of words in SPIR-V binary
+    int size; // in bytes
 } SpirVBinary;
 
 /**
- * @brief Compiles one entry point of a WGSL shader to SPIR-V with naga, for the given Vulkan 1.x minor version.
+ * @brief Compiles one entry point of a WGSL shader to SPIR-V with naga, for the context's Vulkan version, or takes what an earlier
+ * start has made of the same (renderer/shader_cache.h).
  * @param source Null terminated WGSL, with #ifdef already resolved (see shader_preprocessor.h).
  * @param bindings Where WGSL resources go in Vulkan descriptor sets. Unlisted ones keep their group and binding.
  */
-SpirVBinary compileWGSLToSPIRV_Vulkan(YNAGA_STAGE stage, const char* source, const char* entry_point, const char* fileName, const YNAGA_BINDING* bindings, u32 binding_count, u32 vulkan_minor_version);
+SpirVBinary compileWGSLToSPIRV_Vulkan(VULKAN_CONTEXT* context, YNAGA_STAGE stage, const char* source, const char* entry_point, const char* fileName, const YNAGA_BINDING* bindings, u32 binding_count);
 void spirv_binary_free(SpirVBinary* bin);
 
 /**

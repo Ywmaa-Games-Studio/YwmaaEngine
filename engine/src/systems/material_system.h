@@ -101,25 +101,39 @@ YAPI void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* ir
  */
 YAPI b8 material_system_apply_instance(MATERIAL* m, b8 needs_update);
 
+/** @brief Changes when MATERIAL.move_max of some material does, and with it the boxes of what is drawn with it. */
+u64 material_system_moves_revision_get(void);
+
 /**
- * @brief Changes when something does that the holes in shadows depend on: a value, a shader, or the time if a shader uses it.
+ * @brief Changes when something does that the shadows of materials with holes or a vertex() depend on: a value or a shader.
  * Then all shadows have to be drawn again.
  */
 YAPI u64 material_system_shadow_revision_get(void);
 
-/**
- * @brief Applies what all materials with a shader have in common in shadows with holes. Its shadow shader has to be in use
- * (systems/material_shader_system.h), here and below.
- */
-b8 material_system_apply_shadow_global(u32 material_shader, const Matrice4* light_space, Vector3 view_position);
+/** @brief Whether some material has MATERIAL.has_animated_shadow. Their shadows have to be drawn again whenever the time is another one. */
+YAPI b8 material_system_has_animated_shadows(void);
+
+/** @brief Gives shaders this time instead of the real one, until it is negative. For pictures. */
+YAPI void material_system_fixed_time_set(f32 fixed_time);
 
 /**
- * @brief Applies a cutout material for drawing the shadow of an object.
- * @param to_light From the object to the light, for light_space.
+ * @brief Applies what all materials with a shader have in common in shadows that need it. material_shadow_shader_get() of it
+ * and the variant (systems/material_shader_system.h) has to be in use, here and below.
+ */
+b8 material_system_apply_shadow_global(u32 material_shader, u32 variant, const Matrice4* light_space, Vector3 view_position);
+
+/**
+ * @brief Applies a material with material_has_own_shadow() for drawing the shadow of an object.
+ * @param to_light To light_space: from the object, or from the world if the material has a vertex().
  * @param model From the object to the world.
  * @return False if that failed, and the caster can't be drawn.
  */
 b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number, const Matrice4* to_light, const Matrice4* model);
+
+/** @brief Applies what all materials with this shader have in common for picking. The shader has to be in use, here and below. */
+b8 material_system_apply_pick_global(u32 material_shader, const Matrice4* projection, const Matrice4* view);
+/** @brief Applies a material with a vertex() for picking an object. False if that isn't possible. */
+b8 material_system_apply_pick(MATERIAL* m, u64 renderer_frame_number, const Matrice4* model, Vector3 id_color);
 
 /**
  * @brief Applies local-level material data (typically just model matrix).

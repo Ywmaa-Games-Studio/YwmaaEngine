@@ -4,6 +4,7 @@
 #include "core/ystring.h"
 
 #define SHADER_PREPROCESSOR_MAX_DEPTH 16
+#define SHADER_PREPROCESSOR_NAMES_MAX 256
 
 static b8 is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r';
@@ -42,11 +43,38 @@ static b8 is_defined(const char* name, const char* end, const char* defined_name
     return false;
 }
 
+// Adds the name at [name, end) to `names`. False if there is none or no room for it.
+static b8 name_add(const char* name, const char* end, char names[SHADER_PREPROCESSOR_NAMES_MAX]) {
+    u64 length = 0, used = string_length(names);
+    while (name + length < end && !is_space(name[length]) && name[length] != '/') {
+        ++length;
+    }
+    const char* rest = name + length;
+    while (rest < end && is_space(*rest)) {
+        ++rest;
+    }
+    if (length == 0 || used + length + 2 > SHADER_PREPROCESSOR_NAMES_MAX || (rest < end && *rest != '/')) {
+        return false;
+    }
+    names[used++] = ' ';
+    for (u64 i = 0; i < length; ++i) {
+        names[used + i] = name[i];
+    }
+    names[used + length] = 0;
+    return true;
+}
+
 b8 shader_preprocess(char* source, u64 size, const char* defined_names) {
     b8 active[SHADER_PREPROCESSOR_MAX_DEPTH + 1] = {true};
     b8 has_else[SHADER_PREPROCESSOR_MAX_DEPTH + 1] = {false};
     u32 depth = 0;
     u32 line_number = 1;
+    char names[SHADER_PREPROCESSOR_NAMES_MAX] = {0};
+    if (string_length(defined_names) >= sizeof(names)) {
+        PRINT_ERROR("A shader has too many defined names: '%s'.", defined_names);
+        return false;
+    }
+    string_ncopy(names, defined_names, sizeof(names) - 1);
 
     char* source_end = source + size;
     for (char* line = source; line < source_end; ++line_number) {
@@ -72,7 +100,7 @@ b8 shader_preprocess(char* source, u64 size, const char* defined_names) {
                     PRINT_ERROR("Shader line %u: #ifdef nested too deep.", line_number);
                     return false;
                 }
-                b8 defined = is_defined(rest, end, defined_names);
+                b8 defined = is_defined(rest, end, names);
                 ++depth;
                 active[depth] = active[depth - 1] && defined;
                 has_else[depth] = false;
@@ -89,8 +117,16 @@ b8 shader_preprocess(char* source, u64 size, const char* defined_names) {
                     return false;
                 }
                 --depth;
+            } else if ((rest = match_word(text, end, "#define"))) {
+                while (rest < end && is_space(*rest)) {
+                    ++rest;
+                }
+                if (active[depth] && !name_add(rest, end, names)) {
+                    PRINT_ERROR("Shader line %u: #define needs one name without a value, and there can't be many.", line_number);
+                    return false;
+                }
             } else {
-                PRINT_ERROR("Shader line %u: only #ifdef, #else and #endif are supported.", line_number);
+                PRINT_ERROR("Shader line %u: only #ifdef, #else, #endif and #define are supported.", line_number);
                 return false;
             }
         }

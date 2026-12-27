@@ -2,6 +2,7 @@
 // Used by WebGPU, by Vulkan's per-object path (VULKAN) and by Vulkan's bindless multi-draw path (VULKAN MDI).
 // How a surface looks, and how light falls on it, comes from its material's own file and from light_*.wgsl. The engine puts
 // them in at "@material" (material_shader.h).
+// MOVES: the material has a vertex(), which the engine's material_move() calls.
 // Variants for some materials only: CUTOUT throws pixels away, DOUBLE_SIDED is also drawn from behind.
 // MULTIVIEW, here and in other shaders: both XR eyes are drawn at once, and view_index says which one it is.
 
@@ -386,6 +387,19 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let view = global_ubo.view;
     let view_position = global_ubo.view_position;
 #endif
+#ifdef MOVES
+#ifdef MDI
+    let moved = material_move(in, model, material_load(out.material), global_ubo.time);
+#else
+    let moved = material_move(in, model, material_load(), global_ubo.time);
+#endif
+    out.position = projection * view * vec4f(moved.position, 1.0);
+    out.tex_coord = moved.uv;
+    out.color = moved.color;
+    out.frag_position = moved.position;
+    out.normal = normal_or_up(moved.normal);
+    out.tangent = normal_or(moved.tangent, vec3f(1.0, 0.0, 0.0));
+#else
 	out.position = projection * view * model * vec4f(in.position, 1.0);
 
     out.tex_coord = in.texcoord;
@@ -401,6 +415,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     );
     out.normal = normalize(m3_model * in.normal);
 	out.tangent = normalize(m3_model * in.tangent);
+#endif
 
 	out.ambient = global_ubo.ambient_color;
     out.view_position = view_position;

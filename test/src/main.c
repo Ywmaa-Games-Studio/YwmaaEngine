@@ -77,6 +77,7 @@
 #include "renderer/material_shader_tests.h"
 #include "renderer/debug_lines_tests.h"
 #include "renderer/render_commands_tests.h"
+#include "renderer/shader_cache_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
 #include "resources/texture_compress_tests.h"
@@ -186,6 +187,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(debug_lines_register_tests);
     test_manager_group(render_commands_register_tests);
     test_manager_group(ambient_occlusion_register_tests);
+    test_manager_group(shader_cache_register_tests);
     test_manager_group(shader_preprocessor_register_tests);
     test_manager_group(image_mips_register_tests);
     test_manager_group(texture_compress_register_tests);

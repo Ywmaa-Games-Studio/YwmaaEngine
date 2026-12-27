@@ -96,6 +96,11 @@ b8 game_world_load_main(TESTBED_GAME_STATE* state) {
         game_world_looks_place(&state->world, position, 0.0f, 1.0f);
         camera_position_set(state->world_camera, (Vector3){{{position.x, position.y + 2.2f, position.z + 9.0f}}});
         camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-8.0f), 0.0f, 0.0f}}});
+    } else if (engine_flag_demo_get()) {
+        const Vector3 position = {{{-88.0f, 40.0f, 60.0f}}};
+        game_world_flags_place(&state->world, position, 0.0f, 1.0f);
+        camera_position_set(state->world_camera, (Vector3){{{position.x, position.y + 2.0f, position.z + 8.0f}}});
+        camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-4.0f), 0.0f, 0.0f}}});
     }
     return true;
 }
@@ -242,6 +247,33 @@ void game_world_looks_remove(GAME_WORLD* world) {
     if (!world->tree || !entity_handle_is_valid(world->looks)) return;
     yworld_despawn(world->tree->world, world->looks);
     world->looks = ENTITY_HANDLE_INVALID;
+}
+
+void game_world_flags_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale) {
+    static const char* const materials[] = {"flag", "flag_holes"};
+    if (!world->tree || entity_handle_is_valid(world->flags)) return;
+    SCENE_TREE* tree = world->tree;
+    TRANSFORM_COMP place = place_make(position, (Vector3){{{scale, scale, scale}}});
+    place.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(yaw_deg), false);
+    world->flags = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("flags")}}, {tree->transform, &place}, {tree->world_transform, 0}}, 3);
+    ENTITY_HANDLE parts[6];
+    parts[0] = mesh_spawn(tree, "flags_floor", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, -0.1f, 0.0f}}}, (Vector3){{{9.0f, 0.2f, 3.6f}}}));
+    // The sun is behind someone who looks at them, so this is where the shadows are.
+    parts[1] = mesh_spawn(tree, "flags_wall", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, 1.7f, -1.7f}}}, (Vector3){{{9.0f, 3.4f, 0.2f}}}));
+    for (u32 i = 0; i < 2; ++i) {
+        const f32 x = -3.4f + 4.0f * (f32)i;
+        parts[2 + i] = mesh_spawn(tree, "flags_pole", SCENE_BOX_MESH, place_make((Vector3){{{x - 0.03f, 1.6f, 0.0f}}}, (Vector3){{{0.06f, 3.2f, 0.06f}}}));
+        parts[4 + i] = mesh_spawn(tree, materials[i], model_find("flag"), place_make((Vector3){{{x, 2.2f, 0.0f}}}, Vector3_one()));
+        game_world_material_set(world, parts[4 + i], materials[i]);
+    }
+    for (u32 i = 0; i < 4; ++i) game_world_material_set(world, parts[i], "look_floor");
+    for (u32 i = 0; i < 6; ++i) scene_tree_parent_set(tree, parts[i], world->flags);
+}
+
+void game_world_flags_remove(GAME_WORLD* world) {
+    if (!world->tree || !entity_handle_is_valid(world->flags)) return;
+    yworld_despawn(world->tree->world, world->flags);
+    world->flags = ENTITY_HANDLE_INVALID;
 }
 
 static void point_light_1_animate(GAME_WORLD* world, f32 time) {

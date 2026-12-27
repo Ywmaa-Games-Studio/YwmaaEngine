@@ -4,6 +4,8 @@
 #include "defines.h"
 #include "core/asserts.h"
 #include "core/logger.h"
+#include "renderer/shader_cache.h"
+#include "systems/job_system.h"
 #include "renderer/renderer_types.inl"
 #include "memory/freelist.h"
 #include "data_structures/hashtable.h"
@@ -468,7 +470,27 @@ typedef struct VULKAN_RETIRED {
     u64 submission;             // the last one that can use it
 } VULKAN_RETIRED;
 
+// What was made of shaders, now and in earlier starts. See vulkan_shader_cache.h.
+typedef struct VULKAN_SHADER_CACHE {
+    // For all pipelines. May be 0.
+    VkPipelineCache pipelines;
+    SHADER_CACHE_DEVICE device;
+    // What is in the file.
+    CONTENT_HASH kept;
+    u64 loaded_size;
+    // A job that writes the file.
+    YJOB_COUNTER saving;
+    f64 last_change;
+    b8 has_changed;
+    b8 has_new_spirv;
+    // Since the start.
+    u32 spirv_made, spirv_loaded, pipelines_made;
+    f64 spirv_seconds, pipeline_seconds;
+} VULKAN_SHADER_CACHE;
+
 typedef struct VULKAN_CONTEXT {
+    VULKAN_SHADER_CACHE shader_cache;
+
     // The framebuffer's current width.
     u32 framebuffer_width;
 

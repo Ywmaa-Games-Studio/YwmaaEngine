@@ -5,7 +5,7 @@
 #include "renderer/shader_source.h"
 
 // The shaders of materials: each is an author's file (renderer/material_shader.h), compiled into the engine's shaders for
-// the world and for shadows with holes. Materials with the same file and look share one. The built-in one with its usual look
+// the world, for shadows that need it (material_has_own_shadow()), and for picking if it has a vertex(). Materials with the same file and look share one. The built-in one with its usual look
 // is always there.
 //
 // A shader that is new or has changed gets a new version, which is only used once all of it works. Until then, and if it
@@ -18,32 +18,53 @@
 /** @brief For the built-in shader with another look. */
 #define MATERIAL_SHADER_BUILTIN_PATH "shaders/builtin.y_shader.wgsl"
 
-/** @brief Where shader.builtin.shadow_cutout has its uniforms. The same for all materials. */
-typedef struct MATERIAL_SHADOW_LOCATIONS {
+/** @brief Draws the shadows of a shader's materials one by one: shader.builtin.shadow_cutout or shadow_moved. */
+typedef struct MATERIAL_SHADOW_SHADER {
+    /** @brief In the shader system. INVALID_ID if none was needed yet. */
+    u32 id;
     u16 light_space, view_position, time;
     u16 model, world;
-} MATERIAL_SHADOW_LOCATIONS;
+    /** @brief Of the author's values. The textures follow. */
+    u16 values;
+} MATERIAL_SHADOW_SHADER;
+
+/** @brief Draws objects with a vertex() for picking: shader.builtin.worldpick_moved. */
+typedef struct MATERIAL_PICK_SHADER {
+    /** @brief In the shader system. INVALID_ID if there is none. */
+    u32 id;
+    u16 projection, view, time;
+    u16 model, id_color;
+    u16 values;
+} MATERIAL_PICK_SHADER;
 
 typedef struct MATERIAL_SHADER_VERSION {
     MATERIAL_SHADER_INFO info;
-    /** @brief The WGSL, for shader_source_load(). The one for shadows is only compiled if a material has holes. */
+    /** @brief The WGSL, for shader_source_load(). The one for shadows is only compiled if a material needs it. */
     char world_source[SHADER_SOURCE_NAME_MAX];
     char shadow_source[SHADER_SOURCE_NAME_MAX];
+    /** @brief Empty without a vertex(). */
+    char pick_source[SHADER_SOURCE_NAME_MAX];
     /** @brief In the shader system. For draws one by one. */
     u32 world_shader;
-    /** @brief The same for shadows with holes. INVALID_ID if none was needed yet. */
-    u32 shadow_shader;
-    // Of the author's values. The textures follow.
+    /** @brief Of the author's values. The textures follow. */
     u16 world_values_location;
-    u16 shadow_values_location;
-    MATERIAL_SHADOW_LOCATIONS shadow_locations;
+    /** @brief [1] is for materials with holes, [0] for those that only have a vertex(). */
+    MATERIAL_SHADOW_SHADER shadows[2];
+    MATERIAL_PICK_SHADER pick;
 } MATERIAL_SHADER_VERSION;
+
+/** @brief What a material's own shadow is drawn with. */
+YINLINE const MATERIAL_SHADOW_SHADER* material_shadow_shader_get(const MATERIAL_SHADER_VERSION* version, u32 variant) {
+    return &version->shadows[(variant & SHADER_VARIANT_CUTOUT) ? 1 : 0];
+}
 
 /**
  * @brief Loads the built-in shader. The world's view calls this before there are materials.
  * @param shadow_pass 0 if there are no shadows.
  */
 b8 material_shaders_init(RENDERPASS* world_pass, RENDERPASS* shadow_pass);
+/** @brief The view that finds out what is under the pointer says where it draws, or 0 when it is gone. */
+void material_shaders_pick_pass_set(RENDERPASS* pick_pass);
 /** @brief The material system calls this after its materials are gone. */
 void material_shaders_shutdown(void);
 

@@ -17,10 +17,10 @@
 // The shaders have this number written in them as well.
 #define GPU_CULL_MAX_OBJECTS 4096u
 // Packed commands are in lists of objects that need the same pipeline: one per shader and variant for the camera. Shadow
-// casters without holes all have the same one, and those with holes one per shader. These are the most there can be; all
+// casters that need nothing of their material all have the same one, and the others one per shader, with and without holes. These are the most there can be; all
 // lists that are in use follow each other, those of the camera first, then those of each cascade.
 #define GPU_CULL_CAMERA_LISTS 16u
-#define GPU_CULL_SHADOW_LISTS 4u
+#define GPU_CULL_SHADOW_LISTS 8u
 #define GPU_CULL_MAX_LISTS (GPU_CULL_CAMERA_LISTS + (GPU_CULL_MAX_VIEWS - 1u) * GPU_CULL_SHADOW_LISTS)
 
 /** @brief The first list of a view. */
@@ -48,7 +48,7 @@ typedef struct GPU_CULL_OBJECT {
     u32 pad1;
 } GPU_CULL_OBJECT;
 
-/** @brief What the culling shader leaves for the packing shader, and how many commands that one wrote (16512 bytes). */
+/** @brief What the culling shader leaves for the packing shader, and how many commands that one wrote (24768 bytes). */
 typedef struct GPU_CULL_VISIBILITY {
     u32 draw_counts[GPU_CULL_MAX_LISTS];                      // per list
     u32 bits[GPU_CULL_MAX_LISTS][GPU_CULL_MAX_OBJECTS / 32];  // one bit per object
@@ -74,7 +74,7 @@ typedef struct GPU_CULL_LIST {
     u32 unused[2];
 } GPU_CULL_LIST;
 
-/** @brief Input for culling all objects against all views in one dispatch (1168 bytes). */
+/** @brief Input for culling all objects against all views in one dispatch (1424 bytes). */
 typedef struct GPU_CULL_UNIFORM {
     u32 object_count;
     u32 view_count;

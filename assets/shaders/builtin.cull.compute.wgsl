@@ -6,7 +6,7 @@ const MAX_VIEWS: u32 = 5u;
 const OBJECT_FLAG_CAMERA: u32 = 1u;
 const OBJECT_FLAG_SHADOW: u32 = 2u;
 // As in gpu_driven.h: objects that need the same pipeline are in one list.
-const MAX_LISTS: u32 = 32u;
+const MAX_LISTS: u32 = 48u;
 
 struct CullList {
     first: u32,  // Command.
@@ -48,7 +48,7 @@ struct CullObject {
 // Matches GPU_CULL_VISIBILITY.
 struct Visibility {
     draw_counts: array<u32, MAX_LISTS>,
-    bits: array<u32, 4096>,  // 128 words per list, one bit per object.
+    bits: array<u32, 6144>,  // 128 words per list, one bit per object.
 };
 
 struct DrawIndexedIndirectCommand {
@@ -66,7 +66,7 @@ struct DrawIndexedIndirectCommand {
 @group(0) @binding(4) var<storage, read_write> visibility: Visibility;
 
 // A workgroup handles 64 objects, so two words per list.
-var<workgroup> group_bits: array<atomic<u32>, 64>;
+var<workgroup> group_bits: array<atomic<u32>, 96>;
 
 const HIZ_MIP_OFFSETS = array<u32, 9>(
     0u, 32768u, 40960u, 43008u, 43520u, 43648u, 43680u, 43688u, 43690u
@@ -155,13 +155,20 @@ fn main(
     let view_count = min(cull.view_count, MAX_VIEWS);
     // Vulkan doesn't clear workgroup memory.
     atomicStore(&group_bits[local], 0u);
+    if (local < 32u) {
+        atomicStore(&group_bits[local + 64u], 0u);
+    }
     workgroupBarrier();
     if (idx < cull.object_count) {
         cull_object(idx, local, view_count);
     }
     workgroupBarrier();
-    if (cull.pack_commands != 0u && local < (cull.camera_list_count + (view_count - 1u) * cull.shadow_list_count) * 2u) {
-        visibility.bits[(local / 2u) * 128u + group.x * 2u + (local & 1u)] = atomicLoad(&group_bits[local]);
+    if (cull.pack_commands != 0u) {
+        // There can be more words than invocations.
+        let word_count = (cull.camera_list_count + (view_count - 1u) * cull.shadow_list_count) * 2u;
+        for (var word = local; word < word_count; word = word + 64u) {
+            visibility.bits[(word / 2u) * 128u + group.x * 2u + (word & 1u)] = atomicLoad(&group_bits[word]);
+        }
     }
 }
 
@@ -170,7 +177,7 @@ fn object_list(view: u32, flags: u32) -> u32 {
     if (view == 0u) {
         return (flags >> 2u) & 15u;
     }
-    return cull.camera_list_count + (view - 1u) * cull.shadow_list_count + ((flags >> 6u) & 3u);
+    return cull.camera_list_count + (view - 1u) * cull.shadow_list_count + ((flags >> 6u) & 7u);
 }
 
 fn cull_object(idx: u32, local: u32, view_count: u32) {

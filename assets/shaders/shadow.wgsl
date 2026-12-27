@@ -1,6 +1,8 @@
-// Shadow casters, only their depth. CUTOUT: with a pixel shader that leaves the holes of cutout materials open. Other
-// casters don't have one, because that is a lot faster. Where the holes are is up to the material's own file, which the
-// engine puts in at "@material" as in shader.wgsl.
+// Shadow casters, only their depth. Most need nothing of their material, and have no pixel shader, because that is a lot
+// faster. The others have it put in at "@material", as in shader.wgsl:
+// MATERIAL: the shader needs the material's values and textures.
+// CUTOUT, with MATERIAL: a pixel shader leaves the holes of cutout materials open.
+// MOVES, with MATERIAL: the material has a vertex(), which the engine's material_move() calls.
 
 diagnostic(off, derivative_uniformity);
 
@@ -35,14 +37,14 @@ struct draw_data {
 };
 struct push_constants {
     light_space: mat4x4<f32>,
-#ifdef CUTOUT
+#ifdef MATERIAL
     view_position: vec3f,
     time: f32,
 #endif
 };
 var<immediate> push: push_constants;
 @group(0) @binding(0) var<storage, read> draws: array<draw_data>;
-#ifdef CUTOUT
+#ifdef MATERIAL
 @group(0) @binding(1) var<storage, read> material_buffer: array<vec4u>;
 @group(1) @binding(0) var bindless_samplers: binding_array<sampler, 2048>;
 @group(1) @binding(1) var bindless_textures: binding_array<texture_2d<f32>, 2048>;
@@ -51,9 +53,18 @@ var<immediate> push: push_constants;
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) draw_id: u32) -> VertexOutput {
     var out: VertexOutput;
+#ifdef MOVES
+    let moved = material_move(in, draws[draw_id].model, material_load(draws[draw_id].material), push.time);
+    out.position = push.light_space * vec4f(moved.position, 1.0);
+#else
     out.position = push.light_space * draws[draw_id].model * vec4f(in.position, 1.0);
+#endif
 #ifdef CUTOUT
+#ifdef MOVES
+    out = surface_moved(out, moved);
+#else
     out = surface_place(out, in, draws[draw_id].model);
+#endif
     out.material = draws[draw_id].material;
 #endif
     return out;
@@ -61,7 +72,7 @@ fn vs_main(in: VertexInput, @builtin(instance_index) draw_id: u32) -> VertexOutp
 #else
 struct global_uniform_object {
     light_space: mat4x4<f32>,
-#ifdef CUTOUT
+#ifdef MATERIAL
     view_position: vec3f,
     time: f32,
 #endif
@@ -70,9 +81,9 @@ struct global_uniform_object {
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
 #ifdef VULKAN
 struct push_constants {
-    // From the object to the light.
+    // From the object to the light, or from the world with MOVES.
     model: mat4x4<f32>,
-#ifdef CUTOUT
+#ifdef MATERIAL
     // From the object to the world.
     world: mat4x4<f32>,
 #endif
@@ -80,7 +91,7 @@ struct push_constants {
 var<immediate> model_ubo: push_constants;  // Push constants.
 #endif
 
-#ifdef CUTOUT
+#ifdef MATERIAL
 struct object_uniform_object {
 #ifdef WEBGPU
     model: mat4x4<f32>,
@@ -106,6 +117,17 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 #else
     let model = object_ubo.model;
 #endif
+#ifdef MOVES
+#ifdef VULKAN
+    let moved = material_move(in, model_ubo.world, material_load(), global_ubo.time);
+#else
+    let moved = material_move(in, object_ubo.world, material_load(), global_ubo.time);
+#endif
+    out.position = global_ubo.light_space * model * vec4f(moved.position, 1.0);
+#ifdef CUTOUT
+    out = surface_moved(out, moved);
+#endif
+#else
     out.position = global_ubo.light_space * model * vec4f(in.position, 1.0);
 #ifdef CUTOUT
 #ifdef VULKAN
@@ -114,13 +136,27 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out = surface_place(out, in, object_ubo.world);
 #endif
 #endif
+#endif
     return out;
 }
 #endif
 
-#ifdef CUTOUT
+#ifdef MATERIAL
 
 // @material
+
+#ifdef CUTOUT
+#ifdef MOVES
+fn surface_moved(out: VertexOutput, moved: vertex_result) -> VertexOutput {
+    var result = out;
+    result.tex_coord = moved.uv;
+    result.world_position = moved.position;
+    result.normal = normal_or_up(moved.normal);
+    result.tangent = normal_or(moved.tangent, vec3f(1.0, 0.0, 0.0));
+    result.color = moved.color;
+    return result;
+}
+#endif
 
 fn surface_place(out: VertexOutput, in: VertexInput, model: mat4x4<f32>) -> VertexOutput {
     var result = out;
@@ -152,4 +188,5 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) {
         discard;
     }
 }
+#endif
 #endif

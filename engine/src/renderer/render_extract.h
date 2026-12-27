@@ -99,6 +99,8 @@ typedef struct RENDER_EXTRACT_MATERIAL_SNAPSHOT {
     u64 revision;
     /** @brief For the shaders of materials. */
     f32 time;
+    /** @brief Of material_system_has_animated_shadows(). */
+    b8 has_animated_shadows;
     b8 valid;
 } RENDER_EXTRACT_MATERIAL_SNAPSHOT;
 

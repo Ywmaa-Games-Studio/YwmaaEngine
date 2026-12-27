@@ -79,6 +79,15 @@ typedef enum PICTURE_CHANGE {
     // An object with each look, in the sun and in the shadow of a beam.
     PICTURE_CHANGE_LOOKS_ADDED,
     PICTURE_CHANGE_LOOKS_REMOVED,
+    // Flags that wave, one with holes. Their shader moves their vertices.
+    PICTURE_CHANGE_FLAGS_ADDED,
+    // Only the time is another one, so their shadows have to follow without anything else that changed.
+    PICTURE_CHANGE_FLAGS_WAVED,
+    PICTURE_CHANGE_FLAGS_REMOVED,
+    // A box that isn't in the picture, but its shader moves it there, where it has to be drawn and found by the pointer.
+    PICTURE_CHANGE_MOVED_ADDED,
+    // Back to where it is, by a value of its material.
+    PICTURE_CHANGE_MOVED_BACK,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
@@ -95,10 +104,11 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "looks-added", "looks-removed", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "looks-added", "looks-removed", "flags-added", "flags-waved", "flags-removed", "moved-added", "moved-back", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define HOLES_MATERIAL "pictures_holes"
 #define SHADER_MATERIAL "pictures_shader"
+#define MOVED_MATERIAL "pictures_moved"
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
 #define TRAVEL_VIEWPOINT 0
@@ -122,6 +132,10 @@ static const PICTURE_POINT points[] = {
     {"beside a small picture", {{{100, 50, 320, 180}}}, 640, 360, false},
 };
 #define POINT_COUNT (sizeof(points) / sizeof(points[0]))
+// Where the shader of PICTURE_CHANGE_MOVED_ADDED moves the box to. Only the sky is there otherwise. Not the same pixel twice:
+// nothing is looked up for a pointer that stays.
+static const PICTURE_POINT point_moved = {"a box that its shader moved there", {{{0}}}, 192, 108, true};
+static const PICTURE_POINT point_moved_back = {"the sky where a box was", {{{0}}}, 194, 108, false};
 // The answer comes a frame or two later. Until then the id is one that nothing has.
 #define HOVER_MAX_FRAMES 5
 #define HOVER_UNKNOWN 0x00FFFFFEu
@@ -143,6 +157,8 @@ typedef enum PICTURES_STEP {
     PICTURES_STEP_CHANGE_SAVE,
     PICTURES_STEP_CHANGE_LOOK_AWAY,
     PICTURES_STEP_CHANGE_SAVE_REDRAWN,
+    // Some changes also move what the pointer finds.
+    PICTURES_STEP_CHANGE_POINT,
     PICTURES_STEP_DONE,
 } PICTURES_STEP;
 
@@ -297,6 +313,19 @@ static b8 pointer_check(const TESTBED_GAME_STATE* state, const PICTURE_POINT* po
     return false;
 }
 
+static const PICTURE_POINT* change_point_get(u32 change) {
+    if (!is_picking_checked()) return 0;
+    return change == PICTURE_CHANGE_MOVED_ADDED ? &point_moved : change == PICTURE_CHANGE_MOVED_BACK ? &point_moved_back : 0;
+}
+
+static void change_next(void) {
+    if (++change_index == PICTURE_CHANGE_COUNT * CHANGE_CULLING_COUNT) {
+        quit();
+    } else {
+        step_set(PICTURES_STEP_CHANGE);
+    }
+}
+
 // Returns true if something has to load before the change can be seen.
 static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     switch (change) {
@@ -351,7 +380,26 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
         case PICTURE_CHANGE_LOOKS_REMOVED:
             game_world_looks_remove(&state->world);
             return false;
+        case PICTURE_CHANGE_FLAGS_ADDED:
+            game_world_flags_place(&state->world, (Vector3){{{-123.5f, 85.7f, 85.5f}}}, -55.0f, 1.0f);
+            return true;
+        case PICTURE_CHANGE_FLAGS_WAVED:
+            material_system_fixed_time_set(11.0f);
+            return false;
+        case PICTURE_CHANGE_FLAGS_REMOVED:
+            material_system_fixed_time_set(-1.0f);
+            game_world_flags_remove(&state->world);
+            return false;
+        case PICTURE_CHANGE_MOVED_ADDED:
+            game_world_box_place(&state->world, &state->world.pictures_box, "pictures_box", (Vector3){{{-91.0f, 87.7f, 218.7f}}}, (Vector3){{{12.0f, 12.0f, 12.0f}}});
+            game_world_material_set(&state->world, state->world.pictures_box, MOVED_MATERIAL);
+            return true;
+        case PICTURE_CHANGE_MOVED_BACK:
+            material_number_set(MOVED_MATERIAL, "distance", 0.0f);
+            return false;
         case PICTURE_CHANGE_SHADOWS_OFF:
+            material_number_set(MOVED_MATERIAL, "distance", 200.0f);
+            box_remove(state);
             shadows_set(false);
             return false;
         case PICTURE_CHANGE_SHADOWS_ON:
@@ -567,11 +615,23 @@ static void pictures_step(struct APPLICATION* game_instance) {
 
         case PICTURES_STEP_CHANGE_SAVE_REDRAWN:
             if (!renderer_picture_is_pending()) {
-                if (++change_index == PICTURE_CHANGE_COUNT * CHANGE_CULLING_COUNT) {
-                    quit();
+                const PICTURE_POINT* point = change_point_get(change);
+                if (point) {
+                    pointer_move(state, point);
+                    step_set(PICTURES_STEP_CHANGE_POINT);
                 } else {
-                    step_set(PICTURES_STEP_CHANGE);
+                    change_next();
                 }
+            }
+            break;
+
+        case PICTURES_STEP_CHANGE_POINT:
+            camera_place(state->world_camera, viewpoint);
+            if (state->hovered_object_id == HOVER_UNKNOWN && frames_since_step < HOVER_MAX_FRAMES) {
+                break;
+            }
+            if (pointer_check(state, change_point_get(change))) {
+                change_next();
             }
             break;
 

@@ -46,13 +46,14 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/gpu_driven.c` | Compute culling |
 | `engine/src/systems/material_system.c`, `engine/src/renderer/material_buffer.c` | Materials, and the buffer with the values of all of them |
 | `engine/src/renderer/material_shader.c`, `engine/src/systems/material_shader_system.c` | Shaders of materials: reading an author's file and putting it into the engine's shaders; loading, replacing and the fallback |
+| `engine/src/renderer/shader_cache.c`, `vulkan_shader_cache.c` | SPIR-V and Vulkan's pipelines from earlier starts, in `.ywmaa/cache/shaders` |
 | `engine/src/renderer/shader_source.c` | Text of generated shaders, and errors with the author's lines |
 | `engine/src/systems/animation_system.c` | Skeletal animation: sampling, blending and joint matrices on the CPU |
 | `engine/src/renderer/skinning.c`, `builtin.skinning.compute.wgsl` | Bends skinned meshes on the GPU, boxes around their poses |
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
 | `vulkan_renderer/src/renderer/vulkan/` | `vulkan_backend.c`, `vulkan_mdi.c` (multi-draw), `vulkan_upload.c`, `vulkan_timing.c` (GPU times), `vulkan_xr.c` (VR) |
 | `webgpu_renderer/src/renderer/webgpu/webgpu_backend.c` | WebGPU backend |
-| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT`, and the world also `DOUBLE_SIDED`. An author's file goes in at the `// @material` line |
+| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT` and `MOVES` (the material has a `vertex()`), and the world also `DOUBLE_SIDED`. An author's file goes in at the `// @material` line |
 | `assets/shaders/material_common.wgsl`, `builtin.y_shader.wgsl` | What an author's functions can use, and the built-in material |
 | `assets/shaders/light_*.wgsl` | The ready-made looks: how light falls on a material |
 | `builtin.cull.compute.wgsl`, `builtin.cull_pack.compute.wgsl` | GPU culling: what is visible, then one list of draws per pipeline |
@@ -105,6 +106,9 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--look-demo` adds a duck with each look beside the building and starts in front of them. `--look=toon` (or `blinn_phong`, `unlit`) gives that look to all materials with the built-in shader that don't choose one, for measuring. On Android: `--es look_demo 1` and `--es look toon`.
+- `--flag-demo` puts two waving flags with their shadows in front of the start position. On Android: `--es flag_demo 1`.
+- `--clear-shader-cache` starts as if for the first time: all shaders are made again. On Android: `--es clear_shader_cache 1`. `[PERF] start` has the time until the first frame, and `[PERF] shaders` how many were made and loaded, about 2 seconds after the last one. Drivers keep shaders of their own too; on NVIDIA, `__GL_SHADER_DISK_CACHE=0` turns that off.
+- `gpu_ms` in the `[PERF]` line is of the last frame only and jumps by 15% when the GPU has little to do. Compare several runs.
 - `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are made by the asset cooker in `.ywmaa/cache/assets`, which can be deleted. Builds with `-Druntime-importers=false` have only those, so this shows no textures there.
 - `--fxaa` smooths edges. On Android: `--es fxaa 1`. `aa=` in the `[PERF]` line says whether it is on.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high), 2 (medium) if not given. On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
@@ -122,11 +126,16 @@ Each step should fit in one session. Finished steps are removed, and the others 
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
-- **Its steps 1 to 4 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)); then shaders by authors with `fragment()` ([history](renderer-history.md#custom-fragment)); then looks: realistic, toon, Blinn-Phong, unlit and an author's own ([history](renderer-history.md#light-and-ambient)).
-- **Next is its step 5: `vertex()` and caching.** An author's `vertex()` moves vertices, for wind and waves, also in shadows and picking. SPIR-V goes into `.ywmaa/cache/`, and Vulkan gets a pipeline cache file.
-- **Watch out:** culling and the shadow cache only know where a mesh is without `vertex()`, so a material has to say how far it moves things, and a shadow with moving vertices is never up to date.
-- **Files:** `material_shader.c`, `material_shader_system.c`, `shader.wgsl`, `shadow.wgsl`, `worldpick_shader.wgsl`, `render_view_world.c`, `shadow_map.c`, `vulkan_backend.c`, `vulkan_mdi.c`.
-- **Done when:** a flag waves in the wind with a fitting shadow, on both backends and in VR, Sponza is not slower, and the second start makes no SPIR-V.
+- **Its steps 1 to 5 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)); then shaders by authors with `fragment()` ([history](renderer-history.md#custom-fragment)); then looks: realistic, toon, Blinn-Phong, unlit and an author's own ([history](renderer-history.md#light-and-ambient)); then `vertex()`, and shaders that are kept for the next start ([history](renderer-history.md#vertex-and-kept-shaders)).
+- **Still to measure and look at on the phone and the Quest,** because neither was ready when step 5 was built (2026-12-27; the Quest waited for its power button). The builds for both pass.
+  - **Sponza, old and new in turns:** `686f6b0` against the commit of step 5, as under [Benchmark](#build-test-benchmark), the phone also with `--es renderer WEBGPU`. It must not be slower. On the PC it isn't.
+  - **The start:** once with `--es clear_shader_cache 1`, then without. `[PERF] shaders` has to say `made=0` the second time, and `[PERF] start` tells the time.
+  - **The flags,** `--es flag_demo 1 --es load_scene 1`: they wave without tearing at the edges, their shadows on the wall move with them and have the same holes, both eyes show the same, and nothing disappears at the edge of the view when the head turns.
+- **Next is its step 6: outlines and looks for the whole picture.** Outlines per material, such as for toon, and an author's own full-screen passes.
+- **To decide first:** how outlines are drawn (the mesh once more, a bit larger and from behind, or found in the depth and normals of the finished picture), and where an author's full-screen passes go: before or after bloom and tonemapping, and in which order.
+- **Watch out:** a second draw per object costs phones and headsets the most; an outline that is made larger in `vertex()` also has to be known to culling (`@move_max`); a full-screen pass that reads neighboring pixels can't stay in tile memory.
+- **Files:** `material_shader.c`, `material_shader_system.c`, `render_view_world.c`, `renderer_frontend.c`, `render_graph.c`, `tonemap.wgsl`.
+- **Done when:** a toon object has an outline that follows its `vertex()`, and an author's pass changes the whole picture, on both backends and in VR, and Sponza without them is not slower.
 
 ### 6. Compressed textures: size of Android apps
 Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)). `-Druntime-importers=false` leaves the images out: 231 instead of 445 MB for the testbed ([history](assets-history.md#step-3-part-2-cooked-textures-memory-footprints-and-builds-without-importers-2026-12-26)).
@@ -170,6 +179,9 @@ Cameras draw into textures ([history](renderer-history.md#cameras-that-draw-into
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
 - **Sponza's plants and chains are drawn as *blend*,** as before, because their textures have an alpha channel. Cutout would sort them right and give their shadows holes, but changes the pictures.
+- **Generated tangents are turned around** where the texture isn't mirrored (`geometry_generate_tangents` multiplies the direction with the handedness), so bumps of normal maps probably look like dents there. Found with the flag, from before it. Fixing it changes the pictures, and all models have to be cooked again (`ASSET_COOKED_VERSION`).
+- **The pointer doesn't notice what moves under it:** picking only looks again when the pointer moves.
+- **Validation at the end of a Debug run on Vulkan:** `vkDestroyPipeline` says 1 or 2 pipelines are still in use. It was there before and does no harm that was seen.
 - **Tonemapping as a subpass (low priority):** see "Tried" below.
 
 ## Renderer Backlog
@@ -246,7 +258,6 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Meshlets, chosen automatically from the scene analysis. Needs mesh shaders or a compute version
 - Drawing depth first to avoid shading hidden pixels **(G)**. Not expected to help on phones; measure
 - Variable shading rate outside VR **(G)**
-- Saved Vulkan pipelines and SPIR-V, for faster starts and fewer hitches **(G)**
 - Preparing shaders before they are first seen **(G)**
 - Loading textures and meshes when needed, and staying within the GPU's memory **(G for textures)**
 - Compute work next to drawing (async compute)
@@ -304,8 +315,10 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **`apksigner`:** two at the same time can crash.
 - **After changes to how models are read or cooked**, raise the importer's `version` or `ASSET_COOKED_VERSION`, so that all models are cooked again.
 - **A change that shadows depend on** (`alpha_cutoff`, the color's alpha, cutout itself) has to raise `material_system_shadow_revision_get()`, or the shadow cache shows the old one.
+- **A material with a `vertex()` and the time** draws the shadow cascades it is in anew in every frame. Without the time (`in.time`), its shadows are kept like others.
+- **A model's generated tangents can point against the texture's x direction,** see "Smaller items". In a `vertex()`, don't rely on their direction.
 - **A shader with another look counts as another shader,** here and in the next point.
-- **More than 16 pairs of shader and variant in one scene,** or more than 3 shaders with holes, are drawn one by one instead of with multi-draw (`GPU_CULL_CAMERA_LISTS`, `GPU_CULL_SHADOW_LISTS`). A warning says so.
+- **More than 16 pairs of shader and variant in one scene,** or more than 7 kinds of shadows (shaders with holes or a `vertex()`), are drawn one by one instead of with multi-draw (`GPU_CULL_CAMERA_LISTS`, `GPU_CULL_SHADOW_LISTS`). A warning says so.
 - **An array in workgroup memory** must not have the same type and length as one in a storage buffer: `naga` then makes SPIR-V that the validation layer rejects.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
 - **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. If it shows "Press the power button to enable cameras and microphones", no VR app starts until someone presses it. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.

@@ -11,6 +11,9 @@
 
 #define FRAGMENT "fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {}"
 
+#define VERTEX "fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {}"
+#define STRENGTH "struct material_values {\n  strength: f32,\n  way: vec3f,\n}\n"
+
 static const char* const water =
     "// struct material_values { old: f32 }\n"
     "struct material_values {\n"
@@ -100,6 +103,26 @@ static u8 test_material_shader_mistakes(void) {
         {FRAGMENT "\nfn light(l: light_input, s: surface, x: f32) -> vec3f {}", "2:"},
         {FRAGMENT "\nfn light(l: light_input, s: surface, m: material_values, x: f32) -> vec3f {}", "2:"},
         {FRAGMENT "\n\nfn ambient(a: light_input, s: surface) -> vec3f {}", "3: it has to be 'fn ambient(a: ambient_input, s: surface) -> vec3f'"},
+        // Without a limit, culling couldn't know where things are.
+        {FRAGMENT "\n" VERTEX, "2: vertex() needs a line that says how far it moves things at most, in meters: '// @move_max 0.5'"},
+        {"\n// @move_max 1\n" FRAGMENT, "2: @move_max is for vertex(), which isn't there"},
+        {STRENGTH "// @move_max force\n" FRAGMENT VERTEX, "5: @move_max: there is no value 'force'"},
+        {STRENGTH "// @move_max way\n" FRAGMENT VERTEX, "5: @move_max: 'way' has to be a f32"},
+        {STRENGTH "// @move_max strength * strength\n" FRAGMENT VERTEX, "5: @move_max can have one value and one number"},
+        {STRENGTH "// @move_max strength * 2 * 2\n" FRAGMENT VERTEX, "5: @move_max can have one value and one number"},
+        {STRENGTH "// @move_max strength + 1\n" FRAGMENT VERTEX, "5: @move_max can have one value and one number"},
+        {STRENGTH "// @move_max strength *\n" FRAGMENT VERTEX, "5: @move_max says how far"},
+        {"// @move_max\n" FRAGMENT VERTEX, "1: @move_max says how far"},
+        {"// @move_max 0\n" FRAGMENT VERTEX, "1: @move_max needs a number above 0"},
+        {"// @move_max -2\n" FRAGMENT VERTEX, "1: @move_max needs a number above 0"},
+        {"// @move_max nan\n" FRAGMENT VERTEX, "1: @move_max: there is no value 'nan'"},
+        {"// @move_max 1\n// @move_max 2\n" FRAGMENT VERTEX, "2: there are two @move_max lines"},
+        {"// @move_max 1\n" FRAGMENT "\nfn vertex(in: vertex_input) -> vec3f {}", "3: it has to be 'fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>)'"},
+        {"// @move_max 1\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values, v: ptr<function, surface>) {}", "3: it has to be"},
+        {"// @move_max 1\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) -> f32 {}", "3: it has to be"},
+        {"// @move_max 1\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values", "3: it has to be"},
+        {"// @move_max 1\n// @texture wind: data\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {\n  if (true) {}\n  let a = sample_wind(in.uv);\n}",
+         "6: vertex() can't find out how much detail it needs, so it has to say it: sample_wind_level(uv, 0.0)"},
     };
     MATERIAL_SHADER_INFO info;
     char error[MATERIAL_SHADER_ERROR_MAX];
@@ -108,6 +131,66 @@ static u8 test_material_shader_mistakes(void) {
         if (!is_right) PRINT_ERROR("Mistake %u gives '%s', not '%s'.", i, error, wrong[i][1]);
         expect_to_be_true(is_right);
     }
+    return true;
+}
+
+// How far vertex() can go, from the values of a material.
+static u8 test_material_shader_move_max(void) {
+    static const struct {
+        const char* line;
+        f32 strength, expected;
+    } cases[] = {{"// @move_max 0.5\n", 3.0f, 0.5f}, {"//@move_max strength\n", 3.0f, 3.0f}, {"// @move_max strength * 2\r\n", -1.5f, 3.0f}, {"// @move_max 0.25*strength  \n", 2.0f, 0.5f}, {"// @move_max strength\n", 0.0f, 0.0f}};
+    MATERIAL_SHADER_INFO info;
+    char error[MATERIAL_SHADER_ERROR_MAX];
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char author[1024];
+        snprintf(author, sizeof(author), "struct material_values { other: vec4f, strength: f32 }\n%s" FRAGMENT "\n" VERTEX, cases[i].line);
+        const b8 is_right = material_shader_parse(author, &info, error);
+        if (!is_right) PRINT_ERROR("Case %u: %s", i, error);
+        expect_to_be_true(is_right && info.has_vertex);
+        f32 data[8] = {9.0f, 9.0f, 9.0f, 9.0f, cases[i].strength};
+        expect_float_to_be(cases[i].expected, material_shader_move_max(&info, data));
+    }
+    expect_to_be_true(material_shader_parse(FRAGMENT, &info, error));
+    expect_to_be_false(info.has_vertex);
+    expect_float_to_be(0.0f, material_shader_move_max(&info, 0));
+    return true;
+}
+
+// The engine's shaders only get what vertex() needs if there is one.
+static u8 test_material_shader_vertex_assembly(void) {
+    MATERIAL_SHADER_INFO info;
+    char error[MATERIAL_SHADER_ERROR_MAX];
+    SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+    u32 part_count = 0;
+    MATERIAL_SHADER_FILES files = {.engine = {"t", "first\n// @material\nlast\n"}, .common = {"c", "common\n"}, .author = {"flag", "// @move_max strength * 2\nstruct material_values { strength: f32 }\n" FRAGMENT "\n" VERTEX "\nwrong\n"}};
+    expect_to_be_true(material_shader_parse(files.author.text, &info, error));
+    char* text = material_shader_assemble(&info, &files, 0, parts, &part_count);
+    expect_should_be(6, part_count);
+    expect_to_be_true(strncmp(text, "#define MOVES\nfirst\n", 20) == 0);
+    expect_to_be_true(strstr(text, "fn material_move(in: VertexInput") != 0);
+    expect_to_be_true(strstr(text, "let most = abs(m.strength) * f32(2);") != 0);
+    // The line in front doesn't put off those of the files.
+    static const struct {
+        const char* line;
+        const char* expected;
+    } lines[] = {{"first\n", "t:1:5"}, {"wrong\n", "flag:5:5"}, {"last\n", "t:3:5"}};
+    for (u32 i = 0; i < 3; ++i) {
+        u32 line = 1;
+        for (const char* c = text; c < strstr(text, lines[i].line); ++c) line += *c == '\n';
+        char message[64];
+        snprintf(message, sizeof(message), "wgsl:%u:5\n", line);
+        char* translated = shader_source_error_translate(parts, part_count, message);
+        expect_to_be_true(strstr(translated, lines[i].expected) != 0);
+        yfree(translated);
+    }
+    yfree(text);
+
+    files.author.text = FRAGMENT;
+    expect_to_be_true(material_shader_parse(files.author.text, &info, error));
+    text = material_shader_assemble(&info, &files, 0, parts, &part_count);
+    expect_to_be_true(strncmp(text, "first\n", 6) == 0 && strstr(text, "MOVES") == 0 && strstr(text, "material_move") == 0);
+    yfree(text);
     return true;
 }
 
@@ -238,6 +321,8 @@ static u8 test_material_shader_looks(void) {
 void material_shader_register_tests(void) {
     test_manager_register_test(test_material_shader_values, "Material shaders: where values are, and their defaults");
     test_manager_register_test(test_material_shader_mistakes, "Material shaders: mistakes have the author's line");
+    test_manager_register_test(test_material_shader_move_max, "Material shaders: how far vertex() can move things");
+    test_manager_register_test(test_material_shader_vertex_assembly, "Material shaders: vertex() only costs those that have one");
     test_manager_register_test(test_material_shader_assembly, "Material shaders: what the engine writes, and lines of errors in it");
     test_manager_register_test(test_material_shader_looks, "Material shaders: which light() and ambient() they get");
     test_manager_register_test(test_material_shader_empty, "Material shaders: without values and textures");

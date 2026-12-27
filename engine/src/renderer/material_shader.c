@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-STATIC_ASSERT(5 + MATERIAL_LOOK_COUNT - 1 <= SHADER_SOURCE_MAX_PARTS, "A material's shader has more parts than a source can.");
+STATIC_ASSERT(6 + MATERIAL_LOOK_COUNT - 1 <= SHADER_SOURCE_MAX_PARTS, "A material's shader has more parts than a source can.");
 
 static const char* const look_names[MATERIAL_LOOK_COUNT] = {"", "pbr", "toon", "blinn_phong", "unlit"};
 
@@ -278,7 +278,120 @@ static b8 look_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
     return info->look != MATERIAL_LOOK_OF_SHADER || fail(parser, at, "there is no light '%s'. There are pbr, toon, blinn_phong and unlit", name);
 }
 
-// Lines of their own: "// @texture name: kind" and "// @light look".
+// "ptr<function,surface>", without spaces. Returns where it ends.
+static u64 type_text_read(const char* code, u64 at, const char* ends, char out_type[64]) {
+    u32 length = 0, depth = 0;
+    for (; code[at] && (depth > 0 || !strchr(ends, code[at])); ++at) {
+        if (code[at] == '<') ++depth;
+        if (code[at] == '>' && depth > 0) --depth;
+        if (!isspace((unsigned char)code[at]) && length < 63) out_type[length++] = code[at];
+    }
+    out_type[length] = 0;
+    return at;
+}
+
+// Checks what a function takes, starting behind its name. Returns how many parameters it has, or 0 if they are others or it
+// gives something else back.
+static u32 function_check(const char* code, u64 at, const char* const* types, u32 type_count, const char* const results[2]) {
+    u32 count = 0;
+    char type[64];
+    at = spaces_skip(code, at);
+    if (code[at++] != '(') return 0;
+    while (code[at = spaces_skip(code, at)] != ')') {
+        at = spaces_skip(code, at + name_length(code + at));
+        if (code[at] != ':' || count == type_count) return 0;
+        at = type_text_read(code, at + 1, ",)", type);
+        if (!code[at] || strcmp(type, types[count++]) != 0) return 0;
+        if (code[at] == ',') ++at;
+    }
+    const u64 end = type_text_read(code, spaces_skip(code, at + 1), "{", type);
+    return code[end] && (strcmp(type, results[0]) == 0 || strcmp(type, results[1]) == 0) ? count : 0;
+}
+
+//START Movement
+// "strength", "0.5" or "strength * 2" of a "// @move_max strength * 2" line.
+static b8 move_max_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
+    const char* text = parser->text;
+    if (info->move_factor != 0.0f) return fail(parser, at, "there are two @move_max lines");
+    const u64 start = at;
+    b8 has_number = false;
+    f64 factor = 1.0;
+    for (u32 i = 0; i < 2; ++i) {
+        const u64 length = name_length(text + at);
+        if (length > 0) {
+            char name[MATERIAL_VALUE_NAME_MAX_LENGTH];
+            snprintf(name, sizeof(name), "%.*s", (i32)YMIN(length, sizeof(name) - 1), text + at);
+            const MATERIAL_SHADER_VALUE* value = material_shader_value_find(info, name);
+            if (!value) return fail(parser, at, "@move_max: there is no value '%s' in material_values", name);
+            if (value->type != MATERIAL_NUMBER_F32 || value->numbers_per_element != 1) return fail(parser, at, "@move_max: '%s' has to be a f32", name);
+            if (info->move_value != INVALID_ID) return fail(parser, at, "@move_max can have one value and one number, as in '// @move_max strength * 2'");
+            info->move_value = (u32)(value - info->values);
+            at += length;
+        } else {
+            char* end = 0;
+            factor = strtod(text + at, &end);
+            if (end == text + at || has_number) return fail(parser, start, "@move_max says how far vertex() moves things at most, in meters: '// @move_max 0.5', or with one of the values '// @move_max strength * 2'");
+            if (!(factor > 0.0 && factor < 1e6)) return fail(parser, at, "@move_max needs a number above 0");
+            has_number = true;
+            at = (u64)(end - text);
+        }
+        at = blanks_skip(text, at);
+        if (text[at] != '*' || i == 1) break;
+        at = blanks_skip(text, at + 1);
+    }
+    if (text[at] && text[at] != '\n' && text[at] != '\r') return fail(parser, at, "@move_max can have one value and one number, as in '// @move_max strength * 2'");
+    info->move_factor = (f32)factor;
+    return true;
+}
+
+// Neighboring places decide the level of a texture that sample_<name>() reads, and a vertex has none.
+static b8 vertex_textures_check(PARSER* parser, u64 at, const MATERIAL_SHADER_INFO* info) {
+    const char* code = parser->code;
+    while (code[at] && code[at] != '{') ++at;
+    u32 depth = 0;
+    for (; code[at]; ++at) {
+        if (code[at] == '{') ++depth;
+        if (code[at] == '}' && --depth == 0) break;
+        for (u32 i = 0; i < info->texture_count && code[at] == 's'; ++i) {
+            char names[2][MATERIAL_VALUE_NAME_MAX_LENGTH + 32];
+            snprintf(names[0], sizeof(names[0]), "sample_%s", info->textures[i].name);
+            snprintf(names[1], sizeof(names[1]), "sample_%s_in_branch", info->textures[i].name);
+            if (word_is(code, at, names[0]) || word_is(code, at, names[1])) {
+                return fail(parser, at, "vertex() can't find out how much detail it needs, so it has to say it: sample_%s_level(uv, 0.0)", info->textures[i].name);
+            }
+        }
+    }
+    return true;
+}
+
+static b8 vertex_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    const u64 start = words_find(parser->code, "fn", "vertex");
+    if (start == INVALID_ID_U64) {
+        // Its line was read already, so the mistake is there.
+        const char* line = info->move_factor != 0.0f ? strstr(parser->text, "@move_max") : 0;
+        return !line || fail(parser, (u64)(line - parser->text), "@move_max is for vertex(), which isn't there");
+    }
+    info->has_vertex = true;
+    const char* const types[] = {"vertex_input", "material_values", "ptr<function,vertex_result>"};
+    if (function_check(parser->code, start, types, 3, (const char* const[]){"", ""}) != 3) {
+        return fail(parser, start, "it has to be 'fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>)'");
+    }
+    if (info->move_factor == 0.0f) {
+        return fail(parser, start, "vertex() needs a line that says how far it moves things at most, in meters: '// @move_max 0.5', or with one of the values '// @move_max strength * 2'");
+    }
+    return vertex_textures_check(parser, start, info);
+}
+
+f32 material_shader_move_max(const MATERIAL_SHADER_INFO* info, const void* data) {
+    if (!info->has_vertex) return 0.0f;
+    if (info->move_value == INVALID_ID) return info->move_factor;
+    f32 value;
+    ycopy_memory(&value, (const u8*)data + info->values[info->move_value].offset, sizeof(value));
+    return yabs(value) * info->move_factor;
+}
+//END Movement
+
+// Lines of their own: "// @texture name: kind", "// @light look" and "// @move_max distance".
 static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
     static const struct {
         const char* name;
@@ -304,6 +417,10 @@ static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
             if (!look_read(parser, blanks_skip(text, word + word_length), info)) return false;
             continue;
         }
+        if (word_is(text, word, "move_max")) {
+            if (!move_max_read(parser, blanks_skip(text, word + word_length), info)) return false;
+            continue;
+        }
         if (!word_is(text, word, "texture")) return fail(parser, at, "'@%.*s' is unknown", (i32)word_length, text + word);
 
         at = blanks_skip(text, word + word_length);
@@ -327,42 +444,14 @@ static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
 }
 
 //START Light
-// "light_input", without spaces. Returns where it ends.
-static u64 type_text_read(const char* code, u64 at, const char* ends, char out_type[64]) {
-    u32 length = 0;
-    for (; code[at] && !strchr(ends, code[at]); ++at) {
-        if (!isspace((unsigned char)code[at]) && length < 63) out_type[length++] = code[at];
-    }
-    out_type[length] = 0;
-    return at;
-}
-
 // Checked here, because the engine's lines call these functions, and a compiler would name those.
 static b8 light_function_read(PARSER* parser, const char* name, const char* input_type, b8* out_exists, b8* out_takes_values) {
-    const char* code = parser->code;
-    const u64 start = words_find(code, "fn", name);
+    const u64 start = words_find(parser->code, "fn", name);
     if (start == INVALID_ID_U64) return true;
     *out_exists = true;
-    const char* const types[] = {input_type, "surface", "material_values"};
-    u32 count = 0;
-    char type[64];
-    u64 at = spaces_skip(code, start);
-    b8 is_right = code[at++] == '(';
-    while (is_right && code[at = spaces_skip(code, at)] != ')') {
-        at = spaces_skip(code, at + name_length(code + at));
-        is_right = code[at] == ':' && count < 3;
-        if (!is_right) break;
-        at = type_text_read(code, at + 1, ",)", type);
-        is_right = code[at] && strcmp(type, types[count++]) == 0;
-        if (code[at] == ',') ++at;
-    }
-    if (is_right) {
-        at = spaces_skip(code, at + 1);
-        type_text_read(code, at, "{", type);
-        is_right = count >= 2 && (strcmp(type, "->vec3f") == 0 || strcmp(type, "->vec3<f32>") == 0);
-    }
+    const u32 count = function_check(parser->code, start, (const char* const[]){input_type, "surface", "material_values"}, 3, (const char* const[]){"->vec3f", "->vec3<f32>"});
     *out_takes_values = count == 3;
-    return is_right || fail(parser, start, "it has to be 'fn %s(%c: %s, s: surface) -> vec3f', also with 'm: material_values' as the third", name, name[0], input_type);
+    return count >= 2 || fail(parser, start, "it has to be 'fn %s(%c: %s, s: surface) -> vec3f', also with 'm: material_values' as the third", name, name[0], input_type);
 }
 
 static b8 light_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
@@ -390,11 +479,11 @@ u32 material_shader_looks_needed(const MATERIAL_SHADER_INFO* info, E_MATERIAL_LO
 //END Light
 
 b8 material_shader_parse(const char* text, MATERIAL_SHADER_INFO* out_info, char* out_error) {
-    *out_info = (MATERIAL_SHADER_INFO){0};
+    *out_info = (MATERIAL_SHADER_INFO){.move_value = INVALID_ID};
     out_error[0] = 0;
     PARSER parser = {.text = text, .code = code_copy(text), .error = out_error};
 
-    b8 result = values_read(&parser, out_info) && lines_read(&parser, out_info) && light_read(&parser, out_info);
+    b8 result = values_read(&parser, out_info) && lines_read(&parser, out_info) && vertex_read(&parser, out_info) && light_read(&parser, out_info);
     static const char* const forbidden[] = {"@group", "@binding", "@vertex", "@fragment", "@compute"};
     for (u64 i = 0; result && parser.code[i]; ++i) {
         for (u32 f = 0; f < sizeof(forbidden) / sizeof(forbidden[0]) && parser.code[i] == '@'; ++f) {
@@ -583,6 +672,28 @@ static void light_calls_write(WRITER* writer, const MATERIAL_SHADER_INFO* info, 
     }
 }
 
+// What the engine's shaders call to place a vertex, see "@move_max" in material_shader.h.
+static void move_write(WRITER* writer, const MATERIAL_SHADER_INFO* info) {
+    write_format(writer, "fn material_move(in: VertexInput, model: mat4x4<f32>, m: material_values, time: f32) -> vertex_result {\n"
+                         "    let turned = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);\n"
+                         "    let position = (model * vec4f(in.position, 1.0)).xyz;\n"
+                         "    let normal = normal_or_up(turned * in.normal);\n"
+                         "    let tangent = normal_or(turned * in.tangent, vec3f(1.0, 0.0, 0.0));\n"
+                         "    var result = vertex_result(position, normal, tangent, in.texcoord, in.color);\n"
+                         "    vertex(vertex_input(position, in.position, model[3].xyz, normal, tangent, in.texcoord, in.color, time), m, &result);\n");
+    if (info->move_value == INVALID_ID) {
+        write_format(writer, "    let most = f32(%.9g);\n", info->move_factor);
+    } else {
+        write_format(writer, "    let most = abs(m.%s) * f32(%.9g);\n", info->values[info->move_value].name, info->move_factor);
+    }
+    write_format(writer, "    let way = result.position - position;\n"
+                         "    let distance = length(way);\n"
+                         "    if (distance > most) {\n"
+                         "        result.position = position + way * (most / distance);\n"
+                         "    }\n"
+                         "    return result;\n}\n");
+}
+
 static b8 has_function(const char* text, const char* name) {
     char* code = code_copy(text);
     const b8 result = words_find(code, "fn", name) != INVALID_ID_U64;
@@ -621,6 +732,10 @@ char* material_shader_assemble(const MATERIAL_SHADER_INFO* info, const MATERIAL_
     ++after;
     WRITER writer = {0};
     u32 part = 0;
+    if (info->has_vertex) {
+        write_format(&writer, "#define MOVES\n");
+        part_end(&writer, out_parts, part++, "what the engine wrote for the material", 1);
+    }
     const u64 before = (u64)(place - template_text) + 1;
     write_bytes(&writer, template_text, before);
     part_end(&writer, out_parts, part++, files->engine.name, 1);
@@ -632,6 +747,7 @@ char* material_shader_assemble(const MATERIAL_SHADER_INFO* info, const MATERIAL_
     if (info->struct_end == INVALID_ID_U64) write_format(&writer, "struct material_values {\n    material_alpha_cutoff: f32,\n    material_flags: u32,\n};\n");
     values_reader_write(&writer, info);
     textures_reader_write(&writer, info, first_binding);
+    if (info->has_vertex) move_write(&writer, info);
     const u32 looks = material_shader_looks_needed(info, files->look, files->is_lit);
     if (files->is_lit) {
         const E_MATERIAL_LOOK look = look_used(info, files->look);

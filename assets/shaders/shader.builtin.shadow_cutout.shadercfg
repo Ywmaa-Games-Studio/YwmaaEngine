@@ -1,9 +1,10 @@
-# shader config file: the shadows of cutout materials, which have holes. Everything else uses shader.builtin.shadow.
+# shader config file: the shadows of cutout materials, which have holes. Those that only move their vertices use
+# shader.builtin.shadow_moved, and everything else shader.builtin.shadow.
 version=1.0
 name=shader.builtin.shadow_cutout
 renderpass=renderpass.builtin.shadow
 stages=vertex,fragment
-defines=CUTOUT
+defines=MATERIAL CUTOUT
 vulkan_stagefiles=shaders/shadow.wgsl,shaders/shadow.wgsl
 webgpu_stagefiles=shaders/shadow.wgsl,shaders/shadow.wgsl
 depth_test=1
@@ -23,7 +24,7 @@ attribute=vec3,in_tangent
 uniform=mat4,0,light_space
 uniform=vec3,0,view_position
 uniform=f32,0,time
-# To the light, and to the world.
+# To the light, and to the world. For materials with a vertex(), the first one is from the world to the light.
 uniform=mat4,2,model
 uniform=mat4,2,world
 

@@ -1985,8 +1985,6 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
 
     // What is new is there for a picture that is drawn right now, and has its numbers in the snapshots.
     if (must_sync_main) renderer_flush_if_main();
-    // May wait for the Render Thread: then it has nothing to do until this frame is submitted.
-    material_system_update();
 
     // STAGE_RENDER_EXTRACT: snapshot all inputs read by renderer_draw_frame.
     light_system_extract_snapshot(&extract->lights);

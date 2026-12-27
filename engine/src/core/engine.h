@@ -177,6 +177,12 @@ YAPI b8 engine_character_course_get(void);
 /** @brief Asks the application to add an object for each look of materials to its main scene (used by --look-demo). */
 YAPI void engine_look_demo_set(b8 enabled);
 YAPI b8 engine_look_demo_get(void);
+/** @brief Makes all shaders again once, as in the first start (used by --clear-shader-cache, to measure it). */
+YAPI void engine_shader_cache_clear_set(b8 enabled);
+YAPI b8 engine_shader_cache_clear_get(void);
+/** @brief Asks the application to add waving flags to its main scene (used by --flag-demo). */
+YAPI void engine_flag_demo_set(b8 enabled);
+YAPI b8 engine_flag_demo_get(void);
 /**
  * @brief The look of all materials with the built-in shader that don't say which one they want, for comparing how fast they are
  * (used by --look). Before materials are loaded.

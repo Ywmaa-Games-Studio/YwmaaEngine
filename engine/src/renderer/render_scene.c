@@ -165,6 +165,7 @@ typedef struct RENDER_SCENE {
     b8 objects_dirty;       // objects were added, removed or hidden
     u64 resources_revision; // renderer_resources_revision_get() when the list was filled
     u64 assets_revision;    // asset_system_revision_get() then
+    u64 moves_revision;     // material_system_moves_revision_get() then
     u32* moved_instances;   // slot indices
     u32 moved_count;
     u32* parented_instances;  // slot indices. Their parent can move without telling us, so these are checked every frame
@@ -1372,6 +1373,11 @@ static void scene_objects_refresh(RENDER_SCENE* scene) {
         }
     }
     scene->moved_count = 0;
+    const u64 moves_revision = material_system_moves_revision_get();
+    if (scene->moves_revision != moves_revision) {
+        render_object_list_moves_refresh(&scene->objects);
+        scene->moves_revision = moves_revision;
+    }
 }
 //END World object list
 

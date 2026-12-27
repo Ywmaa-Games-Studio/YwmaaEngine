@@ -1,6 +1,6 @@
 # Materials and Custom Shaders
 
-**Status: agreed (owner, 2026-12-25). [Steps 1 to 4](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
+**Status: agreed (owner, 2026-12-25). [Steps 1 to 5](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
 **In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
@@ -10,7 +10,8 @@
 - **Authors write `fragment()`** with values and textures of their own. Every material can be opaque, cutout or blend, on one or both sides.
 - **Light is up to the material too:** realistic, toon, Blinn-Phong, unlit, or an author's own `light()` and `ambient()`.
 - **Multi-draw has one pipeline per shader and variant:** with or without cutout, one or both sides.
-- **Shaders are compiled at every start,** and there is no Vulkan pipeline cache.
+- **Vertices can move** with an author's `vertex()`, for wind and waves.
+- **Shaders are compiled once:** the next start takes the SPIR-V and Vulkan's pipelines from `.ywmaa/cache/shaders`.
 
 ## What an author writes
 
@@ -43,9 +44,28 @@ double_sided = false
 ```
 
 - **`surface_input`** has the UV, world position, normal, tangent, vertex color, direction to the eye and time. **`surface`** has albedo, alpha, normal, metallic, roughness, emissive and occlusion, filled with sensible values before the function runs.
-- **An optional `vertex()`** can move a vertex, for wind and waves. The shadow pass then runs it too, so shadows fit.
+- **An optional `vertex()`** can move a vertex, for wind and waves ([below](#moving-vertices)). Shadows and picking run it too, so they fit.
 - **The engine goes through the lights afterwards** and works out their shadows. An author can't break shadows, VR or fog by forgetting them.
 - **Same names as Godot** (`fragment`, `light`, `vertex`), but plain WGSL, so there is no language of our own to maintain.
+
+### Moving vertices
+
+```wgsl
+struct material_values {
+    strength: f32,  // @range(0, 1) @default(0.3)
+};
+
+// @move_max strength
+fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {
+    (*v).position.y += sin(in.position.x + in.time) * m.strength;
+}
+```
+
+- **Everything is in the world, in meters,** as in `fragment()`. `in.object_position` and `in.object_origin` are there for what should move the same wherever an object stands.
+- **`// @move_max` says how far it moves things at most:** a number, one of the values, or both (`strength * 2`). Culling and shadows need to know. The engine never lets a vertex go further. Without the line, the shader is an error that says what to write.
+- **`vertex_result`** starts as the vertex is without `vertex()`: position, normal, tangent, UV and color. `fragment()` gets what is in it.
+- **It can't read textures.**
+- **An example** is `assets/shaders/flag.y_shader.wgsl`, which `--flag-demo` shows.
 
 ### Stylized light
 
@@ -81,11 +101,11 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 
 Only multi-draw reads the buffer. Single draws and WebGPU get the same bytes as a uniform buffer per material, and textures as bindings of a group per material, because the storage buffer made the Quest about 10% slower ([numbers](renderer-history.md#one-buffer-for-the-values-of-materials)). So the engine writes the function that reads `material_values` in two forms, and an author's struct has to fit the stricter rules of uniforms: in arrays, every element takes a multiple of 16 bytes.
 
-**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling writes one list with its own counter per shader and variant, up to 16 for the camera and 4 for each shadow cascade (built in step 3). Scenes with more fall back to single draws.
+**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling writes one list with its own counter per shader and variant, up to 16 for the camera and 8 for each shadow cascade (built in steps 3 and 5). Scenes with more fall back to single draws.
 
-**4. Alpha.** *Opaque* works as today. *Cutout* throws pixels away, which slows down phones, so those objects are groups of their own, also in the shadow pass; everything else keeps the shadow pass without a pixel shader (built in step 2). *Blend* keeps today's sorted path.
+**4. Alpha.** *Opaque* works as today. *Cutout* throws pixels away, which slows down phones, so those objects are groups of their own, also in the shadow pass; everything else keeps the shadow pass without a pixel shader (built in step 2). Objects with a `vertex()` are groups of their own there too (step 5). *Blend* keeps today's sorted path.
 
-**5. Caching.** The SPIR-V of each variant goes into `.ywmaa/cache/`, named after a hash of the complete text, and Vulkan gets a pipeline cache file. An exported game can ship the SPIR-V. On the web the browser does its own caching.
+**5. Caching** (built, `shader_cache.h`)**.** The SPIR-V of each variant goes into `.ywmaa/cache/shaders`, named after a hash of the complete text, the `naga` that made it and the rest it depends on, and Vulkan gets a pipeline cache file per GPU and driver. An exported game could ship the SPIR-V later. On the web the browser does its own caching.
 
 **6. While a shader is missing or broken,** its objects are drawn with a plain fallback material and the error is in the log. An old version that worked stays in use until the new one compiles. That also makes editing with a running game possible: on Linux and Windows, a changed file is read again by itself (built in step 3).
 
@@ -117,7 +137,7 @@ Each fits in about one session and leaves the engine working.
 2. **Done: fuller materials,** with the new form of `.y_material`, cutout also in shadows, and both sides. Results are in the [history](renderer-history.md#fuller-materials).
 3. **Done: custom `fragment()`,** with groups in multi-draw, the fallback, and errors with the right line. The built-in material is such a file. Results are in the [history](renderer-history.md#custom-fragment).
 4. **Done: `light()` and `ambient()`,** with the four ready-made looks as files, and without `pbr_enabled`. `--look-demo` shows them side by side. Results are in the [history](renderer-history.md#light-and-ambient).
-5. **`vertex()` and caching.** Reloading while the game runs came with step 3.
+5. **Done: `vertex()` and caching.** Reloading while the game runs came with step 3. Results are in the [history](renderer-history.md#vertex-and-kept-shaders).
 6. **Outlines and looks for the whole picture:** outlines per material, and an author's own full-screen passes.
 7. **Node editor,** with the editor.
 
@@ -134,3 +154,5 @@ Owner, 2026-12-27:
 
 5. **A material can choose its look with a key,** `light = "toon"`, also without a shader of its own. It takes the place of the `// @light` line.
 6. **`light()` and `ambient()` can have the material's values** as an optional third parameter.
+7. **`vertex()` works in the world,** like `fragment()`.
+8. **`// @move_max` says how far `vertex()` moves things,** with a value of the material, a number or both. The shader holds vertices to it, and leaving the line out is an error, so that nothing disappears without a reason.

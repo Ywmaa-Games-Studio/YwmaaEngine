@@ -21,6 +21,7 @@ typedef struct GAME_WORLD {
     ENTITY_HANDLE benchmark_box;
     ENTITY_HANDLE looks;
     CHARACTER_COURSE course;
+    ENTITY_HANDLE flags;
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
 } GAME_WORLD;
 
@@ -58,3 +59,10 @@ void game_world_box_place(GAME_WORLD* world, ENTITY_HANDLE* box, const char* nam
  */
 void game_world_looks_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale);
 void game_world_looks_remove(GAME_WORLD* world);
+
+/**
+ * @brief Two flags that wave in front of a wall with their shadows. The right one has holes.
+ * @param position The middle of the floor.
+ */
+void game_world_flags_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale);
+void game_world_flags_remove(GAME_WORLD* world);

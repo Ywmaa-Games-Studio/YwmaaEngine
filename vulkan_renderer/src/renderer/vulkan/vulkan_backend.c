@@ -10,6 +10,7 @@
 #include "vulkan_utils.h"
 #include "vulkan_image.h"
 #include "vulkan_pipeline.h"
+#include "vulkan_shader_cache.h"
 #include "vulkan_mdi.h"
 #include "vulkan_light_grid.h"
 #include "vulkan_materials.h"
@@ -362,6 +363,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     // Shaders are compiled for it.
     context->api_version_minor = YMIN(context->api_version_minor, VK_API_VERSION_MINOR(context->device.properties.apiVersion));
     PRINT_INFO("Using Vulkan 1.%u.", context->api_version_minor);
+    vulkan_shader_cache_create(context);
     //END
 
     // Swapchain
@@ -528,6 +530,8 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     } else {
         vulkan_swapchain_destroy(context, &context->swapchain);
     }
+
+    vulkan_shader_cache_destroy(context);
 
     PRINT_DEBUG("Destroying Vulkan device...");
     vulkan_device_destroy(context);
@@ -800,6 +804,7 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    vulkan_shader_cache_update(context);
     if (vulkan_xr_enabled()) {
         return vulkan_xr_frame_end(context);
     }
@@ -3905,7 +3910,9 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     pipeline_info.stage = stage_info;
     pipeline_info.layout = slot->pipeline_layout;
 
-    result = vkCreateComputePipelines(context->device.logical_device, VK_NULL_HANDLE, 1, &pipeline_info, context->allocator, &slot->pipeline);
+    const f64 start_time = platform_get_absolute_time();
+    result = vkCreateComputePipelines(context->device.logical_device, context->shader_cache.pipelines, 1, &pipeline_info, context->allocator, &slot->pipeline);
+    vulkan_shader_cache_pipeline_made(context, platform_get_absolute_time() - start_time);
     vkDestroyShaderModule(context->device.logical_device, shader_module, context->allocator);
     if (!vulkan_result_is_success(result)) {
         PRINT_ERROR("Failed to create Vulkan compute pipeline '%s': %s", file_name, vulkan_result_string(result, true));

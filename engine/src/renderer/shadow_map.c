@@ -200,6 +200,14 @@ void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 half_
     }
 }
 
+void shadow_cache_box_animated(SHADOW_CACHE* cache, Vector3 center, Vector3 half_extents) {
+    const Vector3 min = Vector3_sub(center, half_extents), max = Vector3_add(center, half_extents);
+    for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+        SHADOW_CASCADE_CACHE* drawn = &cache->cascades[c];
+        if (drawn->valid && !drawn->is_animated) drawn->is_animated = shadow_map_aabb_intersects_light_space(&drawn->light_space, min, max);
+    }
+}
+
 u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 allow_lag) {
     // If everything moves, this makes two cascades per frame: the nearest one and one of the others.
     static const u32 max_frames_late[SHADOW_MAP_CASCADE_COUNT] = {0, 1, SHADOW_MAP_CACHE_MAX_FRAMES_LATE, SHADOW_MAP_CACHE_MAX_FRAMES_LATE};
@@ -216,6 +224,11 @@ u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DAT
             drawn->light_direction.z != cascades->light_direction.z) {
             outdated |= 1u << c;
             turn_taken = true;
+            continue;
+        }
+        if (drawn->is_animated) {
+            // Not a turn, or the others would never get one.
+            outdated |= 1u << c;
             continue;
         }
         f32 urgency = margin_used > SHADOW_MAP_CACHE_EARLY ? margin_used : 0.0f;

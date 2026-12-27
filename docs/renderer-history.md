@@ -1100,3 +1100,45 @@ The same with 256 lights (`--lights=253`), medium foveation on the Quest, two ru
 | Quest 3S, frame p50 | 23.1, 23.1 | 20.6, 20.6 | 20.8, 20.9 | 19.2, 19.2 | 13.8, 13.8 |
 
 Unlit on the Quest waits for the screen; its GPU needs 9 to 10 ms.
+
+### vertex() and kept shaders
+
+Step 5 of the [materials proposal](materials-proposal.md#steps). An author's `vertex()` moves vertices, for wind and waves, and shaders are only made in the first start.
+
+**vertex()**
+
+- **It works in the world,** like `fragment()`, and its result goes to `fragment()`: position, normal, tangent, UV and color. `assets/shaders/flag.y_shader.wgsl` is an example, and `material_shader.h` has the rules.
+- **`// @move_max strength * 2` says how far it moves things at most.** The engine makes the box for culling larger by that, and the shader holds each vertex to it, so a wrong number looks wrong but never makes things disappear. A `vertex()` without the line is an error with the author's line, and so is one with other parameters or one that reads a texture.
+- **Shadows and picking run the same function,** in shaders of their own per material (`MOVES`). Objects without `vertex()` keep the shaders they had, and stay in one group.
+- **Shadows are never late:** a cascade with an object that moves with the time is drawn anew in every frame. If the scene has no such material, this check is one comparison per frame. Without `in.time` in the shader, the shadow is kept like others.
+- **8 instead of 4 lists of shadow casters per cascade** when the GPU culls, because shaders with `vertex()` need lists of their own now.
+- **The materials' time can be set** (`material_system_fixed_time_set()`), so that pictures of moving things are always the same.
+- **To look at it:** `--flag-demo` shows a flag and one with holes in front of a wall. On Android it is the extra `flag_demo`.
+- **The picture tests have five new changes,** in all five modes, also in VR: the flags, the same flags a second later, without them, a box that its shader moves 200 m into the view, and the box moved back. The pointer has to find the box where it is seen. All older pictures stayed the same. The flags were also checked in Brave.
+
+**Kept shaders** (`shader_cache.h`, `vulkan_shader_cache.c`)
+
+- **SPIR-V** is in `.ywmaa/cache/shaders`, in files named after a hash of everything it was made of: the text with its `#ifdef`s resolved, entry point, stage, SPIR-V version, bindings, and a hash of the `naga` library that the build puts in. So an old one is never found. The oldest go when there are more than 1,024.
+- **Vulkan's pipelines** are in one file per GPU, which only the driver that made it gets back (version and `pipelineCacheUUID`). It is written on another thread 2 seconds after the last new pipeline, and at the end, and only if something changed.
+- **Every file has a checksum.** With files cut off, emptied or changed, exactly those were made again, and the start after it was clean.
+- **WebGPU has no such cache,** because its interface has nothing a program could keep. Browsers keep shaders themselves.
+
+The start with Sponza on the PC (RTX 3070 Laptop, three runs each, average). The driver's own cache was turned off for the second row (`__GL_SHADER_DISK_CACHE=0`), as in the first start after installing:
+
+| | First frame, empty | First frame, filled | SPIR-V (24 files) | Pipelines (15) |
+| --- | ---: | ---: | ---: | ---: |
+| With the driver's own cache | 0.56 s | 0.49 s | 27 → 0.7 ms | 30 → 2.8 ms |
+| Without it | 0.96 s | 0.50 s | 26 → 0.7 ms | 432 → 2.7 ms |
+
+Sponza on the PC, old and new in turns, without a screen (Xvfb). It limits frames to about 36 per second, so this is the GPU time of the world in ms, averaged over about 256 frames with a temporary change in both versions:
+
+| | Before | vertex() and kept shaders |
+| --- | ---: | ---: |
+| Multi-draw, 8 runs each | 1.86 | 1.90 |
+| Multi-draw, moving camera, 2 runs each | 2.18 | 2.17 |
+| Multi-draw, 253 lights, FXAA, ambient occlusion, 3 runs each | 3.01 | 3.04 |
+| Single draws, 3 runs each | 1.80 | 1.80 |
+| WebGPU, 3 runs each | 1.77 | 1.71 |
+
+- **No difference that matters:** single runs of the same version differ by up to 0.35 ms, more than old and new do.
+- **The phone and the Quest weren't measured,** see the [roadmap](roadmap-renderer.md#4-materials-and-custom-shaders).

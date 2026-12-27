@@ -1,0 +1,26 @@
+# shader config file: picking objects whose material has a vertex(). Everything else uses shader.builtin.worldpick.
+version=1.0
+name=shader.builtin.worldpick_moved
+renderpass=renderpass.builtin.pick
+stages=vertex,fragment
+defines=MATERIAL
+vulkan_stagefiles=shaders/worldpick_shader.wgsl,shaders/worldpick_shader.wgsl
+webgpu_stagefiles=shaders/worldpick_shader.wgsl,shaders/worldpick_shader.wgsl
+depth_test=1
+depth_write=1
+
+# Attributes: type,name
+attribute=vec3,in_position
+attribute=vec3,in_normal
+attribute=vec2,in_texcoord
+attribute=vec4,in_color
+attribute=vec3,in_tangent
+
+# Uniforms: type,scope,name
+# NOTE: For scope: 0=global, 1=instance, 2=local
+# material_shader_system.c adds the values and textures of each material's shader behind these.
+uniform=mat4,0,projection
+uniform=mat4,0,view
+uniform=f32,0,time
+uniform=mat4,2,model
+uniform=vec4,2,id_color

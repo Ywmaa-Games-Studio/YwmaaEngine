@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SHADER_SOURCE_MAX_COUNT 128
+#define SHADER_SOURCE_MAX_COUNT 192
 
 typedef struct SHADER_SOURCE {
     char name[SHADER_SOURCE_NAME_MAX];

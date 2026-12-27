@@ -333,10 +333,11 @@ typedef struct RHI_MDI_DRAW_RANGE {
 /** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow pass. */
 typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
     /**
-     * @brief 0, or for materials with holes, which only a pixel shader can leave open: the WGSL, for shader_source_load().
-     * Needs a device with bindless textures.
+     * @brief 0, or for material_has_own_shadow(): the WGSL, for shader_source_load(). Needs a device with bindless textures.
      */
     const char* shader;
+    /** @brief With a shader: SHADER_VARIANT_CUTOUT for materials with holes, which only a pixel shader can leave open, or 0. */
+    u32 variant;
     Matrice4 light_space;
     // What only those materials can see.
     Vector3 view_position;
@@ -977,7 +978,7 @@ typedef struct RENDERER_PLUGIN {
 
     /**
      * @brief Makes what multi-draw needs for a shader, so that a mistake in it shows before something is drawn with it.
-     * @param shader As in RHI_MDI_DRAW_RANGE, or if is_shadow as in RHI_MDI_SHADOW_CASCADE_BATCH.
+     * @param shader As in RHI_MDI_DRAW_RANGE, or if is_shadow as in RHI_MDI_SHADOW_CASCADE_BATCH, like the variant.
      * @return False if the shader is wrong. True without device support, then it is drawn in another way.
      */
     b8 (*mdi_shader_prepare)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);

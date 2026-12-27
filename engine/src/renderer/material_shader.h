@@ -43,6 +43,18 @@
 // Colors are linear in both, also s.albedo. Both can have a third parameter, m: material_values. If a shader has only one of
 // them, the other is that of the look. They can call light_<look>() and ambient_<look>() of every ready-made one, to add
 // something to it. unlit has no light(), so it has no light_unlit().
+//
+// Movement: vertex() moves what is drawn, its shadow and where it can be picked, for wind or waves. It works in the world, and
+// a line says how far it moves things at most, in meters: a number, one of the values, or both multiplied. The engine never
+// lets it move them further, because what is drawn, and which shadows are drawn again, is decided with that distance. A
+// material with a time in it draws its shadows again in every frame.
+//
+//     // @move_max strength * 2
+//     fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {
+//         (*v).position.y += sin(in.position.x + in.time) * m.strength;
+//     }
+//
+// Of the textures, only sample_<name>_level() and _grad() can be used there.
 
 #define MATERIAL_SHADER_MAX_VALUES 32
 /** @brief Of one value: 16 vec4f. */
@@ -100,6 +112,12 @@ typedef struct MATERIAL_SHADER_INFO {
     /** @brief The surface can change without anything else changing. */
     b8 uses_time;
 
+    /** @brief It has a vertex(). */
+    b8 has_vertex;
+    /** @brief Of "@move_max": the index of the value in it, or INVALID_ID, and the number. */
+    u32 move_value;
+    f32 move_factor;
+
     /** @brief Its "@light" line, MATERIAL_LOOK_PBR without one. */
     E_MATERIAL_LOOK look;
     // Functions of its own, and whether they want the material's values.
@@ -131,6 +149,9 @@ YAPI const MATERIAL_SHADER_VALUE* material_shader_value_find(const MATERIAL_SHAD
 YAPI void material_shader_value_write(const MATERIAL_SHADER_VALUE* value, const f64* numbers, void* data);
 /** @brief Fills the data of a material with the defaults, and the rest with zeros. */
 YAPI void material_shader_defaults_write(const MATERIAL_SHADER_INFO* info, void* data);
+
+/** @brief How far a material's vertex() can move things, in meters. 0 without one. */
+YAPI f32 material_shader_move_max(const MATERIAL_SHADER_INFO* info, const void* data);
 
 /** @brief "toon", as in files. */
 YAPI const char* material_look_name(E_MATERIAL_LOOK look);

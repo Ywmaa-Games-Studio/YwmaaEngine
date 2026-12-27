@@ -1,0 +1,8 @@
+!version = 1
+id = "97e593af-534f-4d07-9843-e3738fee92c1"
+importer = "obj"
+type = "model"
+
+[sub_assets]
+mesh:flag = "5092386f-389f-4c73-b08f-95e77c865edb"
+"scene:#0" = "d3cdb071-e0ee-4e22-ac07-1fb60072a541"

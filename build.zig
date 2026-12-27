@@ -766,7 +766,10 @@ pub fn build(b: *std.Build) !void {
 
         // naga: compiles WGSL shaders to SPIR-V. Prebuilt, see vulkan_renderer/thirdparty/naga/README.md
         const naga_dir = nagaLibDir(target) orelse @panic("No prebuilt naga library for this target, see vulkan_renderer/thirdparty/naga/README.md");
-        vulkan_plugin.root_module.addObjectFile(b.path(b.fmt("vulkan_renderer/thirdparty/naga/bin/{s}/libynaga.a", .{naga_dir})));
+        const naga_lib = b.fmt("vulkan_renderer/thirdparty/naga/bin/{s}/libynaga.a", .{naga_dir});
+        vulkan_plugin.root_module.addObjectFile(b.path(naga_lib));
+        // Kept SPIR-V is only for the naga that made it.
+        vulkan_plugin.root_module.addCMacro("YNAGA_ID", b.fmt("\"{s}\"", .{try fileHash(b, io, naga_lib)}));
         // naga is Rust, its standard library needs the unwinder (_Unwind_*).
         if (android_apk) |apk| {
             vulkan_plugin.root_module.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, apk.ndk.sysroot_path, target) });
@@ -1368,6 +1371,7 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
         "engine/src/assets/asset_types.c",
         "engine/src/assets/importers/importer_gltf.c",
         "engine/src/assets/importers/importer_obj.c",
+        "engine/src/core/content_hash.c",
         "engine/src/core/uuid.c",
         "engine/src/core/ytext.c",
         "engine/src/data_structures/darray.c",
@@ -2088,6 +2092,7 @@ const determinism_c_base = [_][]const u8{
     "engine/src/core/yreflect.c",
     "engine/src/core/yundo.c",
     "engine/src/core/ytext.c",
+    "engine/src/core/content_hash.c",
     "engine/src/core/uuid.c",
     "engine/src/core/ymemory.c",
     "engine/src/core/clock.c",
@@ -2389,6 +2394,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/core/yreflect.c",
         "engine/src/math/transform.c",
         "engine/src/renderer/camera.c",
+        "engine/src/core/content_hash.c",
         "engine/src/core/uuid.c",
         "engine/src/core/yname.c",
         "engine/src/core/ymemory.c",
@@ -2603,6 +2609,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "core/yreflect.c",
         "math/transform.c",
         "renderer/camera.c",
+        "core/content_hash.c",
         "core/uuid.c",
         "core/yname.c",
         "core/ymemory.c",
@@ -2730,6 +2737,16 @@ fn addHelpFiles(b: *std.Build, io: std.Io, module: *std.Build.Module) !void {
     }
     const source = files.add("help_files.c", b.fmt("{s}\nconst HELP_FILE help_files[] = {{\n{s}}};\nconst u32 help_file_count = {d};\n", .{ texts, list, pages.items.len }));
     module.addCSourceFile(.{ .file = source, .flags = &.{"-Wno-c23-extensions"} });
+}
+
+/// A file's content in 32 digits. The build looks again when the file changes.
+fn fileHash(b: *std.Build, io: std.Io, path: []const u8) ![]const u8 {
+    b.dependOnFileMetadata(b.path(path));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, b.allocator, .unlimited);
+    defer b.allocator.free(bytes);
+    var digest: [std.crypto.hash.Blake3.digest_length]u8 = undefined;
+    std.crypto.hash.Blake3.hash(bytes, &digest, .{});
+    return b.fmt("{x}", .{digest[0..16]});
 }
 
 /// Folder of the prebuilt naga library for the target, in vulkan_renderer/thirdparty/naga/bin.

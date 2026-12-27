@@ -34,6 +34,8 @@ typedef struct SHADOW_CASCADE_CACHE {
     b8 valid;
     // An object that is or was in light_space has changed since. waited counts the frames, including the one it changed in.
     b8 objects_changed;
+    // The same for one whose shape changes with the time, which can't wait.
+    b8 is_animated;
     u32 frames_waited;
     Vector3 light_direction;
     // The world shader has to sample with this, as it is what the shadow map shows.
@@ -63,6 +65,11 @@ YAPI f32 shadow_map_window_margin_used(Vector4 window);
  * the box it was in and for the one it is in now.
  */
 YAPI void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 half_extents);
+/**
+ * @brief The same for an object whose shape changes with the time, in every frame in which that is another one. The cascades
+ * that show it are drawn again at once, also with lag. Other cascades keep what they have.
+ */
+YAPI void shadow_cache_box_animated(SHADOW_CACHE* cache, Vector3 center, Vector3 half_extents);
 /**
  * @brief Which cascades have to be drawn again, one bit each. If none of the distant ones has to, it picks the one that is
  * closest to it, so that they take turns instead of all being due at once.

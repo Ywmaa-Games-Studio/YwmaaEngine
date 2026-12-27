@@ -295,6 +295,12 @@ typedef struct MATERIAL {
     E_MATERIAL_ALPHA alpha;
     /** @brief E_SHADER_VARIANT bits. */
     u32 variant;
+    /** @brief How far the vertex() of its shader can move what is drawn with it, in meters. 0 without one. */
+    f32 move_max;
+    /** @brief Its shader has a vertex(). */
+    b8 has_vertex;
+    /** @brief The shape of its shadows can change with the time. */
+    b8 has_animated_shadow;
 
     /** @brief Its shader in the material shader system, or INVALID_ID for UI. */
     u32 material_shader;
@@ -307,14 +313,23 @@ typedef struct MATERIAL {
 
     /** @brief Its shader in the shader system. */
     u32 shader_id;
-    /** @brief Its instance of the shader that draws shadows with holes one by one, or INVALID_ID. Only for cutout. */
+    /** @brief Its instance of the shader that draws its shadows one by one, or INVALID_ID. Only for material_has_own_shadow(). */
     u32 shadow_internal_id;
+    /** @brief Its instance of the shader for picking, or INVALID_ID. Only with a vertex(). */
+    u32 pick_internal_id;
 
     /** @brief Synced to the renderer's current frame number when the material has been applied that frame. */
     u32 render_frame_number;
     /** @brief The same for its shadows. */
     u32 shadow_frame_number;
+    /** @brief The same for picking. */
+    u32 pick_frame_number;
 } MATERIAL;
+
+/** @brief Its shadow needs its shader, because it has holes or a vertex(). All others are drawn with the same one. */
+YINLINE b8 material_has_own_shadow(const MATERIAL* m) {
+    return m->has_vertex || m->alpha == MATERIAL_ALPHA_CUTOUT;
+}
 
 
 /** @brief How many joints can move one vertex. */

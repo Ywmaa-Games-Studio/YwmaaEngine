@@ -38,6 +38,7 @@
 #include "renderer/views/render_view_pick.h"
 #include "renderer/views/render_view_ui_windows.h"
 #include "systems/asset_system.h"
+#include "systems/material_system.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
 #include "memory/scratch_arena.h"
@@ -150,12 +151,16 @@ static u32 render_thread_mode = 0;  // 0 = auto, 1 = on, 2 = off
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
 static b8 engine_on_resized(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
 
+// When the engine began to start.
+static f64 create_time = 0.0;
+
 b8 engine_create(APPLICATION* game_instance) {
     if (game_instance->engine_state) {
         PRINT_ERROR("engine_create called more than once.");
         return false;
     }
 
+    create_time = platform_get_absolute_time();
     // Memory system must be the first thing to be stood up.
     if (!memory_system_init(game_instance->app_config.memory)) {
         PRINT_ERROR("Failed to initialize memory system; shutting down.");
@@ -477,6 +482,9 @@ static b8 frame_run(void) {
         // The UI built during update is laid out here, before the game's render reads it.
         ui_host_system_end_frame(need != FRAME_NEED_OTHERS);
 
+        // First, because what is drawn is picked with the boxes of the materials' vertex().
+        material_system_update();
+
         // TODO: refactor packet creation
         RENDER_PACKET packet = {0};
 
@@ -497,6 +505,11 @@ static b8 frame_run(void) {
             if (now_presented > engine_state->last_presented_frames) {
                 engine_state->drawn_frames += (u32)(now_presented - engine_state->last_presented_frames);
                 engine_state->last_presented_frames = now_presented;
+                static b8 is_first_told = false;
+                if (!is_first_told) {
+                    is_first_told = true;
+                    PRINT_INFO("[PERF] start first_frame_s=%.3f", platform_get_absolute_time() - create_time);
+                }
             }
         }
 
@@ -1064,6 +1077,7 @@ b8 engine_character_course_get(void) {
 }
 
 static b8 look_demo_enabled = false;
+static b8 flag_demo_enabled = false;
 static E_MATERIAL_LOOK material_look = MATERIAL_LOOK_OF_SHADER;
 
 void engine_look_demo_set(b8 enabled) {
@@ -1072,6 +1086,24 @@ void engine_look_demo_set(b8 enabled) {
 
 b8 engine_look_demo_get(void) {
     return look_demo_enabled;
+}
+
+static b8 shader_cache_clear_enabled = false;
+
+void engine_shader_cache_clear_set(b8 enabled) {
+    shader_cache_clear_enabled = enabled;
+}
+
+b8 engine_shader_cache_clear_get(void) {
+    return shader_cache_clear_enabled;
+}
+
+void engine_flag_demo_set(b8 enabled) {
+    flag_demo_enabled = enabled;
+}
+
+b8 engine_flag_demo_get(void) {
+    return flag_demo_enabled;
 }
 
 b8 engine_material_look_set(const char* name) {

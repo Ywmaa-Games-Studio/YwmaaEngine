@@ -28,6 +28,18 @@ static void* array_grow(void* old, u64 old_size, u64 new_size) {
     return grown;
 }
 
+static void box_update(RENDER_OBJECT* object) {
+    const MATERIAL* material = object->draw.material;
+    render_object_bounds(object->draw.geometry, &object->draw.model, &object->center, &object->half_extents);
+    object->move_max = material ? material->move_max : 0.0f;
+    if (object->move_max <= 0.0f) return;
+    for (u32 i = 0; i < 3; ++i) object->half_extents.elements[i] += object->move_max;
+}
+
+static b8 has_move_changed(const RENDER_OBJECT* object) {
+    return object->move_max != (object->draw.material ? object->draw.material->move_max : 0.0f);
+}
+
 void render_object_list_begin(RENDER_OBJECT_LIST* list, b8 mark_all) {
     if (list->source_id == 0) {
         list->source_id = ++next_source_id;
@@ -55,11 +67,12 @@ void render_object_list_push(RENDER_OBJECT_LIST* list, const GEOMETRY_RENDER_DAT
         object->draw.material != draw->material ||
         object->draw.unique_id != draw->unique_id ||
         object->transparent != transparent ||
+        has_move_changed(object) ||
         !model_equal(&object->draw.model, &draw->model)) {
         object->draw = *draw;
         object->transparent = transparent;
         object->revision = list->pending_revision;
-        render_object_bounds(draw->geometry, &draw->model, &object->center, &object->half_extents);
+        box_update(object);
         list->changed = true;
     }
     if (transparent) {
@@ -85,7 +98,7 @@ void render_object_list_model_set(RENDER_OBJECT_LIST* list, u32 index, const Mat
         return;
     }
     object->draw.model = *model;
-    render_object_bounds(object->draw.geometry, model, &object->center, &object->half_extents);
+    box_update(object);
     object->revision = ++last_revision;
     list->revision = object->revision;
 }
@@ -95,9 +108,15 @@ void render_object_list_shape_changed(RENDER_OBJECT_LIST* list, u32 index) {
         return;
     }
     RENDER_OBJECT* object = &list->objects[index];
-    render_object_bounds(object->draw.geometry, &object->draw.model, &object->center, &object->half_extents);
+    box_update(object);
     object->revision = ++last_revision;
     list->revision = object->revision;
+}
+
+void render_object_list_moves_refresh(RENDER_OBJECT_LIST* list) {
+    for (u32 i = 0; i < list->count; ++i) {
+        if (has_move_changed(&list->objects[i])) render_object_list_shape_changed(list, i);
+    }
 }
 
 void render_object_list_destroy(RENDER_OBJECT_LIST* list) {

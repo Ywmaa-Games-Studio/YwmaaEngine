@@ -34,35 +34,6 @@ typedef struct JOB {
     char* texts;             // darray, their paths
 } JOB;
 
-//START Hashes
-static u64 mix(u64 value) {
-    value = (value ^ (value >> 32)) * 0xd6e8feb86659fd93ULL;
-    value = (value ^ (value >> 32)) * 0xd6e8feb86659fd93ULL;
-    return value ^ (value >> 32);
-}
-
-// Two different ones at once, 8 bytes at a time.
-static COOKED_HASH hash_add(COOKED_HASH hash, const void* data, u64 size) {
-    const u8* bytes = data;
-    for (u64 i = 0; i < size; i += 8) {
-        u64 word = 0;
-        memcpy(&word, bytes + i, size - i < 8 ? size - i : 8);
-        hash.lo = (hash.lo ^ word) * 0x100000001b3ULL;
-        hash.lo ^= hash.lo >> 29;
-        hash.hi = (hash.hi + word) * 0x9e3779b97f4a7c15ULL;
-        hash.hi ^= hash.hi >> 32;
-    }
-    hash.lo ^= size;
-    return (COOKED_HASH){mix(hash.lo), mix(hash.hi + hash.lo)};
-}
-
-static const COOKED_HASH hash_start = {0xcbf29ce484222325ULL, 0x84222325cbf29ce4ULL};
-
-static b8 hash_same(COOKED_HASH a, COOKED_HASH b) {
-    return a.lo == b.lo && a.hi == b.hi;
-}
-//END Hashes
-
 //START Sources
 static COOKED_SOURCE source_look(const char* path, b8 is_read) {
     COOKED_SOURCE source = {0};
@@ -72,7 +43,7 @@ static COOKED_SOURCE source_look(const char* path, b8 is_read) {
     u64 size = 0;
     void* bytes = filesystem_read_file(path, &size);
     if (!bytes) return (COOKED_SOURCE){0};
-    source.hash = hash_add(hash_start, bytes, size);
+    source.hash = content_hash_add(content_hash_start(), bytes, size);
     yfree(bytes);
     return source;
 }
@@ -110,7 +81,7 @@ static b8 source_is_same(const COOKED_SOURCE* source, const char* path, i64 cook
     if (!is_there || size != source->size) return false;
     if (modified && modified == source->modified && modified < cooked) return true;
     *out_now = source_look(path, true);
-    return hash_same(out_now->hash, source->hash);
+    return content_hash_same(out_now->hash, source->hash);
 }
 
 // So that the sources needn't be read again the next time.
@@ -150,15 +121,15 @@ static b8 is_unchanged(const ASSET_COOKER* cooker, u32 importer_version, const c
 
 static COOKED_HASH key_make(const JOB* job, u32 importer_version) {
     const u32 versions[] = {ASSET_COOKED_VERSION, importer_version, job->cooker->config.target, 0};
-    COOKED_HASH key = hash_add(hash_start, versions, sizeof(versions));
+    COOKED_HASH key = content_hash_add(content_hash_start(), versions, sizeof(versions));
     const u32 count = (u32)darray_length(job->sources);
     for (u32 i = 0; i < count; ++i) {
         const COOKED_SOURCE* source = &job->sources[i];
         const char* path = job->texts + source->path;
         const u64 state = source->state;
-        key = hash_add(key, path, strlen(path));
-        key = hash_add(key, &state, sizeof(state));
-        key = hash_add(key, &source->hash, sizeof(source->hash));
+        key = content_hash_add(key, path, strlen(path));
+        key = content_hash_add(key, &state, sizeof(state));
+        key = content_hash_add(key, &source->hash, sizeof(source->hash));
     }
     return key;
 }

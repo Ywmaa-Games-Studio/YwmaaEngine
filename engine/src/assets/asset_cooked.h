@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/asset_types.h"
+#include "core/content_hash.h"
 #include "core/uuid.h"
 #include "defines.h"
 #include "io/vfs.h"
@@ -106,9 +107,7 @@ typedef enum E_COOKED_SOURCE {
     COOKED_SOURCE_READ
 } E_COOKED_SOURCE;
 
-typedef struct COOKED_HASH {
-    u64 lo, hi;
-} COOKED_HASH;
+typedef CONTENT_HASH COOKED_HASH;
 
 /** @brief A file that it was made of. */
 typedef struct COOKED_SOURCE {

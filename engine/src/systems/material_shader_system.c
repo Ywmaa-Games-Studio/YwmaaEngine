@@ -18,7 +18,8 @@
 #define COMMON_PATH "shaders/material_common.wgsl"
 #define WORLD_TEMPLATE_PATH "shaders/shader.wgsl"
 #define SHADOW_TEMPLATE_PATH "shaders/shadow.wgsl"
-#define SHADOW_CONFIG_NAME "shader.builtin.shadow_cutout"
+#define PICK_TEMPLATE_PATH "shaders/worldpick_shader.wgsl"
+#define PICK_CONFIG_NAME "shader.builtin.worldpick_moved"
 // The bindings in group 2 that shader.wgsl has itself.
 #define WORLD_FIRST_BINDING 10
 // Editors write files in several steps.
@@ -47,6 +48,8 @@ typedef struct MATERIAL_SHADERS_STATE {
 } MATERIAL_SHADERS_STATE;
 
 static MATERIAL_SHADERS_STATE* state = 0;
+// Not in the state, because the view for it can be there first.
+static RENDERPASS* pick_pass = 0;
 
 static b8 is_used(const MATERIAL_SHADER* shader) {
     return shader->path[0] != 0;
@@ -68,9 +71,13 @@ static void version_destroy(MATERIAL_SHADER_VERSION* version) {
     renderer_mdi_shader_release(version->world_source);
     renderer_mdi_shader_release(version->shadow_source);
     if (version->world_shader != INVALID_ID) shader_system_destroy_by_id(version->world_shader);
-    if (version->shadow_shader != INVALID_ID) shader_system_destroy_by_id(version->shadow_shader);
+    for (u32 i = 0; i < 2; ++i) {
+        if (version->shadows[i].id != INVALID_ID) shader_system_destroy_by_id(version->shadows[i].id);
+    }
+    if (version->pick.id != INVALID_ID) shader_system_destroy_by_id(version->pick.id);
     shader_source_remove(version->world_source);
     shader_source_remove(version->shadow_source);
+    if (version->pick_source[0]) shader_source_remove(version->pick_source);
     yfree(version);
 }
 
@@ -142,17 +149,31 @@ static SHADER* shader_create(const char* config_name, RENDERPASS* pass, const ch
     return shader;
 }
 
-static b8 shadow_ensure(MATERIAL_SHADER_VERSION* version) {
-    if (version->shadow_shader != INVALID_ID) return true;
-    SHADER* shader = shader_create(SHADOW_CONFIG_NAME, state->shadow_pass, version->shadow_source, &version->info, true, &version->shadow_values_location);
+static b8 shadow_ensure(MATERIAL_SHADER_VERSION* version, b8 has_holes) {
+    MATERIAL_SHADOW_SHADER* shadow = &version->shadows[has_holes ? 1 : 0];
+    if (shadow->id != INVALID_ID) return true;
+    SHADER* shader = shader_create(has_holes ? "shader.builtin.shadow_cutout" : "shader.builtin.shadow_moved", state->shadow_pass, version->shadow_source, &version->info, true, &shadow->values);
     if (!shader) return false;
-    version->shadow_shader = shader->id;
-    version->shadow_locations = (MATERIAL_SHADOW_LOCATIONS){
-        .light_space = shader_system_uniform_index(shader, "light_space"),
-        .view_position = shader_system_uniform_index(shader, "view_position"),
-        .time = shader_system_uniform_index(shader, "time"),
-        .model = shader_system_uniform_index(shader, "model"),
-        .world = shader_system_uniform_index(shader, "world")};
+    shadow->id = shader->id;
+    shadow->light_space = shader_system_uniform_index(shader, "light_space");
+    shadow->view_position = shader_system_uniform_index(shader, "view_position");
+    shadow->time = shader_system_uniform_index(shader, "time");
+    shadow->model = shader_system_uniform_index(shader, "model");
+    shadow->world = shader_system_uniform_index(shader, "world");
+    return true;
+}
+
+static b8 pick_ensure(MATERIAL_SHADER_VERSION* version) {
+    MATERIAL_PICK_SHADER* pick = &version->pick;
+    if (pick->id != INVALID_ID) return true;
+    SHADER* shader = shader_create(PICK_CONFIG_NAME, pick_pass, version->pick_source, &version->info, true, &pick->values);
+    if (!shader) return false;
+    pick->id = shader->id;
+    pick->projection = shader_system_uniform_index(shader, "projection");
+    pick->view = shader_system_uniform_index(shader, "view");
+    pick->time = shader_system_uniform_index(shader, "time");
+    pick->model = shader_system_uniform_index(shader, "model");
+    pick->id_color = shader_system_uniform_index(shader, "id_color");
     return true;
 }
 
@@ -166,7 +187,7 @@ static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK
         return 0;
     }
     MATERIAL_SHADER_VERSION* version = yallocate_aligned(sizeof(MATERIAL_SHADER_VERSION), 8, MEMORY_TAG_RENDERER);
-    *version = (MATERIAL_SHADER_VERSION){.world_shader = INVALID_ID, .shadow_shader = INVALID_ID};
+    *version = (MATERIAL_SHADER_VERSION){.world_shader = INVALID_ID, .shadows = {{.id = INVALID_ID}, {.id = INVALID_ID}}, .pick = {.id = INVALID_ID}};
     char error[MATERIAL_SHADER_ERROR_MAX];
     b8 result = material_shader_parse(author_text, &version->info, error);
     if (!result) {
@@ -174,7 +195,8 @@ static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK
         PRINT_ERROR("%s:%s", path, error);
     }
     result = result && source_create(&version->info, WORLD_TEMPLATE_PATH, path, author_text, look, version->world_source) &&
-             source_create(&version->info, SHADOW_TEMPLATE_PATH, path, author_text, look, version->shadow_source);
+             source_create(&version->info, SHADOW_TEMPLATE_PATH, path, author_text, look, version->shadow_source) &&
+             (!version->info.has_vertex || source_create(&version->info, PICK_TEMPLATE_PATH, path, author_text, look, version->pick_source));
     if (result) {
         // The built-in one is what others are replaced with, so it can't be late.
         SHADER* shader = shader_create(MATERIAL_SHADER_BUILTIN_NAME, state->world_pass, version->world_source, &version->info, !is_builtin, &version->world_values_location);
@@ -200,11 +222,17 @@ static E_RHI_SHADER_STATUS version_status(MATERIAL_SHADER_VERSION* version, u32 
     } else {
         status = renderer_shader_variant_prepare(shader_system_get_by_id(version->world_shader), variant);
     }
-    if (status == RHI_SHADER_FAILED || !(variant & SHADER_VARIANT_CUTOUT) || !state->shadow_pass) return status;
+    if (status != RHI_SHADER_FAILED && version->info.has_vertex && pick_pass) {
+        if (!pick_ensure(version)) return RHI_SHADER_FAILED;
+        const E_RHI_SHADER_STATUS pick_status = renderer_shader_variant_prepare(shader_system_get_by_id(version->pick.id), variant & SHADER_VARIANT_DOUBLE_SIDED);
+        if (pick_status != RHI_SHADER_READY) status = pick_status;
+    }
+    const b8 has_holes = (variant & SHADER_VARIANT_CUTOUT) != 0;
+    if (status == RHI_SHADER_FAILED || !(has_holes || version->info.has_vertex) || !state->shadow_pass) return status;
 
-    if (!shadow_ensure(version)) return RHI_SHADER_FAILED;
-    if (is_multi_draw) return renderer_mdi_shader_prepare(state->shadow_pass, version->shadow_source, 0, true) ? status : RHI_SHADER_FAILED;
-    const E_RHI_SHADER_STATUS shadow_status = renderer_shader_variant_prepare(shader_system_get_by_id(version->shadow_shader), 0);
+    if (!shadow_ensure(version, has_holes)) return RHI_SHADER_FAILED;
+    if (is_multi_draw) return renderer_mdi_shader_prepare(state->shadow_pass, version->shadow_source, variant & SHADER_VARIANT_CUTOUT, true) ? status : RHI_SHADER_FAILED;
+    const E_RHI_SHADER_STATUS shadow_status = renderer_shader_variant_prepare(shader_system_get_by_id(version->shadows[has_holes ? 1 : 0].id), 0);
     return shadow_status == RHI_SHADER_READY ? status : shadow_status;
 }
 //END Versions
@@ -249,6 +277,10 @@ b8 material_shaders_init(RENDERPASS* world_pass, RENDERPASS* shadow_pass) {
     event_register(EVENT_CODE_WATCHED_FILE_WRITTEN, state, on_file_event);
     event_register(EVENT_CODE_WATCHED_FILE_DELETED, state, on_file_event);
     return true;
+}
+
+void material_shaders_pick_pass_set(RENDERPASS* pass) {
+    pick_pass = pass;
 }
 
 static void shader_clear(MATERIAL_SHADER* shader) {

@@ -11,6 +11,8 @@
 #include "memory/linear_allocator.h"
 #include "memory/allocator.h"
 #include "data_structures/darray.h"
+#include "systems/material_shader_system.h"
+#include "systems/material_system.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
@@ -262,6 +264,9 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         // these index assumptions are fine.
         data->world_shader_info.pass = &self->passes[0];
         data->ui_shader_info.pass = &self->passes[1];
+#ifndef YPLATFORM_WEB
+        material_shaders_pick_pass_set(data->world_shader_info.pass);
+#endif
 
         // Builtin UI Pick shader.
         const char* ui_shader_name = "shader.builtin.uipick";
@@ -350,6 +355,7 @@ void render_view_pick_on_destroy(struct RENDER_VIEW* self) {
         event_unregister(EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED, self, render_view_on_event);
 
         release_shader_instances(self);
+        material_shaders_pick_pass_set(0);
 
         renderer_texture_destroy(&data->color_target_attachment_texture);
         renderer_texture_destroy(&data->depth_target_attachment_texture);
@@ -540,6 +546,49 @@ static b8 pick_result_read(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
 void render_view_pick_flush_events(void) {}
 #endif
 
+#ifndef YPLATFORM_WEB
+static Vector3 id_color_get(u32 id) {
+    Vector3 color;
+    u32 r, g, b;
+    u32_to_rgb(id, &r, &g, &b);
+    rgb_u32_to_Vector3(r, g, b, &color);
+    return color;
+}
+
+typedef struct PICK_RAY {
+    Vector3 origin, direction;
+    f32 spread;
+} PICK_RAY;
+
+// Objects whose material has a vertex(), each with the shader of its material. The others are drawn before.
+static void moved_objects_draw(const PICK_PACKET_DATA* packet_data, PICK_RAY ray, u64 frame_number) {
+    const RENDER_OBJECT_LIST* list = packet_data->objects;
+    u32 used_shader = INVALID_ID, used_variant = 0;
+    for (u32 i = 0; list && i < list->count; ++i) {
+        RENDER_OBJECT* object = &list->objects[i];
+        MATERIAL* m = material_system_drawn_get(object->draw.material);
+        if (!m->has_vertex || !render_object_hit_by_ray(object, ray.origin, ray.direction, ray.spread)) continue;
+        const MATERIAL_PICK_SHADER* pick = &material_shader_get(m->material_shader)->pick;
+        SHADER* shader = pick->id != INVALID_ID ? shader_system_get_by_id(pick->id) : 0;
+        if (!shader) continue;
+        const u32 variant = m->variant & SHADER_VARIANT_DOUBLE_SIDED;
+        if (used_shader != pick->id) {
+            used_shader = INVALID_ID;
+            if (!shader_system_use_by_id(pick->id) || !renderer_shader_use(shader)) continue;
+            if (!material_system_apply_pick_global(m->material_shader, &packet_data->world_projection, &packet_data->world_view)) continue;
+            used_shader = pick->id;
+            used_variant = INVALID_ID;
+        }
+        if (used_variant != variant) {
+            used_variant = INVALID_ID;
+            if (!renderer_shader_variant_use(shader, variant)) continue;
+            used_variant = variant;
+        }
+        if (material_system_apply_pick(m, frame_number, &object->draw.model, id_color_get(object->draw.unique_id))) renderer_geometry_draw(&object->draw);
+    }
+}
+#endif
+
 b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
     (void)render_target_index;
 #ifdef YPLATFORM_WEB
@@ -609,7 +658,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
 
     for (u32 i = 0; list && i < list->count; ++i) {
         RENDER_OBJECT* object = &list->objects[i];
-        if (!render_object_hit_by_ray(object, packet_data->camera_position, ray, pixel_spread)) {
+        if (material_system_drawn_get(object->draw.material)->has_vertex || !render_object_hit_by_ray(object, packet_data->camera_position, ray, pixel_spread)) {
             continue;
         }
         if (!pick_instance_ensure(self, next_instance)) {
@@ -617,11 +666,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
         }
         shader_system_bind_instance(next_instance++);
 
-        // Get color based on id
-        Vector3 id_color;
-        u32 r, g, b;
-        u32_to_rgb(object->draw.unique_id, &r, &g, &b);
-        rgb_u32_to_Vector3(r, g, b, &id_color);
+        const Vector3 id_color = id_color_get(object->draw.unique_id);
         if (!shader_system_uniform_set_by_index(data->world_shader_info.id_color_location, &id_color)) {
             PRINT_ERROR("Failed to apply id color uniform.");
             return false;
@@ -636,6 +681,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
         // Draw it.
         renderer_geometry_draw(&object->draw);
     }
+    moved_objects_draw(packet_data, (PICK_RAY){packet_data->camera_position, ray, pixel_spread}, frame_number);
 
     if (!renderer_renderpass_end(pass)) {
         PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
@@ -677,11 +723,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
         }
         shader_system_bind_instance(next_instance++);
 
-        // Get color based on id
-        Vector3 id_color;
-        u32 r, g, b;
-        u32_to_rgb(geo->unique_id, &r, &g, &b);
-        rgb_u32_to_Vector3(r, g, b, &id_color);
+        const Vector3 id_color = id_color_get(geo->unique_id);
         if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
             PRINT_ERROR("Failed to apply id color uniform.");
             return false;

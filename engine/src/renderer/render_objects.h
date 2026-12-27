@@ -11,9 +11,11 @@
 /** @brief One geometry of one instance, kept from frame to frame. */
 typedef struct RENDER_OBJECT {
     GEOMETRY_RENDER_DATA draw;
-    // World-space bounding box.
+    // World-space bounding box, with room for what the vertex() of its material can do.
     Vector3 center;
     Vector3 half_extents;
+    // MATERIAL.move_max, as it is in the box.
+    f32 move_max;
     b8 transparent;
     // When this object last changed. Newer changes always have higher numbers, across all lists.
     u64 revision;
@@ -54,6 +56,8 @@ YAPI void render_object_list_end(RENDER_OBJECT_LIST* list);
 YAPI void render_object_list_model_set(RENDER_OBJECT_LIST* list, u32 index, const Matrice4* model);
 /** @brief For an object whose vertices or geometry extents changed: marks it as changed, and updates its box. */
 YAPI void render_object_list_shape_changed(RENDER_OBJECT_LIST* list, u32 index);
+/** @brief For when some material's move_max changed: updates the boxes of the objects that have it. */
+YAPI void render_object_list_moves_refresh(RENDER_OBJECT_LIST* list);
 YAPI void render_object_list_destroy(RENDER_OBJECT_LIST* list);
 
 /** @brief World-space bounding box of a geometry. Geometry without bounds gets a huge box, so it is never culled. */

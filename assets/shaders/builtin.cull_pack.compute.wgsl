@@ -6,7 +6,7 @@
 const MAX_VIEWS: u32 = 5u;
 const WORDS_PER_LIST: u32 = 128u;
 // As in gpu_driven.h.
-const MAX_LISTS: u32 = 32u;
+const MAX_LISTS: u32 = 48u;
 
 struct CullList {
     first: u32,  // Command.
@@ -44,7 +44,7 @@ struct CullObject {
 // Matches GPU_CULL_VISIBILITY.
 struct Visibility {
     draw_counts: array<u32, MAX_LISTS>,
-    bits: array<u32, 4096>,  // 128 words per list, one bit per object.
+    bits: array<u32, 6144>,  // 128 words per list, one bit per object.
 };
 
 struct DrawIndexedIndirectCommand {
@@ -62,15 +62,15 @@ struct DrawIndexedIndirectCommand {
 
 // Per list: visible objects before this workgroup's, and in total.
 // One longer than draw_counts: naga would give both arrays the same type, and SPIR-V allows its layout only in buffers.
-var<workgroup> visible_before: array<u32, 33>;
-var<workgroup> visible_total: array<u32, 33>;
+var<workgroup> visible_before: array<u32, 49>;
+var<workgroup> visible_total: array<u32, 49>;
 
 // As gpu_cull_view_list() in gpu_driven.h, after the lists of the views before.
 fn object_list(view: u32, flags: u32) -> u32 {
     if (view == 0u) {
         return (flags >> 2u) & 15u;
     }
-    return cull.camera_list_count + (view - 1u) * cull.shadow_list_count + ((flags >> 6u) & 3u);
+    return cull.camera_list_count + (view - 1u) * cull.shadow_list_count + ((flags >> 6u) & 7u);
 }
 
 @compute @workgroup_size(64, 1, 1)

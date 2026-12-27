@@ -1,0 +1,10 @@
+!version = 1
+id = "c49395ec-8b68-46e0-bd4b-aff796725966"
+# For the picture tests: 200 meters away from its object.
+shader = @ext(1)
+direction = [0.0, 0.0, -1.0]
+distance = 200.0
+tint = [1.0, 0.3, 0.9, 1.0]
+
+[ext_resource]
+1 = { id = "d2842249-be2e-4656-86de-2a9b69157843", path = "res://shaders/pictures_moved.y_shader.wgsl" }

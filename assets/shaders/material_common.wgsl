@@ -1,5 +1,6 @@
 // What a material's shader works with. The engine puts this file and the material's own (*.y_shader.wgsl) into shader.wgsl,
-// and into shadow.wgsl for materials with holes, see engine/src/renderer/material_shader.h.
+// into shadow.wgsl for materials with holes or with a vertex(), and into worldpick_shader.wgsl for those with a vertex(). See
+// engine/src/renderer/material_shader.h.
 
 // One place of a surface.
 struct surface_input {
@@ -63,6 +64,33 @@ struct ambient_input {
     reflection: vec3f,
     // How much of it a realistic surface reflects: f0 * x + y, where f0 is what it reflects when seen from the front.
     reflection_amount: vec2f,
+};
+
+// One vertex, for vertex(). Everything is in the world, in meters, unless it says otherwise.
+struct vertex_input {
+    position: vec3f,
+    // In the model, for what should move the same wherever it stands.
+    object_position: vec3f,
+    // Where the object is: the origin of its model.
+    object_origin: vec3f,
+    // 1 long. The tangent is along the x of the texture, with it or against it.
+    normal: vec3f,
+    tangent: vec3f,
+    uv: vec2f,
+    color: vec4f,
+    // In seconds. It starts again after an hour, so that it stays exact.
+    time: f32,
+};
+
+// Where the vertex goes. It starts as it is without vertex(), which changes what it wants to be different. fragment() gets
+// all of it. The normal and the tangent don't have to be 1 long.
+struct vertex_result {
+    // Not further away than the material's "@move_max".
+    position: vec3f,
+    normal: vec3f,
+    tangent: vec3f,
+    uv: vec2f,
+    color: vec4f,
 };
 
 // The same as normal_from_map_scaled(), but not 1 long. That is enough for the surface's normal, and faster.

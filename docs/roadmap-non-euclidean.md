@@ -26,6 +26,33 @@ How YwmaaEngine could have worlds that can't exist: rooms larger inside than out
 - **Right for both eyes:** a portal is drawn for each eye from its own position. A flat picture looks like a poster in VR.
 - **The world stays readable:** picking, selection and debug lines have to work through portals as well, or levels can't be built.
 
+## The Mathematics of Curved Space
+
+With 4x4 matrices, a point gets a fourth number `w` and lies on a surface in four dimensions: `w² - x² - y² - z² = 1` in hyperbolic space, `w² + x² + y² + z² = 1` in spherical space, and `w = 1` in flat space, as now. A movement stays one matrix multiplication. Distances here are in units of the curvature radius.
+
+**Ways to store a place:**
+
+| Approach | Numbers | For | Against |
+| --- | ---: | --- | --- |
+| **4x4 matrices** (hyperboloid and 4D sphere) | 16 | Fit `WorldTransform` and the shaders. Straight lines stay straight after projection, so the GPU puts triangles in the right place. The inverse is cheap | Rounding errors have to be repaired now and then. In 32 bits, points far from the origin fail at a distance of about 9 |
+| **Vector and quaternion** (gyrovectors) | 7 | Small, near to `Transform`, and turn into flat space at curvature 0. Points stay usable to about 17 | Combining movements is slower and harder to follow. Lines are bent in this model, so points are converted before drawing, or triangles divided |
+| **Rotors** (geometric algebra) | 8 | One formula for all three spaces, where one constant is -1, 0 or +1. Blend smoothly and are easy to repair | Hard to read and debug, and the GPU needs a matrix anyway |
+| **Flat cells joined by portals** | none new | Uses steps 1 and 2, and Jolt works inside a cell | Only near to the real thing: all the curvature sits at edges and corners, where it can be noticed |
+| **Following light through any geometry** | varies | Also black holes, wormholes and stranger spaces | Slow, and doesn't fit meshes or physics |
+
+**Recommended:**
+1. **In scenes:** the normal `Transform`, relative to a cell. Its position is read as a direction and a distance from the cell's centre, so curvature 0 is exactly what exists today, and scene files and the Inspector stay as they are.
+2. **In the world and on the GPU:** 4x4 matrices, made from it by the exponential map.
+3. **Rotors** only if blending or rounding errors turn out to be a problem.
+
+**Also needed:**
+- **Exponential and logarithm maps:** from "this direction, this far" to a place, and back. For movement, aiming and AI.
+- **Parallel transport:** carries a direction along a path. After a walk around a loop one faces another way, which a game can use.
+- **Tilings:** a place is a cell and a position inside it. Every approach needs this for large worlds, because of the precision above.
+- **Curved trigonometry:** true distances, light that fades with the area of a sphere (`sinh²` or `sin²` of the distance), and formulas for tests, such as the area of a triangle from its angles.
+
+**What it costs in general:** Jolt, shadows, navigation and most tools assume flat space. There is no true scaling: a larger copy of a thing has another shape, so `scale` applies to the mesh before it is placed. Few people know this mathematics.
+
 ## Steps
 
 ### Impossible Spaces
@@ -59,9 +86,9 @@ Needs steps 1 to 3 of [roadmap-xr.md](roadmap-xr.md).
 
 #### 5. The Mathematics and a First Picture
 - **Scope:** positions and movements in hyperbolic, flat and spherical space, with one number for the curvature, and a vertex stage that draws meshes in it. A testbed scene to fly through.
-- **Find out first:** how to store a place. A vector and a quaternion (gyrovectors, as in Hyperbolica) are small and turn into normal space at curvature 0; 4x4 matrices (the hyperboloid model) fit the engine's `Transform` better.
+- **Find out first:** whether the recommended way [above](#the-mathematics-of-curved-space) holds: `Transform` relative to a cell, and 4x4 matrices for the world and the GPU. Measure the drift after a long walk, with matrices repaired and not.
 - **Files:** `plugins/curved_space/`, tests against known formulas.
-- **Watch out:** hyperbolic space grows exponentially, so 32-bit numbers fail not far from the origin. The player stays at the origin and the world moves; places are stored relative to the cell of a tiling. Straight lines don't stay straight in every model, so large triangles have to be divided.
+- **Watch out:** the player stays at the origin and the world moves, or 32-bit numbers fail within a short walk. Triangles need no dividing to be in the right place, but light worked out per vertex and meshes that should bend with the space may. In spherical space, things more than half way around are drawn in a second pass.
 - **Done when:** tests hold for angles of triangles and for moving around a loop, curvature 0 gives the same picture as the normal renderer, and ten minutes of walking causes no visible drift.
 
 #### 6. A World in It
@@ -99,3 +126,4 @@ Looked up on 2026-12-27.
 **Open:**
 - Whether the goal is only impossible spaces, or curved spaces too. The recommendation is steps 1 to 4 first, and 5 to 7 only for a game that wants them.
 - Stencil or textures: step 1 decides by measuring.
+- The way to store a place: recommended above, step 5 confirms it.

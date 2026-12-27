@@ -23,6 +23,9 @@ Standalone Editor (default: single downloadable `ywmaa` binary wrapping `editor_
 Optional Embedded Mode (`-Deditor=true` on game exports)
   └── Compiles editor_lib into the game executable as a toggleable overlay/mode
       (useful for dev builds, in-game level builders, or even release builds if desired)
+
+Single Panes in Other Programs (planned, steps 10 and 12)
+  └── Scene Tree, Inspector, ... with EDIT_CONTEXT and a config each, without the rest of the editor
 ```
 
 ## Project Layout (`project.yproj`)
@@ -88,7 +91,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -107,6 +110,41 @@ Each step fits roughly one session. Steps 1 to 6 and the documentation for scrip
 - **Scope:** Wire `ui_dock` tear-off tabs onto [Several windows](roadmap-engine.md#several-windows) (Steps 1–5) so users can drag Scene/Inspector/Viewport panes to a second monitor, plus Open/Save/Folder dialogs for project creation: `platform_file_dialog_open` has them ([apps-history.md](apps-history.md)), and `ui_file_picker` is the same as a pane.
 - **Done when:** Dragging a docked tab creates a live second OS window on Linux (Wayland/X11) and Windows without breaking input, focus, or rendering.
 
+### 10. Panes for Other Programs
+Independent of steps 7 to 9, and before step 11, so that plugins aren't built around the private `EDITOR` struct.
+- **Now:** a game can have the whole editor (`-Deditor=true`) or nothing. Scene Tree and Inspector already run without the rest in `editor_scene_tests.c`, but only with an `EDITOR` that is filled in by hand from `editor_internal.h`. Docking, menus, tables, color picker, file picker and node graph are in `ywmaa_ui`, and undo and scene edits in the engine, so any program can use those.
+- **Scope:**
+  - `EDIT_CONTEXT` with what panes share: scene tree, root, selection, `YUNDO`, `SCENE_UNDO`, and a callback for requests such as "open this scene". Scene Tree and Inspector take it and their own state instead of `EDITOR*`. The editor uses them in the same way.
+  - A config for each pane, where 0 means as in the editor. Inspector: which components and properties are shown, a function that draws a property in its own way, something above and below the components, and flags without Add, Remove and Help. Scene Tree: which entities are shown, which presets can be made, own menu items and buttons in a row, and only looking without changing.
+  - Public headers for this, without `editor_internal.h`. At first only as source: a program is built together with this version of the engine.
+- **Files:** `editor_lib/src/edit_context.{h,c}`, `panel_scene_tree.{h,c}`, `panel_inspector.{h,c}`, `editor.c`, a small level builder in the testbed.
+- **Watch out:** two of the same pane at once need their own state and IDs. A hidden property can still be changed by undo. A program that takes only the Inspector shouldn't get the Asset Browser with it: look at its size. Web has no `editor_lib` library, its files are built into the engine.
+- **Done when:** the testbed shows a Scene Tree with only lights and an Inspector with a button of its own, without `EDITOR` and with undo, and the editor looks and works as before.
+
+### 11. Quick Editor Plugins (as Godot's `EditorPlugin`)
+A project adds to its editor with one file and a build, and sees it without starting the editor again. Uses the loader of `game_lib`, so it doesn't have to wait for the whole [plugin system](roadmap-plugins.md); its `[editor]` part later calls the same functions (`YEDITOR_TOOL_PLUGIN`).
+- **Scope:**
+  - A registry instead of the fixed lists in `editor.c`: panes, menu items with shortcuts, buttons in the toolbar, drawing of a property or component in the Inspector, tools and lines in the Viewport, kinds of assets with what a double click does, and items in the menus of entities and assets. The editor's own panes are registered in the same way.
+  - Everything is registered for an owner and goes away with it, when the plugin is switched off or loaded again.
+  - What a plugin can ask and do: `EDIT_CONTEXT` from step 10, the project, opening files, messages, and events such as "the selection changed".
+  - Switching plugins on and off for each project, "New Editor Plugin" that makes a working example, and a page in [docs/scripting](scripting/README.md).
+  - **Protection from crashes:** unsaved changes are also written to `.ywmaa/recovery/` from time to time and offered at the next start. After a crash in a plugin's code, the editor starts without it and says so.
+- **Files:** `editor_lib/src/editor_plugin.{h,c}`, `editor.c`, `editor_game_lib.c` (sharing its loading and building), `ywmaa_ui/src/ui/ui_dock.{h,c}`.
+- **Watch out:**
+  - Panes are numbers in saved layouts, and `UI_DOCK_CONFIG.titles` is an array by that number. Plugins need lasting names and a function for the title. The place of a pane whose plugin is missing is kept, and old layouts still open.
+  - Kinds of undo steps from a plugin go with its code (`yundo_type_remove`). Plugins should prefer `scene_undo_*`, whose steps stay.
+  - An idle editor stays idle: plugins ask for frames, they don't get one all the time.
+- **Done when:** in a new project, an example with a pane, a menu item, an own Inspector row and a Viewport tool is made, changed and loaded again while the editor runs. After a crash on purpose, the unsaved changes can be brought back.
+- **To decide (owner), before starting:**
+  1. **Where its code is.** Suggested: a library of its own next to `game_lib`, named in `project.yproj`, so that games never contain editor code. The other way, in `game_lib` itself, is one file less but ships with the game.
+  2. **How long a built plugin keeps working.** Editor plugins call `ui_*` and use `UI_BOX` directly, which the lasting interface of the plugin system doesn't have. Suggested: they are built for one version of the editor, and others are refused with a clear message.
+  3. **Whether C and Zig are enough at first.** Godot's plugins are quick because a script needs no compiler; here one needs Zig until YScript exists. Suggested: C and Zig first, with handles and simple values in the registry, so that YScript can use the same one later.
+
+### 12. Asset Browser and Viewport for Other Programs
+- **Scope:** the same as step 10 for the panes that are tied most to the editor. The Asset Browser gets a folder to stay in and the kinds it shows, without `PROJECT` and scenes; the Viewport gets its tools, keys and camera from a config, without `EDITOR`. Help too, if a program needs it.
+- **Files:** `panel_asset_browser.{h,c}`, `editor_assets.{h,c}`, `panel_viewport.{h,c}`, `editor_gizmo.{h,c}`, `editor_preview.{h,c}`, `editor_place.c`.
+- **Done when:** the level builder in the testbed picks a model from one folder, places it and moves it with a gizmo, without `EDITOR`.
+
 ## Later / Backlog
 
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
@@ -116,7 +154,7 @@ Each step fits roughly one session. Steps 1 to 6 and the documentation for scrip
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md). Each one gets its pages in [docs/scripting](scripting/README.md).
 - **More for Help:** pages for shaders and materials, pages of plugins, and opening web addresses with a click.
-- **Plugin Manager Panel & `YEDITOR_TOOL_PLUGIN` seam:** browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).
+- **Plugin Manager Panel:** the list of step 11 for all plugins of the plugin system: browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).
 
 ## Decisions
 

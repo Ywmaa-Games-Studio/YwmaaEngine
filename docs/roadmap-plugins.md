@@ -180,6 +180,14 @@ The scheduler resolves `before`/`after` constraints deterministically once on pl
 | AI / ML Compute | `YAI_COMPUTE_PLUGIN` (WGSL, Vulkan `.spv` coop-matrix, optional CUDA/ROCm/Metal) | [roadmap-ai.md](roadmap-ai.md) |
 | Editor Tools | `YEDITOR_TOOL_PLUGIN` via `plugin_impl` (tool modes, panels, Viewport overlays, `yundo`) | [roadmap-editor.md](roadmap-editor.md) |
 
+### Editor Plugins: What Is Different
+
+The editor's side is planned in [roadmap-editor.md](roadmap-editor.md) (step 11): a registry for panes, menus, Inspector rows and Viewport tools, first for a library in the project itself. The `[editor]` part of a plugin gets the same registry as `YEDITOR_TOOL_PLUGIN`, so there is only one way to extend the editor. Three things differ from other plugins, and the first is still to decide (owner):
+
+- **The UI isn't in the lasting ABI.** `[editor]` parts call `ui_*` and use `UI_BOX` directly, but `yplugin_sdk.h` includes no internal headers. Suggested: they may include the headers of `ywmaa_ui` and are built for one version of the editor. `[runtime]` and `[cooker]` parts keep the lasting ABI.
+- **They run in the editor's process,** unlike the game, so a crash would lose unsaved changes. Step 11 of the editor brings a recovery file and a start without the plugin that crashed.
+- **They don't wait for steps 1 to 5 here.** The project's library is loaded by what `game_lib` uses now, and moves to `plugin_manager` when that exists.
+
 ### Full Hot-Reload for ALL Plugins (Including Hardware/Driver Plugins)
 
 Every native plugin — feature/world plugins, `[cooker]` modules, `[editor]` tools, physics, navigation, audio, **and** renderers/UIs — supports live hot-reload during development via one deterministic 4-phase protocol:
@@ -216,7 +224,7 @@ Each step fits roughly one session.
 - **Done when:** A standalone sample C plugin compiled *only* against `yplugin_sdk.h` loads, queries both `YENGINE_HOST_API` and `host_get_proc_address`, allocates from its own `YHEAP`, registers a `YWORLD` component, rejects out-of-range `api_min`/`api_max` cleanly, and unloads with zero leaks under `YMEMORY_DEBUG=1`.
 
 ### 3. Live-Patched `plugin_services`, 1-to-Many `plugin_impl` & Schedule Wiring
-- **Scope:** Implement `plugin_services.{h,c}` with **host-owned stable service structs patched in-place** on reload (plus stub/no-op fallback on unload and optional `service_added`/`service_removed` events) and the universal 1-to-many **`plugin_impl_add` / `plugin_impl_list`** registry (auto-removing owned entries on unload). `plugin_schedule.{h,c}` is already implemented as a standalone parallel DAG scheduler (Step 3 of [roadmap-threading.md](roadmap-threading.md), [threading-history.md](threading-history.md)) — wire it into `plugin_manager` / `YENGINE_HOST_API` (calling `plugin_schedule_remove_by_owner` on plugin unload/reload). Define public extension seam headers for `RENDER_WORLD_EXT`, `ASSET_IMPORTER_PLUGIN`/`EXPORTER`, and `YEDITOR_TOOL_PLUGIN`.
+- **Scope:** Implement `plugin_services.{h,c}` with **host-owned stable service structs patched in-place** on reload (plus stub/no-op fallback on unload and optional `service_added`/`service_removed` events) and the universal 1-to-many **`plugin_impl_add` / `plugin_impl_list`** registry (auto-removing owned entries on unload). `plugin_schedule.{h,c}` is already implemented as a standalone parallel DAG scheduler (Step 3 of [roadmap-threading.md](roadmap-threading.md), [threading-history.md](threading-history.md)) — wire it into `plugin_manager` / `YENGINE_HOST_API` (calling `plugin_schedule_remove_by_owner` on plugin unload/reload). Define public extension seam headers for `RENDER_WORLD_EXT`, `ASSET_IMPORTER_PLUGIN`/`EXPORTER`, and `YEDITOR_TOOL_PLUGIN` (the registry of [the editor's step 11](roadmap-editor.md), if it exists by then).
 - **Files:** `engine/src/core/plugin_services.{h,c}`, `engine/src/renderer/render_world_ext.h`, `engine/src/plugins/yplugin_editor_ext.h`, wiring into `engine/src/core/plugin_manager.{h,c}` & `engine/src/plugins/yplugin_sdk.h`, tests.
 - **Watch out:** Zero domain-specific types (`terrain`, `water`, `destruction`) inside `engine/` or `yplugin_sdk.h`; preserve the existing `plugin_schedule.{h,c}` API and tests when wiring it into `plugin_manager`.
 - **Done when:** Producer/consumer mock plugins share a live-patched service pointer across reload/unload, register/auto-remove 1-to-many implementations, and register/auto-remove scheduled systems through `plugin_manager` in exact `stage` + `before`/`after` order.
@@ -249,7 +257,7 @@ Each step fits roughly one session.
 - **Signed binary plugin verification & trust prompt:** Optional signature checking before loading untrusted prebuilt `bin/<target>/` native plugins in the Editor.
 - **Multi-language native SDK bindings:** Auto-generated idiomatic Zig, Rust, and C++ wrappers driven directly by `zig build plugin-api-dump`.
 - **Remote plugin catalog / registry client:** Browse and install self-contained plugin folders from Git/HTTP registries inside the Editor (still without `build.zig.zon`).
-- **Startup crash safe-mode:** Automatically detect a crash inside a plugin's `on_load`/`on_init` and relaunch the Editor with that plugin disabled.
+- **Startup crash safe-mode:** For all kinds of plugins, as step 11 of the [editor](roadmap-editor.md) does for editor plugins: automatically detect a crash inside a plugin's `on_load`/`on_init` and relaunch the Editor with that plugin disabled.
 
 ## What other engines do
 

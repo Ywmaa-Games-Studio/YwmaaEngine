@@ -291,7 +291,14 @@ The other engines: Unity and Godot also have a list of materials for each object
 - **Tests:** new ones for copies of entities and files, materials of parts, the preview, and a dropped model after opening the scene again. 613 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
 - **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
-- **Phone and Quest:** only built, not run. The check [is still open](roadmap-editor.md#before-the-next-step), because the renderer changed: materials of single parts, and `material_override` for the whole model.
+- **Phone and Quest 3S** (checked later on the same day), against the version before (`646c0d7`), Sponza on Vulkan without the UI, two runs each in turns, frame p50 in ms:
+
+  | | Before | Now | Now, with another material on 10 of Sponza's materials |
+  |---|---|---|---|
+  | Phone (Mali-G610), 1,200 frames | 22.5, 22.2 | 22.6, 22.4 | 22.9, 22.3 |
+  | Quest 3S, 1,800 frames | 14.5, 14.5 | 14.5, 14.5 | 15.4, 15.1 |
+
+  The picture is the same as before, no more different than two runs of one version, and the other materials are on the right parts, on the Quest in both eyes. The last column has another picture, stone in place of cloth, so its time says nothing about the code. Looked at in screenshots, not through the headset.
 - **Not tried:** running on Windows. The code for macOS wasn't compiled.
 
 ## Keys as in Blender (2026-12-27)

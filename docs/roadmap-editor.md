@@ -89,9 +89,6 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](editor-history.md). Next is the [documentation for scripting](#next-documentation-for-scripting-and-a-help-pane). Steps 7 to 9 come after v0.1.
 
-### Before the next step
-- **Check on the phone and the Quest 3S:** materials of single parts ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)) changed the renderer and were only built for them. Same picture and speed as commit `646c0d7`, in turns.
-
 ### Next: Documentation for Scripting, and a Help Pane
 - **Scope:** Documentation for the project's own C or Zig library (`core/game_lib.h`, `core/game_run.h`), in a folder of its own, `docs/scripting/`, and readable in the editor, like Godot's help.
   - **Guide** in `docs/scripting/`: first steps, a first component, `start`/`update`/`stop`, systems on several cores, input, scenes, finding mistakes.

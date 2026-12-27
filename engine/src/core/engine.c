@@ -30,6 +30,7 @@
 #include "data_structures/darray.h"
 
 #include "renderer/debug_lines.h"
+#include "renderer/material_shader.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/camera_texture.h"
 #include "renderer/render_commands.h"
@@ -1050,6 +1051,26 @@ void engine_moving_camera_set(b8 enabled) {
 
 b8 engine_moving_camera_get(void) {
     return moving_camera_enabled;
+}
+
+static b8 look_demo_enabled = false;
+static E_MATERIAL_LOOK material_look = MATERIAL_LOOK_OF_SHADER;
+
+void engine_look_demo_set(b8 enabled) {
+    look_demo_enabled = enabled;
+}
+
+b8 engine_look_demo_get(void) {
+    return look_demo_enabled;
+}
+
+b8 engine_material_look_set(const char* name) {
+    material_look = material_look_find(name);
+    return material_look != MATERIAL_LOOK_OF_SHADER;
+}
+
+E_MATERIAL_LOOK engine_material_look_get(void) {
+    return material_look;
 }
 
 void engine_debug_lines_set(b8 enabled) {

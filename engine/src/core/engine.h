@@ -171,6 +171,16 @@ YAPI b8 engine_moving_object_get(void);
 /** @brief Asks the application to show all kinds of debug lines (used by --debug-lines). */
 YAPI void engine_debug_lines_set(b8 enabled);
 YAPI b8 engine_debug_lines_get(void);
+/** @brief Asks the application to add an object for each look of materials to its main scene (used by --look-demo). */
+YAPI void engine_look_demo_set(b8 enabled);
+YAPI b8 engine_look_demo_get(void);
+/**
+ * @brief The look of all materials with the built-in shader that don't say which one they want, for comparing how fast they are
+ * (used by --look). Before materials are loaded.
+ * @param name pbr, toon, blinn_phong or unlit.
+ */
+YAPI b8 engine_material_look_set(const char* name);
+YAPI E_MATERIAL_LOOK engine_material_look_get(void);
 /** @brief Starts with shadows on or off (used by --no-shadows). */
 YAPI void engine_shadows_set(b8 enabled);
 /** @brief Starts with distant shadows that may show moving objects a few frames late, or not (used by --no-shadow-lag). */

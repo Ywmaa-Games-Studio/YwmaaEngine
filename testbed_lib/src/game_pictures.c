@@ -76,6 +76,9 @@ typedef enum PICTURE_CHANGE {
     // One whose shader doesn't work.
     PICTURE_CHANGE_SHADER_WRONG,
     PICTURE_CHANGE_SHADER_REMOVED,
+    // An object with each look, in the sun and in the shadow of a beam.
+    PICTURE_CHANGE_LOOKS_ADDED,
+    PICTURE_CHANGE_LOOKS_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
@@ -92,7 +95,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "looks-added", "looks-removed", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define HOLES_MATERIAL "pictures_holes"
 #define SHADER_MATERIAL "pictures_shader"
@@ -341,6 +344,12 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             return true;
         case PICTURE_CHANGE_SHADER_REMOVED:
             box_remove(state);
+            return false;
+        case PICTURE_CHANGE_LOOKS_ADDED:
+            game_world_looks_place(&state->world, (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
+            return true;
+        case PICTURE_CHANGE_LOOKS_REMOVED:
+            game_world_looks_remove(&state->world);
             return false;
         case PICTURE_CHANGE_SHADOWS_OFF:
             shadows_set(false);

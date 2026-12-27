@@ -8,6 +8,7 @@
 #include "resources/resource_types.h"
 #include "systems/resource_system.h"
 #include "math/ymath.h"
+#include "renderer/material_shader.h"
 #include "loader_utils.h"
 
 #include "io/filesystem.h"
@@ -153,7 +154,7 @@ static b8 numbers_collect(const YTEXT_VALUE* value, f64* numbers, u32* count) {
 
 // Everything that the engine doesn't know is for the material's own shader. That says whether it fits.
 static void custom_values_read(YTEXT* text, const char* path, MATERIAL_CONFIG* config) {
-    static const char* const engine_keys[] = {"id", "shader", "alpha", "alpha_cutoff", "double_sided"};
+    static const char* const engine_keys[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided"};
     const YTEXT_TABLE* root = ytext_root(text);
     if (root->count == 0) return;
     config->custom_values = yallocate_aligned(root->count * sizeof(MATERIAL_CUSTOM_VALUE), 8, MEMORY_TAG_MATERIAL_INSTANCE);
@@ -199,7 +200,7 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
     if (!text) return false;
     const YTEXT_TABLE* root = ytext_root(text);
 
-    static const char* const known_keys[] = {"id", "shader", "albedo", "metallic", "roughness", "roughness_range", "normal_scale", "occlusion",
+    static const char* const known_keys[] = {"id", "shader", "light", "albedo", "metallic", "roughness", "roughness_range", "normal_scale", "occlusion",
                                              "emissive", "emissive_strength", "alpha", "alpha_cutoff", "double_sided"};
     shader_read(text, path, config);
     const b8 is_custom = material_config_is_custom(config);
@@ -226,6 +227,9 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
     }
     config->alpha_cutoff = (f32)ytext_get_f64(root, "alpha_cutoff", config->alpha_cutoff);
     config->double_sided = ytext_get_b8(root, "double_sided", config->double_sided);
+    const char* look = ytext_get_string(root, "light", "");
+    config->look = material_look_find(look);
+    if (config->look == MATERIAL_LOOK_OF_SHADER && ytext_get(root, "light")) PRINT_WARNING("'%s': light can be pbr, toon, blinn_phong or unlit, not '%s'.", path, look);
     const char* alpha = ytext_get_string(root, "alpha", alpha_names[config->alpha]);
     b8 is_alpha_known = false;
     for (u32 i = 0; i < sizeof(alpha_names) / sizeof(alpha_names[0]); ++i) {
@@ -265,6 +269,7 @@ b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
     numbers_write(text, "emissive", config->emissive.elements, defaults.emissive.elements, 3);
     numbers_write(text, "emissive_strength", &config->emissive_strength, &defaults.emissive_strength, 1);
     numbers_write(text, "alpha_cutoff", &config->alpha_cutoff, &defaults.alpha_cutoff, 1);
+    if (config->look != MATERIAL_LOOK_OF_SHADER) ytext_set_string(text, root, "light", material_look_name(config->look));
     if (config->alpha != defaults.alpha) ytext_set_string(text, root, "alpha", alpha_names[config->alpha]);
     if (config->double_sided) ytext_set_b8(text, root, "double_sided", true);
     for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {

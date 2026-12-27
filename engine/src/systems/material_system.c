@@ -41,7 +41,7 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 irradiance_map;
     u16 prefilter_map;
     u16 brdf_lut;
-    u16 pbr_params;
+    u16 light_options;
     u16 ambient_color;
     u16 view_position;
     u16 time;
@@ -229,7 +229,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.irradiance_map = INVALID_ID_U16;
     state_ptr->material_locations.prefilter_map = INVALID_ID_U16;
     state_ptr->material_locations.brdf_lut = INVALID_ID_U16;
-    state_ptr->material_locations.pbr_params = INVALID_ID_U16;
+    state_ptr->material_locations.light_options = INVALID_ID_U16;
     for (u32 c = 0; c < 4; ++c) {
         state_ptr->shadow_light_spaces[c] = Matrice4_identity();
     }
@@ -325,7 +325,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.irradiance_map = shader_system_uniform_index(s, "irradiance_map");
     state_ptr->material_locations.prefilter_map = shader_system_uniform_index(s, "prefilter_map");
     state_ptr->material_locations.brdf_lut = shader_system_uniform_index(s, "brdf_lut");
-    state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
+    state_ptr->material_locations.light_options = shader_system_uniform_index(s, "light_options");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
     state_ptr->material_locations.time = shader_system_uniform_index(s, "time");
@@ -415,6 +415,25 @@ static const MATERIAL_SHADER_VERSION* version_get(const MATERIAL* m) {
     return material_shader_get(m->shader_id == state_ptr->ui_shader_id ? MATERIAL_SHADER_BUILTIN : m->material_shader);
 }
 
+// The built-in shader has its values and textures in the config itself, with any look.
+static b8 is_custom(const MATERIAL* m) {
+    return m->config && material_config_is_custom(m->config);
+}
+
+// Remembers a value for a shader that can be read again, or may not be there yet. False if the built-in shader has no such value.
+static b8 config_value_set(MATERIAL* m, const char* name, const f32* numbers, const f64* converted, u32 count) {
+    if (is_custom(m)) {
+        material_config_custom_value_set(m->config, name, converted, count);
+        return true;
+    }
+    for (u32 i = 0; i < sizeof(config_values) / sizeof(config_values[0]); ++i) {
+        if (!strings_equal(config_values[i].name, name) || config_values[i].count != count) continue;
+        ycopy_memory((u8*)m->config + config_values[i].offset, numbers, count * sizeof(f32));
+        return true;
+    }
+    return false;
+}
+
 b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count) {
     const b8 is_cutoff = strings_equal(name, "alpha_cutoff") && count == 1;
     const MATERIAL_SHADER_VERSION* version = m->is_bound ? version_get(m) : 0;
@@ -427,9 +446,11 @@ b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, 
 
     f64 converted[MATERIAL_SHADER_MAX_NUMBERS];
     for (u32 i = 0; i < count; ++i) converted[i] = numbers[i];
-    // Its shader can be read again, or may not be there yet.
     if (m->config && is_cutoff) m->config->alpha_cutoff = numbers[0];
-    if (m->config && !is_cutoff) material_config_custom_value_set(m->config, name, converted, count);
+    if (m->config && !is_cutoff && !config_value_set(m, name, numbers, converted, count)) {
+        PRINT_ERROR("Material '%s' has no value '%s' of %u numbers.", m->name, name, count);
+        return false;
+    }
     if (!version) return true;
 
     const u32 size = version->info.values_size;
@@ -442,7 +463,7 @@ b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, 
         material_shader_value_write(value, converted, data);
     }
     // Any value of an author's shader could move the holes.
-    const b8 has_holes = m->alpha == MATERIAL_ALPHA_CUTOUT && (m->config || is_cutoff || strings_equal(name, "albedo"));
+    const b8 has_holes = m->alpha == MATERIAL_ALPHA_CUTOUT && (is_custom(m) || is_cutoff || strings_equal(name, "albedo"));
     if (has_holes && memcmp(old, data, size) != 0) state_ptr->shadow_revision++;
     material_buffer_write(&state_ptr->values, m->place, 0, data, size);
     yfree(data);
@@ -595,8 +616,8 @@ b8 material_system_apply_global(u32 shader_id,\
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.prefilter_map, pref_map));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.brdf_lut, &state_ptr->brdf_lut_map));
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.pbr_params, &pbr_params));
+        Vector4 light_options = {{{gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f, 0.0f}}};
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_options, &light_options));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, eyes->positions));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.render_mode, &render_mode));
@@ -699,11 +720,11 @@ void material_system_world_globals_get(
     out_globals->time = state_ptr->time;
 
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-    out_globals->pbr_params = (Vector4){{{
-        gfx.pbr_enabled ? 1.0f : 0.0f,
+    out_globals->light_options = (Vector4){{{
         gfx.ibl_enabled ? 1.0f : 0.0f,
         gfx.ibl_intensity,
-        gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
+        gfx.debug_shadow_cascades ? 1.0f : 0.0f,
+        0.0f}}};
 
     DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
     if (dir_light) {
@@ -786,7 +807,7 @@ static b8 values_create(MATERIAL* m, const MATERIAL_CONFIG* config, const MATERI
     for (u32 i = 0; i < info->texture_count; ++i) {
         if (texture_names[i][0]) flags |= 1u << i;
     }
-    if (m->config) {
+    if (is_custom(m)) {
         custom_values_check(config, info);
         for (u32 i = 0; i < info->value_count; ++i) {
             const MATERIAL_SHADER_VALUE* value = &info->values[i];
@@ -854,9 +875,9 @@ static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
     TEXTURE_MAP* maps[MATERIAL_MAX_TEXTURES];
     b8 result = true;
     for (u32 i = 0; i < version->info.texture_count && result; ++i) {
-        const MATERIAL_CUSTOM_VALUE* custom = m->config ? custom_value_find(config, version->info.textures[i].name) : 0;
+        const MATERIAL_CUSTOM_VALUE* custom = is_custom(m) ? custom_value_find(config, version->info.textures[i].name) : 0;
         // The built-in shader has its textures in the order of E_MATERIAL_MAP.
-        names[i] = !m->config ? config->map_names[i] : (custom ? custom->texture_name : "");
+        names[i] = !is_custom(m) ? config->map_names[i] : (custom ? custom->texture_name : "");
         maps[i] = &m->maps[i];
         m->map_count = i + 1;
         result = map_create(maps[i], &m->textures[i], version->info.textures[i].use, names[i], m->name);
@@ -949,7 +970,9 @@ static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m) {
 
     m->alpha = config->alpha;
     m->variant = (config->alpha == MATERIAL_ALPHA_CUTOUT ? SHADER_VARIANT_CUTOUT : 0) | (config->double_sided ? SHADER_VARIANT_DOUBLE_SIDED : 0);
-    if (!material_config_is_custom(config)) {
+    const b8 is_builtin = !material_config_is_custom(config);
+    const E_MATERIAL_LOOK look = is_builtin && config->look == MATERIAL_LOOK_OF_SHADER ? engine_material_look_get() : config->look;
+    if (is_builtin && (look == MATERIAL_LOOK_OF_SHADER || look == MATERIAL_LOOK_PBR)) {
         m->material_shader = MATERIAL_SHADER_BUILTIN;
         if (!material_bind(m, config)) return false;
         readiness_update(m);
@@ -957,7 +980,7 @@ static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m) {
     }
 
     // Without a shader that works, it is drawn like the default material until there is one.
-    m->material_shader = material_shader_acquire(config->shader_name, m->variant);
+    m->material_shader = material_shader_acquire(is_builtin ? MATERIAL_SHADER_BUILTIN_PATH : config->shader_name, look, m->variant);
     m->config = material_config_copy(config);
     if (material_shader_get(m->material_shader) && material_bind(m, m->config)) readiness_update(m);
     return true;
@@ -978,6 +1001,8 @@ static b8 fixed_material_create(MATERIAL* m, const char* name, Vector4 albedo) {
     MATERIAL_CONFIG config = material_config_default();
     config.shader_name = MATERIAL_SHADER_BUILTIN_NAME;
     config.albedo = albedo;
+    // What others are drawn with until they are ready can't be late itself.
+    config.look = MATERIAL_LOOK_PBR;
     string_ncopy(config.name, name, MATERIAL_NAME_MAX_LENGTH - 1);
     return load_material(&config, m);
 }

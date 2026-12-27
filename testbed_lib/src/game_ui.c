@@ -135,11 +135,6 @@ static b8 graphics_light_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETT
     gui_checkbox_key(TEXT_KEY("light.rotate"), &state->sun_auto_rotate);
     gui_tooltip(text_get("light.rotate_help"));
 
-    if (gui_checkbox_key(TEXT_KEY("light.pbr"), &gfx->pbr_enabled)) {
-        changed = true;
-    }
-    gui_tooltip(text_get("light.pbr_help"));
-
     if (gui_checkbox_key(TEXT_KEY("light.ibl"), &gfx->ibl_enabled)) {
         changed = true;
     }

@@ -300,7 +300,7 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     Vector4 shadow_windows[4];
     Vector4 ambient_color;
     i32 mode;
-    Vector4 pbr_params;
+    Vector4 light_options;
     Vector4 dir_light_color;
     Vector4 dir_light_direction;
     struct TEXTURE_MAP* shadow_map;

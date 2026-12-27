@@ -1,6 +1,7 @@
-// World material: PBR and Blinn-Phong lighting, cascaded shadows and image based lighting.
+// World material: goes through the lights, and works out their shadows and the light of the sky.
 // Used by WebGPU, by Vulkan's per-object path (VULKAN) and by Vulkan's bindless multi-draw path (VULKAN MDI).
-// How a surface looks comes from its material's own file, which the engine puts in at "@material" (material_shader.h).
+// How a surface looks, and how light falls on it, comes from its material's own file and from light_*.wgsl. The engine puts
+// them in at "@material" (material_shader.h).
 // Variants for some materials only: CUTOUT throws pixels away, DOUBLE_SIDED is also drawn from behind.
 // MULTIVIEW, here and in other shaders: both XR eyes are drawn at once, and view_index says which one it is.
 
@@ -56,8 +57,8 @@ struct global_uniform_object {
     view_position: vec3f,
 #endif
     mode: u32,
-    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
-    pbr_params: vec4f,
+    // x = ibl_enabled, y = ibl_intensity, z = debug_shadow_cascades
+    light_options: vec4f,
     dir_light: directional_light,
     time: f32,
 };
@@ -67,7 +68,8 @@ const MAX_POINT_LIGHTS = 256;
 const LIGHT_GRID_SIZE = vec3i(16, 9, 24);
 const LIGHT_GRID_CELL_COUNT = 16 * 9 * 24;
 const LIGHT_GRID_MIN_LIGHTS = 5u;
-const PI: f32 = 3.14159265359;
+// How much of a light's color a white, matt surface sends back: 2.5 / PI.
+const LIGHT_STRENGTH: f32 = 0.79577471546;
 
 struct directional_light {
     color: vec4f,
@@ -267,29 +269,6 @@ fn calculate_shadow(frag_position: vec3f, view_depth: f32, normal: vec3f, light_
     return s0;
 }
 
-// How strong and how sharp highlights are without PBR.
-fn blinn_specular(material: surface) -> vec4f {
-    let r2 = material.roughness * material.roughness;
-    let strength = (1.0 - material.roughness) * mix(vec3f(1.0), material.albedo, material.metallic);
-    return vec4f(strength, max(2.0 / (r2 * r2) - 2.0, 1.0));
-}
-
-fn calculate_directional_light(material: surface, light: directional_light, normal: vec3f, ambient_color: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
-    let diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
-
-    let half_raw: vec3f = view_direction - light.direction.xyz;
-    let half_direction: vec3f = select(normal, normalize(half_raw), dot(half_raw, half_raw) > 1e-6);
-    let highlight = blinn_specular(material);
-    let specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), highlight.w);
-
-    let ambient = ambient_color.rgb * material.albedo * material.occlusion;
-    let diffuse = light.color.rgb * diffuse_factor * material.albedo;
-    let specular = light.color.rgb * specular_factor * highlight.rgb;
-
-    let shadow = calculate_shadow(frag_position, view_depth, normal, light.direction.xyz);
-    return max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0));
-}
-
 // The first of the lights that reach a position, and the end of them.
 fn find_lights(position: vec3f) -> vec2u {
     if (light_grid.light_count < LIGHT_GRID_MIN_LIGHTS) {
@@ -319,146 +298,66 @@ fn point_light_attenuation(falloff: vec3f, distance: f32, distance_part: f32) ->
     return window * window / max(falloff.x + (falloff.y + falloff.z * distance) * distance, 1e-4);
 }
 
-fn calculate_point_light(material: surface, light: point_light, normal: vec3f, ambient_color: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec3f {
-    let light_vec: vec3f = light.position.xyz - frag_position;
-    let distance: f32 = length(light_vec);
-    let light_direction: vec3f = select(vec3f(0.0, 1.0, 0.0), light_vec / distance, distance > 1e-4);
-    let diff: f32 = max(dot(normal, light_direction), 0.0);
-
-    let reflect_direction: vec3f = reflect(-light_direction, normal);
-    let highlight = blinn_specular(material);
-    let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), highlight.w);
-
-    let attenuation = point_light_attenuation(light.falloff.xyz, distance, dot(light_vec, light_vec) * light.position.w);
-
-    let ambient = ambient_color.rgb * material.albedo * material.occlusion;
-    let diffuse = light.color.rgb * diff * material.albedo;
-    let specular = light.color.rgb * spec * highlight.rgb;
-    return max((ambient + diffuse + specular) * attenuation, vec3f(0.0));
-}
-
-fn distribution_ggx(n: vec3f, h: vec3f, roughness: f32) -> f32 {
-    let a = roughness * roughness;
-    let a2 = a * a;
-    let ndoth = max(dot(n, h), 0.0);
-    let ndoth2 = ndoth * ndoth;
-    var denom = (ndoth2 * (a2 - 1.0) + 1.0);
-    denom = PI * denom * denom;
-    return a2 / max(denom, 1e-5);
-}
-
-fn geometry_schlick_ggx(ndotv: f32, roughness: f32) -> f32 {
-    let r = roughness + 1.0;
-    let k = (r * r) / 8.0;
-    return ndotv / max(ndotv * (1.0 - k) + k, 1e-5);
-}
-
-fn geometry_smith(n: vec3f, v: vec3f, l: vec3f, roughness: f32) -> f32 {
-    let ndotv = max(dot(n, v), 0.0);
-    let ndotl = max(dot(n, l), 0.0);
-    return geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
-}
-
-fn fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
-    let c = clamp(1.0 - cos_theta, 0.0, 1.0);
-    return f0 + (vec3f(1.0) - f0) * pow(c, 5.0);
-}
-
-fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3f, roughness: f32) -> vec3f {
-    let c = clamp(1.0 - cos_theta, 0.0, 1.0);
-    return f0 + (max(vec3f(1.0 - roughness), f0) - f0) * pow(c, 5.0);
-}
-
 fn sample_cube_linear(cube_tex: texture_cube<f32>, cube_samp: sampler, dir: vec3f) -> vec3f {
     let safe_dir = select(vec3f(0.0, 1.0, 0.0), normalize(dir), dot(dir, dir) > 1e-6);
     let s = clamp(textureSampleLevel(cube_tex, cube_samp, safe_dir, 0.0).rgb, vec3f(0.0), vec3f(16.0));
     return pow(max(s, vec3f(0.0)), vec3f(2.2));
 }
 
-fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec3f, metallic: f32, roughness: f32, f0: vec3f) -> vec3f {
-    let ndotl = max(dot(n, l), 0.0);
-    if (ndotl <= 0.0) {
-        return vec3f(0.0);
+// The light from all around for ambient(): of the baked sky, or the ambient color.
+fn find_ambient(material: surface, view_direction: vec3f, ambient_color: vec3f) -> ambient_input {
+    let color = to_linear(ambient_color) * material.occlusion;
+    if (global_ubo.light_options.x < 0.5) {
+        return ambient_input(view_direction, color, color, color, vec2f(1.0, 0.0));
     }
-    let h_raw = v + l;
-    let h = select(n, normalize(h_raw), dot(h_raw, h_raw) > 1e-6);
-    let ndf = distribution_ggx(n, h, roughness);
-    let g = geometry_smith(n, v, l, roughness);
-    let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
+    let strength = global_ubo.light_options.y * material.occlusion;
+    let roughness = material.roughness;
+    let irradiance = sample_cube_linear(irradiance_map, irradiance_sampler, material.normal);
 
-    let numerator = ndf * g * f;
-    let denom = 4.0 * max(dot(n, v), 0.0) * ndotl + 1e-4;
-    let specular = numerator / denom;
-
-    let ks = f;
-    let kd = (vec3f(1.0) - ks) * (1.0 - metallic);
-    return (kd * albedo / PI + specular) * radiance * ndotl;
+    let refl = reflect(-view_direction, material.normal);
+    // Branch instead of select(): select() evaluates both sides, so it would always sample all three cubemaps.
+    var prefiltered: vec3f;
+    let mid_s = sample_cube_linear(prefilter_map, prefilter_sampler, refl);
+    if (roughness < 0.45) {
+        prefiltered = mix(sample_cube_linear(env_cubemap, env_sampler, refl), mid_s, roughness / 0.45);
+    } else {
+        prefiltered = mix(mid_s, sample_cube_linear(irradiance_map, irradiance_sampler, refl), (roughness - 0.45) / 0.55);
+    }
+    let ndotv = max(dot(material.normal, view_direction), 0.0);
+    let lut_uv = vec2f(clamp(ndotv, 0.01, 0.99), clamp(roughness, 0.01, 0.99));
+    let amount = textureSampleLevel(brdf_lut, brdf_lut_sampler, lut_uv, 0.0).rg;
+    return ambient_input(view_direction, color, irradiance * strength, prefiltered * strength, amount);
 }
 
-fn calculate_pbr(material: surface, normal: vec3f, view_direction: vec3f, ambient_color: vec4f, frag_position: vec3f, view_depth: f32) -> vec3f {
-    let albedo = pow(max(material.albedo, vec3f(0.0)), vec3f(2.2));
-    let roughness = material.roughness;
-    let metallic = material.metallic;
-    let ao = material.occlusion;
+// What comes back to the eye, linear. The engine writes MATERIAL_HAS_LIGHT, material_light() and material_ambient(), which call
+// those of the material.
+fn shade(material: surface, values: material_values, view_direction: vec3f, ambient_color: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
+    var total = vec3f(0.0);
+    if (MATERIAL_HAS_LIGHT) {
+        let to_sun_raw = -global_ubo.dir_light.direction.xyz;
+        let to_sun = select(vec3f(0.0, 1.0, 0.0), normalize(to_sun_raw), dot(to_sun_raw, to_sun_raw) > 1e-6);
+        let sun_color = max(global_ubo.dir_light.color.rgb, vec3f(0.0)) * LIGHT_STRENGTH;
+        let shadow = calculate_shadow(frag_position, view_depth, material.normal, global_ubo.dir_light.direction.xyz);
+        total += material_light(light_input(to_sun, view_direction, sun_color, 1.0 - shadow, 1.0, true), material, values);
 
-    let f0 = mix(vec3f(0.04), albedo, metallic);
-    let shadow = calculate_shadow(frag_position, view_depth, normal, global_ubo.dir_light.direction.xyz);
-
-    var lo = vec3f(0.0);
-    // Directional light
-    let dir_l_raw = -global_ubo.dir_light.direction.xyz;
-    let dir_l = select(vec3f(0.0, 1.0, 0.0), normalize(dir_l_raw), dot(dir_l_raw, dir_l_raw) > 1e-6);
-    let dir_radiance = max(global_ubo.dir_light.color.rgb, vec3f(0.0)) * 2.5;
-    lo += evaluate_pbr_light(dir_radiance, dir_l, normal, view_direction, albedo, metallic, roughness, f0) * (1.0 - shadow);
-
-    // Point lights
-    let near_lights = find_lights(frag_position);
-    for (var i = near_lights.x; i < near_lights.y; i++) {
-        let index = light_index(i);
-        let position = light_grid.lights[index].position;
-        let light_vec = position.xyz - frag_position;
-        let distance_part = dot(light_vec, light_vec) * position.w;
-        if (distance_part >= 1.0) {
-            continue;
+        let near_lights = find_lights(frag_position);
+        for (var i = near_lights.x; i < near_lights.y; i++) {
+            let index = light_index(i);
+            let position = light_grid.lights[index].position;
+            let light_vec = position.xyz - frag_position;
+            let distance_part = dot(light_vec, light_vec) * position.w;
+            if (distance_part >= 1.0) {
+                continue;
+            }
+            let distance = length(light_vec);
+            let direction = select(vec3f(0.0, 1.0, 0.0), light_vec / distance, distance > 1e-4);
+            let fade = point_light_attenuation(light_grid.lights[index].falloff.xyz, distance, distance_part);
+            let color = max(light_grid.lights[index].color.rgb, vec3f(0.0)) * LIGHT_STRENGTH;
+            total += material_light(light_input(direction, view_direction, color, 1.0, fade, false), material, values);
         }
-        let dist = length(light_vec);
-        let l = select(vec3f(0.0, 1.0, 0.0), light_vec / dist, dist > 1e-4);
-        let attenuation = point_light_attenuation(light_grid.lights[index].falloff.xyz, dist, distance_part);
-        let radiance = max(light_grid.lights[index].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
-        lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
     }
-
-    // Ambient / precomputed split-sum IBL (irradiance cubemap + prefiltered specular + 2D BRDF LUT).
-    var ambient = vec3f(0.0);
-    if (global_ubo.pbr_params.y >= 0.5) {
-        let ndotv = max(dot(normal, view_direction), 0.0);
-        let f_ibl = fresnel_schlick_roughness(ndotv, f0, roughness);
-        let ks_ibl = f_ibl;
-        let kd_ibl = (vec3f(1.0) - ks_ibl) * (1.0 - metallic);
-
-        let irradiance = sample_cube_linear(irradiance_map, irradiance_sampler, normal);
-        let diffuse_ibl = irradiance * albedo;
-
-        let refl = reflect(-view_direction, normal);
-        // Branch instead of select(): select() evaluates both sides, so it would always sample all three cubemaps.
-        var prefiltered: vec3f;
-        let mid_s = sample_cube_linear(prefilter_map, prefilter_sampler, refl);
-        if (roughness < 0.45) {
-            prefiltered = mix(sample_cube_linear(env_cubemap, env_sampler, refl), mid_s, roughness / 0.45);
-        } else {
-            prefiltered = mix(mid_s, sample_cube_linear(irradiance_map, irradiance_sampler, refl), (roughness - 0.45) / 0.55);
-        }
-        let lut_uv = vec2f(clamp(ndotv, 0.01, 0.99), clamp(roughness, 0.01, 0.99));
-        let env_brdf = textureSampleLevel(brdf_lut, brdf_lut_sampler, lut_uv, 0.0).rg;
-        let specular_ibl = prefiltered * max(f0 * env_brdf.x + vec3f(env_brdf.y), vec3f(0.0));
-
-        ambient = (kd_ibl * diffuse_ibl + specular_ibl) * global_ubo.pbr_params.z * ao;
-    } else {
-        ambient = pow(max(ambient_color.rgb, vec3f(0.0)), vec3f(2.2)) * albedo * ao;
-    }
-
-    let linear_hdr = clamp(ambient + lo + material.emissive, vec3f(0.0), vec3f(65000.0));
-    return pow(max(linear_hdr, vec3f(0.0)), vec3f(1.0 / 2.2));
+    total += material_ambient(find_ambient(material, view_direction, ambient_color), material, values);
+    return clamp(total + material.emissive, vec3f(0.0), vec3f(65000.0));
 }
 
 @vertex
@@ -540,9 +439,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let alpha = select(1.0, clamp(material.alpha, 0.0, 1.0), (values.material_flags & FLAG_BLEND) != 0u);
     material.metallic = clamp(material.metallic, 0.0, 1.0);
     material.roughness = clamp(material.roughness, 0.05, 1.0);
-    var normal = normal_or(material.normal, in.normal);
+    material.normal = normal_or(material.normal, in.normal);
 #ifdef DOUBLE_SIDED
-    normal = select(-normal, normal, is_front);
+    material.normal = select(-material.normal, material.normal, is_front);
 #endif
 
     var color = vec4f(1.0);
@@ -555,19 +454,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             material.occlusion = 1.0;
             material.emissive = vec3f(0.0);
         }
+        material.albedo = to_linear(material.albedo);
+        let seen = shade(material, values, view_direction, in.ambient.rgb, in.frag_position, in.view_depth);
+        color = vec4f(pow(seen, vec3f(1.0 / 2.2)), alpha);
 
-        if (global_ubo.pbr_params.x >= 0.5) {
-            color = vec4f(calculate_pbr(material, normal, view_direction, in.ambient, in.frag_position, in.view_depth), alpha);
-        } else {
-            var total_rgb = calculate_directional_light(material, global_ubo.dir_light, normal, in.ambient, view_direction, in.frag_position, in.view_depth);
-            let near_lights = find_lights(in.frag_position);
-            for (var i = near_lights.x; i < near_lights.y; i++) {
-                total_rgb += calculate_point_light(material, light_grid.lights[light_index(i)], normal, in.ambient, in.frag_position, view_direction);
-            }
-            color = vec4f(total_rgb + pow(material.emissive, vec3f(1.0 / 2.2)), alpha);
-        }
-
-        if (global_ubo.pbr_params.w >= 0.5) {
+        if (global_ubo.light_options.z >= 0.5) {
             let dbg_c = find_shadow_position(select_shadow_cascade(in.view_depth), in.frag_position).cascade;
             var tint = vec3f(1.0, 0.25, 0.25);
             if (dbg_c == 0) {
@@ -580,7 +471,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             color = vec4f(mix(color.rgb, tint, 0.28), color.a);
         }
     } else if (global_ubo.mode == 2) {
-        color = vec4f(abs(normal), 1.0);
+        color = vec4f(abs(material.normal), 1.0);
     }
 
     return color;

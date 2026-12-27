@@ -19,12 +19,13 @@
  *     emissive = [0.0, 0.0, 0.0]        # white if there is an emissive_map
  *     emissive_map = @ext(4)
  *     emissive_strength = 1.0
+ *     light = "pbr"                     # how light falls on it: pbr, toon, blinn_phong or unlit
  *     alpha = "opaque"                  # opaque, cutout or blend
  *     alpha_cutoff = 0.5
  *     double_sided = false
  *
- * With a shader of its own (renderer/material_shader.h), a material has alpha, alpha_cutoff and double_sided as above, and
- * the values and textures that its shader declares. Those it leaves out have the shader's defaults:
+ * With a shader of its own (renderer/material_shader.h), a material has light, alpha, alpha_cutoff and double_sided as
+ * above, and the values and textures that its shader declares. Those it leaves out have the shader's defaults:
  *
  *     shader = "res://shaders/water.y_shader.wgsl"  # or @ext(1)
  *     tint = [0.1, 0.3, 0.4, 1.0]                   # lists for vectors, matrices (by column) and arrays

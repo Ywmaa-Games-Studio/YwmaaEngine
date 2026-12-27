@@ -17,6 +17,7 @@ typedef struct GAME_WORLD {
     ENTITY_HANDLE first_mesh;
     ENTITY_HANDLE pictures_box;
     ENTITY_HANDLE benchmark_box;
+    ENTITY_HANDLE looks;
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
 } GAME_WORLD;
 
@@ -44,3 +45,11 @@ void game_world_sun_direction_set(GAME_WORLD* world, Vector3 direction);
 void game_world_material_set(GAME_WORLD* world, ENTITY_HANDLE entity, const char* material_name);
 /** @brief Adds a box, or moves the one that is there. */
 void game_world_box_place(GAME_WORLD* world, ENTITY_HANDLE* box, const char* name, Vector3 position, Vector3 scale);
+
+/**
+ * @brief One duck for each look that a material can have, on a floor, and a beam whose shadow falls on them. From the left: pbr,
+ * toon, blinn_phong, unlit, and the look of an author's shader.
+ * @param position The middle of the floor.
+ */
+void game_world_looks_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale);
+void game_world_looks_remove(GAME_WORLD* world);

@@ -1,0 +1,4 @@
+!version = 1
+id = "2f9f52bd-a94f-4812-a01b-9bdce8032310"
+importer = "wgsl"
+type = "shader"

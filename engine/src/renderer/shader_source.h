@@ -14,7 +14,7 @@ typedef struct SHADER_SOURCE_PART {
 } SHADER_SOURCE_PART;
 
 #define SHADER_SOURCE_NAME_MAX 64
-#define SHADER_SOURCE_MAX_PARTS 8
+#define SHADER_SOURCE_MAX_PARTS 12
 
 /**
  * @brief Keeps a text until shader_source_remove().

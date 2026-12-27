@@ -1,0 +1,6 @@
+!version = 1
+id = "22136f89-d3f1-48cd-ab04-fd5e8c6888b6"
+# For --look-demo: the same surface with each ready-made look.
+albedo = [1.0, 0.6, 0.1, 1.0]
+roughness = 0.3
+light = "unlit"

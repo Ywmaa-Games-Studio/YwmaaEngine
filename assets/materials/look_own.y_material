@@ -1,0 +1,10 @@
+!version = 1
+id = "eb17fefe-d5c2-40ea-a4dd-e9b5bd8f2309"
+# For --look-demo: a look of its own.
+shader = @ext(1)
+tint = [1.0, 0.6, 0.1, 1.0]
+alpha = "cutout"
+double_sided = true
+
+[ext_resource]
+1 = { id = "05e1f4d1-2c8f-4859-aa08-dc00fcdd7574", path = "res://shaders/look_own.y_shader.wgsl" }

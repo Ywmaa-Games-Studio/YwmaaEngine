@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define FRAGMENT "fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {}"
+
 static const char* const water =
     "// struct material_values { old: f32 }\n"
     "struct material_values {\n"
@@ -90,6 +92,14 @@ static u8 test_material_shader_mistakes(void) {
         {"\n#ifdef MDI\n", "2:"},
         {"\n\n@group(2) @binding(0) var t: texture_2d<f32>;\n", "3: @group"},
         {"fn fragments() {}\n", "1:"},
+        {"\n// @light cartoon\n", "2: there is no light 'cartoon'"},
+        {"// @light toon\n// @light pbr\n", "2: there are two"},
+        {"struct material_values {\n  light: f32,\n}", "2: 'light' is a name of the engine"},
+        {FRAGMENT "\nfn light(l: light_input) -> vec3f {}", "2: it has to be 'fn light(l: light_input, s: surface) -> vec3f'"},
+        {FRAGMENT "\nfn light(l: light_input, s: surface) -> vec4f {}", "2:"},
+        {FRAGMENT "\nfn light(l: light_input, s: surface, x: f32) -> vec3f {}", "2:"},
+        {FRAGMENT "\nfn light(l: light_input, s: surface, m: material_values, x: f32) -> vec3f {}", "2:"},
+        {FRAGMENT "\n\nfn ambient(a: light_input, s: surface) -> vec3f {}", "3: it has to be 'fn ambient(a: ambient_input, s: surface) -> vec3f'"},
     };
     MATERIAL_SHADER_INFO info;
     char error[MATERIAL_SHADER_ERROR_MAX];
@@ -105,9 +115,13 @@ static u8 test_material_shader_assembly(void) {
     MATERIAL_SHADER_INFO info;
     char error[MATERIAL_SHADER_ERROR_MAX];
     expect_to_be_true(material_shader_parse(water, &info, error));
-    SHADER_SOURCE_PART parts[MATERIAL_SHADER_PART_COUNT];
-    expect_to_be_true(material_shader_assemble(&info, "t", "a\n", "c", "b\n", "water", water, 10, parts) == 0);
-    char* text = material_shader_assemble(&info, "t", "first\n// @material\nlast\n", "c", "common\n", "water", water, 10, parts);
+    SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+    u32 part_count = 0;
+    MATERIAL_SHADER_FILES files = {.engine = {"t", "a\n"}, .common = {"c", "common\n"}, .author = {"water", water}};
+    expect_to_be_true(material_shader_assemble(&info, &files, 10, parts, &part_count) == 0);
+    files.engine.text = "first\n// @material\nlast\n";
+    char* text = material_shader_assemble(&info, &files, 10, parts, &part_count);
+    expect_should_be(5, part_count);
     expect_to_be_true(text != 0);
     static const char* const expected[] = {
         "first\n", "common\n", "material_alpha_cutoff: f32", "material_flags: u32", "fn sample_bark(uv: vec2f)", "fn sample_ripples_in_branch(", "fn has_bark()",
@@ -124,7 +138,7 @@ static u8 test_material_shader_assembly(void) {
     for (const char* c = text; c < found; ++c) line += *c == '\n';
     char message[128], wanted[128];
     snprintf(message, sizeof(message), "error: wrong\n  --> wgsl:%u:5\n%u | x\n", line, line);
-    char* translated = shader_source_error_translate(parts, MATERIAL_SHADER_PART_COUNT, message);
+    char* translated = shader_source_error_translate(parts, part_count, message);
     snprintf(wanted, sizeof(wanted), "water:14:5");
     expect_to_be_true(strstr(translated, wanted) != 0 && strstr(translated, "14 | x") != 0);
     yfree(translated);
@@ -136,14 +150,88 @@ static u8 test_material_shader_assembly(void) {
 static u8 test_material_shader_empty(void) {
     MATERIAL_SHADER_INFO info;
     char error[MATERIAL_SHADER_ERROR_MAX];
-    const char* const author = "fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {}";
+    const char* const author = FRAGMENT;
     expect_to_be_true(material_shader_parse(author, &info, error));
     expect_should_be(16, material_shader_data_size(&info));
     expect_to_be_false(info.uses_time);
-    SHADER_SOURCE_PART parts[MATERIAL_SHADER_PART_COUNT];
-    char* text = material_shader_assemble(&info, "t", "first\n// @material\n", "c", "", "a", author, 0, parts);
+    SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+    u32 part_count = 0;
+    const MATERIAL_SHADER_FILES files = {.engine = {"t", "first\n// @material\n"}, .common = {"c", ""}, .author = {"a", author}};
+    char* text = material_shader_assemble(&info, &files, 0, parts, &part_count);
     expect_to_be_true(text && strstr(text, "struct material_values") != 0);
     yfree(text);
+    return true;
+}
+
+// Which light() and ambient() a shader gets.
+static u8 test_material_shader_looks(void) {
+    static const char* const pbr = "// fn light(\nfn light(l: light_input, s: surface) -> vec3f { return pbr_x(); }\nfn ambient(a: ambient_input, s: surface) -> vec3f { return s.albedo; }\n";
+    static const char* const unlit = "fn ambient(a: ambient_input, s: surface) -> vec3f { return s.albedo; }\n";
+    static const char* const own_light = "fn light(l: light_input, s: surface,\n  m: material_values,) -> vec3<f32> { return light_pbr(l, s); }\n";
+    static const char* const own_ambient = "fn ambient(a: ambient_input, s: surface) -> vec3f { return s.albedo; }\n";
+    const struct {
+        const char* light_line;
+        const char* functions[2];
+        E_MATERIAL_LOOK look;
+        b8 is_lit;
+        u32 looks;
+        /** @brief What has to be in the text, and what can't be. */
+        const char* expected[3];
+        const char* unexpected[2];
+    } cases[] = {
+        // Realistic light if nothing is said.
+        {"", {"", ""}, MATERIAL_LOOK_OF_SHADER, true, 1u << MATERIAL_LOOK_PBR, {"HAS_LIGHT = true", "return light_pbr(l, s);", "fn light_pbr(l"}, {"fn light(l", 0}},
+        // unlit has no light(). The material's choice comes before the file's.
+        {"// @light unlit\n", {"", ""}, MATERIAL_LOOK_OF_SHADER, true, 1u << MATERIAL_LOOK_UNLIT, {"HAS_LIGHT = false", "return ambient_unlit(a, s);", 0}, {"light_unlit", 0}},
+        {"// @light pbr\n", {"", ""}, MATERIAL_LOOK_UNLIT, true, 1u << MATERIAL_LOOK_UNLIT, {"HAS_LIGHT = false", 0}, {"pbr_x", 0}},
+        // The missing function is that of the look, and a ready-made one can be called.
+        {"// @light unlit\n", {own_light, ""}, MATERIAL_LOOK_OF_SHADER, true, 1u << MATERIAL_LOOK_UNLIT | 1u << MATERIAL_LOOK_PBR,
+         {"HAS_LIGHT = true", "return light(l, s, m);", "return ambient_unlit(a, s);"}, {0}},
+        // With both of its own, no look is needed, so an author can copy one with all its helpers.
+        {"", {own_ambient, "fn light(l: light_input, s: surface) -> vec3f { return pbr_x(); }"}, MATERIAL_LOOK_TOON, true, 0, {"return light(l, s);", "return ambient(a, s);", 0}, {"light_pbr", "light_toon"}},
+        // The shadow pass has no light, but what an author calls has to be there.
+        {"", {"", ""}, MATERIAL_LOOK_OF_SHADER, false, 0, {0}, {"HAS_LIGHT", "pbr"}},
+        {"", {own_light, ""}, MATERIAL_LOOK_OF_SHADER, false, 1u << MATERIAL_LOOK_PBR, {"fn light_pbr(l", 0}, {"HAS_LIGHT", 0}},
+    };
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char author[1024], error[MATERIAL_SHADER_ERROR_MAX];
+        snprintf(author, sizeof(author), "%s" FRAGMENT "\n%s%s", cases[i].light_line, cases[i].functions[0], cases[i].functions[1]);
+        MATERIAL_SHADER_INFO info;
+        const b8 is_parsed = material_shader_parse(author, &info, error);
+        if (!is_parsed) PRINT_ERROR("Case %u: %s", i, error);
+        expect_to_be_true(is_parsed);
+        expect_should_be(cases[i].looks, material_shader_looks_needed(&info, cases[i].look, cases[i].is_lit));
+
+        MATERIAL_SHADER_FILES files = {.engine = {"t", "\n// @material\n"}, .common = {"c", ""}, .author = {"a", author}, .look = cases[i].look, .is_lit = cases[i].is_lit};
+        if (cases[i].looks & (1u << MATERIAL_LOOK_PBR)) files.looks[MATERIAL_LOOK_PBR] = (MATERIAL_SHADER_FILE){"pbr", pbr};
+        if (cases[i].looks & (1u << MATERIAL_LOOK_UNLIT)) files.looks[MATERIAL_LOOK_UNLIT] = (MATERIAL_SHADER_FILE){"unlit", unlit};
+        SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+        u32 part_count = 0;
+        char* text = material_shader_assemble(&info, &files, 0, parts, &part_count);
+        expect_to_be_true(text != 0);
+        for (u32 e = 0; e < 3 && cases[i].expected[e]; ++e) {
+            if (!strstr(text, cases[i].expected[e])) PRINT_ERROR("Case %u: '%s' is missing.", i, cases[i].expected[e]);
+            expect_to_be_true(strstr(text, cases[i].expected[e]) != 0);
+        }
+        for (u32 e = 0; e < 2 && cases[i].unexpected[e]; ++e) {
+            if (strstr(text, cases[i].unexpected[e])) PRINT_ERROR("Case %u: '%s' shouldn't be there.", i, cases[i].unexpected[e]);
+            expect_to_be_true(strstr(text, cases[i].unexpected[e]) == 0);
+        }
+        // Errors in a look's file have its lines.
+        if (cases[i].looks == 1u << MATERIAL_LOOK_PBR) {
+            u32 line = 1;
+            for (const char* c = text; c < strstr(text, "fn ambient_pbr"); ++c) line += *c == '\n';
+            char message[64];
+            snprintf(message, sizeof(message), "wgsl:%u:5\n", line);
+            char* translated = shader_source_error_translate(parts, part_count, message);
+            expect_to_be_true(strstr(translated, "pbr:3:5") != 0);
+            yfree(translated);
+        }
+        yfree(text);
+    }
+    expect_should_be(MATERIAL_LOOK_BLINN_PHONG, material_look_find("blinn_phong"));
+    expect_should_be(MATERIAL_LOOK_OF_SHADER, material_look_find(""));
+    expect_should_be(MATERIAL_LOOK_OF_SHADER, material_look_find("Toon"));
     return true;
 }
 
@@ -151,5 +239,6 @@ void material_shader_register_tests(void) {
     test_manager_register_test(test_material_shader_values, "Material shaders: where values are, and their defaults");
     test_manager_register_test(test_material_shader_mistakes, "Material shaders: mistakes have the author's line");
     test_manager_register_test(test_material_shader_assembly, "Material shaders: what the engine writes, and lines of errors in it");
+    test_manager_register_test(test_material_shader_looks, "Material shaders: which light() and ambient() they get");
     test_manager_register_test(test_material_shader_empty, "Material shaders: without values and textures");
 }

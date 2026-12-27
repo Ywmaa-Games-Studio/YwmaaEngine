@@ -15,7 +15,6 @@
 
 #include <stdio.h>
 
-#define BUILTIN_PATH "shaders/builtin.y_shader.wgsl"
 #define COMMON_PATH "shaders/material_common.wgsl"
 #define WORLD_TEMPLATE_PATH "shaders/shader.wgsl"
 #define SHADOW_TEMPLATE_PATH "shaders/shadow.wgsl"
@@ -27,6 +26,7 @@
 
 typedef struct MATERIAL_SHADER {
     char path[VFS_PATH_MAX];
+    E_MATERIAL_LOOK look;
     /** @brief How many materials need it, by variant. */
     u32 references[SHADER_VARIANT_COUNT];
     MATERIAL_SHADER_VERSION* current;
@@ -74,21 +74,31 @@ static void version_destroy(MATERIAL_SHADER_VERSION* version) {
     yfree(version);
 }
 
-static b8 source_create(const MATERIAL_SHADER_INFO* info, const char* template_path, const char* author_path, const char* author_text, u32 first_binding, char* out_name) {
-    char* template_text = text_load(template_path);
-    char* common_text = text_load(COMMON_PATH);
-    b8 result = false;
-    if (template_text && common_text) {
-        SHADER_SOURCE_PART parts[MATERIAL_SHADER_PART_COUNT];
-        char* text = material_shader_assemble(info, template_path, template_text, COMMON_PATH, common_text, author_path, author_text, first_binding, parts);
-        if (text) {
-            result = shader_source_add(text, parts, MATERIAL_SHADER_PART_COUNT, out_name);
-        } else {
-            PRINT_ERROR("'%s' has no place for a material's shader.", template_path);
-        }
+static b8 source_create(const MATERIAL_SHADER_INFO* info, const char* engine_path, const char* author_path, const char* author_text, E_MATERIAL_LOOK look, char* out_name) {
+    const b8 is_lit = strings_equal(engine_path, WORLD_TEMPLATE_PATH);
+    MATERIAL_SHADER_FILES files = {.engine = {engine_path, text_load(engine_path)}, .common = {COMMON_PATH, text_load(COMMON_PATH)},
+                                   .author = {author_path, author_text}, .look = look, .is_lit = is_lit};
+    b8 result = files.engine.text && files.common.text;
+    const u32 looks = material_shader_looks_needed(info, look, is_lit);
+    char look_paths[MATERIAL_LOOK_COUNT][64];
+    for (u32 i = 0; i < MATERIAL_LOOK_COUNT; ++i) {
+        if (!(looks & (1u << i))) continue;
+        snprintf(look_paths[i], sizeof(look_paths[i]), "shaders/light_%s.wgsl", material_look_name((E_MATERIAL_LOOK)i));
+        files.looks[i] = (MATERIAL_SHADER_FILE){look_paths[i], text_load(look_paths[i])};
+        result = result && files.looks[i].text;
     }
-    if (template_text) string_free(template_text);
-    if (common_text) string_free(common_text);
+    if (result) {
+        SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+        u32 part_count = 0;
+        char* text = material_shader_assemble(info, &files, is_lit ? WORLD_FIRST_BINDING : 0, parts, &part_count);
+        if (!text) PRINT_ERROR("'%s' has no place for a material's shader.", engine_path);
+        result = text && shader_source_add(text, parts, part_count, out_name);
+    }
+    if (files.engine.text) string_free((char*)files.engine.text);
+    if (files.common.text) string_free((char*)files.common.text);
+    for (u32 i = 0; i < MATERIAL_LOOK_COUNT; ++i) {
+        if (files.looks[i].text) string_free((char*)files.looks[i].text);
+    }
     return result;
 }
 
@@ -147,7 +157,7 @@ static b8 shadow_ensure(MATERIAL_SHADER_VERSION* version) {
 }
 
 // Returns 0 if the file is missing or wrong, which it logs.
-static MATERIAL_SHADER_VERSION* version_create(const char* path, b8 is_builtin) {
+static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK look, b8 is_builtin) {
     // The Render Thread uses the tables of shaders and sources too.
     renderer_render_thread_flush();
     char* author_text = text_load(path);
@@ -163,8 +173,8 @@ static MATERIAL_SHADER_VERSION* version_create(const char* path, b8 is_builtin) 
         PRINT_ERROR("A material's shader is wrong:");
         PRINT_ERROR("%s:%s", path, error);
     }
-    result = result && source_create(&version->info, WORLD_TEMPLATE_PATH, path, author_text, WORLD_FIRST_BINDING, version->world_source) &&
-             source_create(&version->info, SHADOW_TEMPLATE_PATH, path, author_text, 0, version->shadow_source);
+    result = result && source_create(&version->info, WORLD_TEMPLATE_PATH, path, author_text, look, version->world_source) &&
+             source_create(&version->info, SHADOW_TEMPLATE_PATH, path, author_text, look, version->shadow_source);
     if (result) {
         // The built-in one is what others are replaced with, so it can't be late.
         SHADER* shader = shader_create(MATERIAL_SHADER_BUILTIN_NAME, state->world_pass, version->world_source, &version->info, !is_builtin, &version->world_values_location);
@@ -228,9 +238,9 @@ b8 material_shaders_init(RENDERPASS* world_pass, RENDERPASS* shadow_pass) {
     state->world_pass = world_pass;
     state->shadow_pass = shadow_pass;
     MATERIAL_SHADER* builtin = &state->shaders[MATERIAL_SHADER_BUILTIN];
-    snprintf(builtin->path, sizeof(builtin->path), "%s", BUILTIN_PATH);
+    snprintf(builtin->path, sizeof(builtin->path), "%s", MATERIAL_SHADER_BUILTIN_PATH);
     builtin->watch_id = INVALID_ID;
-    builtin->current = version_create(BUILTIN_PATH, true);
+    builtin->current = version_create(MATERIAL_SHADER_BUILTIN_PATH, MATERIAL_LOOK_OF_SHADER, true);
     if (!builtin->current) {
         PRINT_ERROR("The built-in shader for materials doesn't work.");
         material_shaders_shutdown();
@@ -258,14 +268,14 @@ void material_shaders_shutdown(void) {
     state = 0;
 }
 
-u32 material_shader_acquire(const char* path, u32 variant) {
+u32 material_shader_acquire(const char* path, E_MATERIAL_LOOK look, u32 variant) {
     if (!state) return INVALID_ID;
     u32 free_place = INVALID_ID;
     for (u32 i = MATERIAL_SHADERS_MAX; i-- > 0;) {
         MATERIAL_SHADER* shader = &state->shaders[i];
         if (!is_used(shader)) {
             free_place = i;
-        } else if (strings_equal(shader->path, path)) {
+        } else if (shader->look == look && strings_equal(shader->path, path)) {
             shader->references[variant]++;
             return i;
         }
@@ -276,9 +286,10 @@ u32 material_shader_acquire(const char* path, u32 variant) {
     }
     MATERIAL_SHADER* shader = &state->shaders[free_place];
     snprintf(shader->path, sizeof(shader->path), "%s", path);
+    shader->look = look;
     shader->references[variant] = 1;
     file_watch(shader);
-    shader->next = version_create(path, false);
+    shader->next = version_create(path, look, false);
     return free_place;
 }
 
@@ -311,7 +322,7 @@ static void reload(MATERIAL_SHADER* shader) {
     shader->reload_time = 0;
     if (shader->watch_id == INVALID_ID) file_watch(shader);
     version_destroy(shader->next);
-    shader->next = version_create(shader->path, false);
+    shader->next = version_create(shader->path, shader->look, false);
     if (!shader->next && shader->current) PRINT_WARNING("'%s' stays as it was.", shader->path);
 }
 
@@ -360,10 +371,11 @@ void material_shader_swap(u32 index) {
 }
 
 b8 material_shader_reload(const char* path) {
+    b8 is_found = false;
     for (u32 i = 1; state && i < MATERIAL_SHADERS_MAX; ++i) {
         if (!is_used(&state->shaders[i]) || !strings_equal(state->shaders[i].path, path)) continue;
         reload(&state->shaders[i]);
-        return true;
+        is_found = true;
     }
-    return false;
+    return is_found;
 }

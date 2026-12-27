@@ -5,7 +5,8 @@
 #include "renderer/shader_source.h"
 
 // The shaders of materials: each is an author's file (renderer/material_shader.h), compiled into the engine's shaders for
-// the world and for shadows with holes. Materials with the same file share one. The built-in one is always there.
+// the world and for shadows with holes. Materials with the same file and look share one. The built-in one with its usual look
+// is always there.
 //
 // A shader that is new or has changed gets a new version, which is only used once all of it works. Until then, and if it
 // never does, the version before stays. A shader without any version is one that materials can't be drawn with, so
@@ -14,6 +15,8 @@
 #define MATERIAL_SHADERS_MAX 32
 #define MATERIAL_SHADER_BUILTIN 0
 #define MATERIAL_SHADER_BUILTIN_NAME "shader.builtin.material"
+/** @brief For the built-in shader with another look. */
+#define MATERIAL_SHADER_BUILTIN_PATH "shaders/builtin.y_shader.wgsl"
 
 /** @brief Where shader.builtin.shadow_cutout has its uniforms. The same for all materials. */
 typedef struct MATERIAL_SHADOW_LOCATIONS {
@@ -47,10 +50,11 @@ void material_shaders_shutdown(void);
 /**
  * @brief Gets a shader for one more material.
  * @param path Of the author's file, "res://...". If it is missing or wrong, that is logged, and the shader has no version.
+ * @param look The material's, which comes before the one that the file says.
  * @param variant E_SHADER_VARIANT bits that the material needs.
  * @return INVALID_ID if there are too many.
  */
-u32 material_shader_acquire(const char* path, u32 variant);
+u32 material_shader_acquire(const char* path, E_MATERIAL_LOOK look, u32 variant);
 void material_shader_release(u32 shader, u32 variant);
 
 /** @brief The version that is in use, or 0. */

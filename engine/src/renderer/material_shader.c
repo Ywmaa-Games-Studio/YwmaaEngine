@@ -10,6 +10,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+STATIC_ASSERT(5 + MATERIAL_LOOK_COUNT - 1 <= SHADER_SOURCE_MAX_PARTS, "A material's shader has more parts than a source can.");
+
+static const char* const look_names[MATERIAL_LOOK_COUNT] = {"", "pbr", "toon", "blinn_phong", "unlit"};
+
+const char* material_look_name(E_MATERIAL_LOOK look) {
+    return look < MATERIAL_LOOK_COUNT ? look_names[look] : "";
+}
+
+E_MATERIAL_LOOK material_look_find(const char* name) {
+    for (u32 i = 1; i < MATERIAL_LOOK_COUNT; ++i) {
+        if (strcmp(look_names[i], name) == 0) return (E_MATERIAL_LOOK)i;
+    }
+    return MATERIAL_LOOK_OF_SHADER;
+}
+
 typedef struct PARSER {
     const char* text;
     /** @brief The text without comments: they are spaces in it. */
@@ -80,6 +95,15 @@ static void comments_blank(char* text) {
             text[i] = ' ';
         }
     }
+}
+
+// To be freed with yfree().
+static char* code_copy(const char* text) {
+    const u64 size = strlen(text) + 1;
+    char* code = yallocate(size, MEMORY_TAG_STRING);
+    ycopy_memory(code, text, size);
+    comments_blank(code);
+    return code;
 }
 
 //START Values
@@ -174,7 +198,7 @@ static b8 name_check(PARSER* parser, u64 at, u64 length, const MATERIAL_SHADER_I
     if (length >= MATERIAL_VALUE_NAME_MAX_LENGTH) return fail(parser, at, "this name is too long");
     snprintf(out_name, MATERIAL_VALUE_NAME_MAX_LENGTH, "%.*s", (i32)length, parser->text + at);
     // The keys that every .y_material file has.
-    static const char* const reserved[] = {"id", "shader", "alpha", "alpha_cutoff", "double_sided"};
+    static const char* const reserved[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided"};
     b8 is_reserved = strncmp(out_name, "material_", 9) == 0;
     for (u32 i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) is_reserved = is_reserved || strcmp(out_name, reserved[i]) == 0;
     if (is_reserved) return fail(parser, at, "'%s' is a name of the engine", out_name);
@@ -244,8 +268,18 @@ static b8 values_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
 }
 //END Values
 
-// "// @texture name: kind" lines.
-static b8 textures_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+// "toon" of a "// @light toon" line.
+static b8 look_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
+    char name[32];
+    const u64 length = name_length(parser->text + at);
+    snprintf(name, sizeof(name), "%.*s", (i32)YMIN(length, sizeof(name) - 1), parser->text + at);
+    if (info->look != MATERIAL_LOOK_OF_SHADER) return fail(parser, at, "there are two @light lines");
+    info->look = material_look_find(name);
+    return info->look != MATERIAL_LOOK_OF_SHADER || fail(parser, at, "there is no light '%s'. There are pbr, toon, blinn_phong and unlit", name);
+}
+
+// Lines of their own: "// @texture name: kind" and "// @light look".
+static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
     static const struct {
         const char* name;
         E_TEXTURE_USE use;
@@ -265,6 +299,10 @@ static b8 textures_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
         const u64 word_length = name_length(text + word);
         if (word_is(text, word, "color") || word_is(text, word, "range") || word_is(text, word, "default")) {
             return fail(parser, at, "'@%.*s' has to be on the same line as its value, behind it", (i32)word_length, text + word);
+        }
+        if (word_is(text, word, "light")) {
+            if (!look_read(parser, blanks_skip(text, word + word_length), info)) return false;
+            continue;
         }
         if (!word_is(text, word, "texture")) return fail(parser, at, "'@%.*s' is unknown", (i32)word_length, text + word);
 
@@ -288,15 +326,75 @@ static b8 textures_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
     return true;
 }
 
+//START Light
+// "light_input", without spaces. Returns where it ends.
+static u64 type_text_read(const char* code, u64 at, const char* ends, char out_type[64]) {
+    u32 length = 0;
+    for (; code[at] && !strchr(ends, code[at]); ++at) {
+        if (!isspace((unsigned char)code[at]) && length < 63) out_type[length++] = code[at];
+    }
+    out_type[length] = 0;
+    return at;
+}
+
+// Checked here, because the engine's lines call these functions, and a compiler would name those.
+static b8 light_function_read(PARSER* parser, const char* name, const char* input_type, b8* out_exists, b8* out_takes_values) {
+    const char* code = parser->code;
+    const u64 start = words_find(code, "fn", name);
+    if (start == INVALID_ID_U64) return true;
+    *out_exists = true;
+    const char* const types[] = {input_type, "surface", "material_values"};
+    u32 count = 0;
+    char type[64];
+    u64 at = spaces_skip(code, start);
+    b8 is_right = code[at++] == '(';
+    while (is_right && code[at = spaces_skip(code, at)] != ')') {
+        at = spaces_skip(code, at + name_length(code + at));
+        is_right = code[at] == ':' && count < 3;
+        if (!is_right) break;
+        at = type_text_read(code, at + 1, ",)", type);
+        is_right = code[at] && strcmp(type, types[count++]) == 0;
+        if (code[at] == ',') ++at;
+    }
+    if (is_right) {
+        at = spaces_skip(code, at + 1);
+        type_text_read(code, at, "{", type);
+        is_right = count >= 2 && (strcmp(type, "->vec3f") == 0 || strcmp(type, "->vec3<f32>") == 0);
+    }
+    *out_takes_values = count == 3;
+    return is_right || fail(parser, start, "it has to be 'fn %s(%c: %s, s: surface) -> vec3f', also with 'm: material_values' as the third", name, name[0], input_type);
+}
+
+static b8 light_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    if (info->look == MATERIAL_LOOK_OF_SHADER) info->look = MATERIAL_LOOK_PBR;
+    for (u32 look = 1; look < MATERIAL_LOOK_COUNT; ++look) {
+        char names[2][32];
+        snprintf(names[0], sizeof(names[0]), "light_%s", look_names[look]);
+        snprintf(names[1], sizeof(names[1]), "ambient_%s", look_names[look]);
+        for (u64 i = 0; parser->code[i]; ++i) {
+            if (word_is(parser->code, i, names[0]) || word_is(parser->code, i, names[1])) info->called_looks |= 1u << look;
+        }
+    }
+    return light_function_read(parser, "light", "light_input", &info->has_light, &info->light_takes_values) &&
+           light_function_read(parser, "ambient", "ambient_input", &info->has_ambient, &info->ambient_takes_values);
+}
+
+static E_MATERIAL_LOOK look_used(const MATERIAL_SHADER_INFO* info, E_MATERIAL_LOOK look) {
+    return look != MATERIAL_LOOK_OF_SHADER ? look : info->look;
+}
+
+u32 material_shader_looks_needed(const MATERIAL_SHADER_INFO* info, E_MATERIAL_LOOK look, b8 is_lit) {
+    const b8 is_look_used = is_lit && !(info->has_light && info->has_ambient);
+    return info->called_looks | (is_look_used ? 1u << look_used(info, look) : 0);
+}
+//END Light
+
 b8 material_shader_parse(const char* text, MATERIAL_SHADER_INFO* out_info, char* out_error) {
     *out_info = (MATERIAL_SHADER_INFO){0};
     out_error[0] = 0;
-    const u64 size = strlen(text);
-    PARSER parser = {.text = text, .code = yallocate(size + 1, MEMORY_TAG_STRING), .error = out_error};
-    ycopy_memory(parser.code, text, size + 1);
-    comments_blank(parser.code);
+    PARSER parser = {.text = text, .code = code_copy(text), .error = out_error};
 
-    b8 result = values_read(&parser, out_info) && textures_read(&parser, out_info);
+    b8 result = values_read(&parser, out_info) && lines_read(&parser, out_info) && light_read(&parser, out_info);
     static const char* const forbidden[] = {"@group", "@binding", "@vertex", "@fragment", "@compute"};
     for (u64 i = 0; result && parser.code[i]; ++i) {
         for (u32 f = 0; f < sizeof(forbidden) / sizeof(forbidden[0]) && parser.code[i] == '@'; ++f) {
@@ -464,40 +562,104 @@ static void textures_reader_write(WRITER* writer, const MATERIAL_SHADER_INFO* in
     }
 }
 
-char* material_shader_assemble(
-    const MATERIAL_SHADER_INFO* info, const char* template_name, const char* template_text, const char* common_name, const char* common_text,
-    const char* author_name, const char* author_text, u32 first_binding, struct SHADER_SOURCE_PART out_parts[MATERIAL_SHADER_PART_COUNT]) {
+// What shader.wgsl calls: the author's functions, or those of the look.
+static void light_calls_write(WRITER* writer, const MATERIAL_SHADER_INFO* info, const char* look, b8 has_look_light, b8 has_look_ambient) {
+    const struct {
+        const char* name;
+        const char* input;
+        b8 is_own, takes_values, has_look;
+    } functions[] = {{"light", "l: light_input", info->has_light, info->light_takes_values, has_look_light},
+                     {"ambient", "a: ambient_input", info->has_ambient, info->ambient_takes_values, has_look_ambient}};
+    write_format(writer, "const MATERIAL_HAS_LIGHT = %s;\n", info->has_light || has_look_light ? "true" : "false");
+    for (u32 i = 0; i < 2; ++i) {
+        write_format(writer, "fn material_%s(%s, s: surface, m: material_values) -> vec3f {\n", functions[i].name, functions[i].input);
+        if (functions[i].is_own) {
+            write_format(writer, "    return %s(%c, s%s);\n}\n", functions[i].name, functions[i].input[0], functions[i].takes_values ? ", m" : "");
+        } else if (functions[i].has_look) {
+            write_format(writer, "    return %s_%s(%c, s);\n}\n", functions[i].name, look, functions[i].input[0]);
+        } else {
+            write_format(writer, "    return vec3f(0.0);\n}\n");
+        }
+    }
+}
+
+static b8 has_function(const char* text, const char* name) {
+    char* code = code_copy(text);
+    const b8 result = words_find(code, "fn", name) != INVALID_ID_U64;
+    yfree(code);
+    return result;
+}
+
+// Its light() becomes light_toon(), so that it can stand beside an author's.
+static void look_write(WRITER* writer, const char* text, const char* look) {
+    char* code = code_copy(text);
+    u64 ends[2] = {words_find(code, "fn", "light"), words_find(code, "fn", "ambient")};
+    yfree(code);
+    if (ends[1] < ends[0]) {
+        const u64 first = ends[1];
+        ends[1] = ends[0];
+        ends[0] = first;
+    }
+    u64 at = 0;
+    for (u32 i = 0; i < 2 && ends[i] != INVALID_ID_U64; ++i) {
+        write_bytes(writer, text + at, ends[i] - at);
+        write_format(writer, "_%s", look);
+        at = ends[i];
+    }
+    write_bytes(writer, text + at, strlen(text + at));
+    write_format(writer, "\n");
+}
+
+char* material_shader_assemble(const MATERIAL_SHADER_INFO* info, const MATERIAL_SHADER_FILES* files, u32 first_binding,
+                               SHADER_SOURCE_PART out_parts[SHADER_SOURCE_MAX_PARTS], u32* out_part_count) {
     static const char* const marker = "\n// @material";
+    const char* template_text = files->engine.text;
     const char* place = strstr(template_text, marker);
     const char* after = place ? strchr(place + 1, '\n') : 0;
+    *out_part_count = 0;
     if (!after) return 0;
     ++after;
     WRITER writer = {0};
+    u32 part = 0;
     const u64 before = (u64)(place - template_text) + 1;
     write_bytes(&writer, template_text, before);
-    part_end(&writer, out_parts, 0, template_name, 1);
+    part_end(&writer, out_parts, part++, files->engine.name, 1);
 
-    write_bytes(&writer, common_text, strlen(common_text));
+    write_bytes(&writer, files->common.text, strlen(files->common.text));
     write_format(&writer, "\n");
-    part_end(&writer, out_parts, 1, common_name, 1);
+    part_end(&writer, out_parts, part++, files->common.name, 1);
 
     if (info->struct_end == INVALID_ID_U64) write_format(&writer, "struct material_values {\n    material_alpha_cutoff: f32,\n    material_flags: u32,\n};\n");
     values_reader_write(&writer, info);
     textures_reader_write(&writer, info, first_binding);
-    part_end(&writer, out_parts, 2, "what the engine wrote for the material", 1);
+    const u32 looks = material_shader_looks_needed(info, files->look, files->is_lit);
+    if (files->is_lit) {
+        const E_MATERIAL_LOOK look = look_used(info, files->look);
+        const char* look_text = looks & (1u << look) ? files->looks[look].text : 0;
+        light_calls_write(&writer, info, look_names[look], look_text && has_function(look_text, "light"), look_text && has_function(look_text, "ambient"));
+    }
+    part_end(&writer, out_parts, part++, "what the engine wrote for the material", 1);
 
     // The engine's values go in without a new line, so lines stay the same.
+    const char* author_text = files->author.text;
     const u64 author_size = strlen(author_text);
     const u64 split = info->struct_end == INVALID_ID_U64 ? 0 : info->struct_end;
     write_bytes(&writer, author_text, split);
     if (split > 0) write_format(&writer, "%s material_alpha_cutoff: f32, material_flags: u32 ", info->struct_needs_comma ? "," : "");
     write_bytes(&writer, author_text + split, author_size - split);
     write_format(&writer, "\n");
-    part_end(&writer, out_parts, 3, author_name, 1);
+    part_end(&writer, out_parts, part++, files->author.name, 1);
+
+    for (u32 look = 1; look < MATERIAL_LOOK_COUNT; ++look) {
+        if (!(looks & (1u << look)) || !files->looks[look].text) continue;
+        look_write(&writer, files->looks[look].text, look_names[look]);
+        part_end(&writer, out_parts, part++, files->looks[look].name, 1);
+    }
 
     write_bytes(&writer, after, strlen(after));
     write_format(&writer, "\n");
-    part_end(&writer, out_parts, 4, template_name, lines_count(template_text, (u64)(after - template_text)) + 1);
+    part_end(&writer, out_parts, part++, files->engine.name, lines_count(template_text, (u64)(after - template_text)) + 1);
+    *out_part_count = part;
     return writer.text;
 }
 //END Putting it together

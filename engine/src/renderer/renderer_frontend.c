@@ -606,7 +606,6 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.shadow_lag_enabled = true;
     settings.debug_shadow_cascades = false;
     settings.bloom_enabled = true;
-    settings.pbr_enabled = true;
     settings.ibl_enabled = true;
     settings.culling_auto = true;
     settings.gpu_culling_enabled = false;

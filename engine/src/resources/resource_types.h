@@ -200,6 +200,20 @@ typedef enum E_MATERIAL_ALPHA {
     MATERIAL_ALPHA_BLEND
 } E_MATERIAL_ALPHA;
 
+/** @brief How light falls on a material: `light` in a .y_material file. The ready-made ones are assets/shaders/light_*.wgsl. */
+typedef enum E_MATERIAL_LOOK {
+    /** @brief What its shader says, which is realistic light without anything else. */
+    MATERIAL_LOOK_OF_SHADER,
+    /** @brief Realistic. */
+    MATERIAL_LOOK_PBR,
+    /** @brief In steps with hard edges, like a cartoon. */
+    MATERIAL_LOOK_TOON,
+    MATERIAL_LOOK_BLINN_PHONG,
+    /** @brief Its own color, whatever shines on it. It still throws a shadow. */
+    MATERIAL_LOOK_UNLIT,
+    MATERIAL_LOOK_COUNT
+} E_MATERIAL_LOOK;
+
 /** @brief The textures of the built-in material, in the order in which shaders find them. */
 typedef enum E_MATERIAL_MAP {
     MATERIAL_MAP_ALBEDO,
@@ -244,6 +258,8 @@ typedef struct MATERIAL_CONFIG {
     f32 normal_scale;
     /** @brief How much of the occlusion texture is applied, 0 to 1. */
     f32 occlusion;
+    /** @brief Takes the place of what its shader chose. light() and ambient() of the shader's own stay. */
+    E_MATERIAL_LOOK look;
     E_MATERIAL_ALPHA alpha;
     f32 alpha_cutoff;
     b8 double_sided;
@@ -286,7 +302,7 @@ typedef struct MATERIAL {
     b8 is_ready;
     /** @brief It has values and textures, for the version of the shader that is in use. */
     b8 is_bound;
-    /** @brief What to bind it from again when the shader changes. Only if it has a shader of its own. */
+    /** @brief What to bind it from again when the shader changes. Only if that isn't the built-in one with its usual look. */
     MATERIAL_CONFIG* config;
 
     /** @brief Its shader in the shader system. */

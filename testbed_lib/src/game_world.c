@@ -89,7 +89,15 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
 }
 
 b8 game_world_load_main(TESTBED_GAME_STATE* state) {
-    return scene_load(state, "test_scene");
+    if (!scene_load(state, "test_scene")) return false;
+    if (engine_look_demo_get()) {
+        // Beside the building, because its courtyard is in the shade.
+        const Vector3 position = {{{-88.0f, 40.0f, 60.0f}}};
+        game_world_looks_place(&state->world, position, 0.0f, 1.0f);
+        camera_position_set(state->world_camera, (Vector3){{{position.x, position.y + 2.2f, position.z + 9.0f}}});
+        camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-8.0f), 0.0f, 0.0f}}});
+    }
+    return true;
 }
 
 // Houses hide the ones behind them.
@@ -202,6 +210,34 @@ void game_world_material_set(GAME_WORLD* world, ENTITY_HANDLE entity, const char
     MESH_INSTANCE_COMP changed = *mesh;
     changed.material_override = asset_find("materials", material_name, extensions, 1);
     yworld_add(world->tree->world, entity, world->tree->mesh_instance, &changed);
+}
+
+void game_world_looks_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale) {
+    static const char* const materials[] = {"look_pbr", "look_toon", "look_blinn_phong", "look_unlit", "look_own"};
+    const u32 count = sizeof(materials) / sizeof(materials[0]);
+    if (!world->tree || entity_handle_is_valid(world->looks)) return;
+    SCENE_TREE* tree = world->tree;
+    TRANSFORM_COMP place = place_make(position, (Vector3){{{scale, scale, scale}}});
+    place.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(yaw_deg), false);
+    world->looks = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("looks")}}, {tree->transform, &place}, {tree->world_transform, 0}}, 3);
+    const f32 spacing = 2.0f, width = spacing * (f32)count + 1.0f;
+    ENTITY_HANDLE parts[2 + sizeof(materials) / sizeof(materials[0])];
+    parts[0] = mesh_spawn(tree, "looks_floor", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, -0.1f, -0.3f}}}, (Vector3){{{width, 0.2f, 4.6f}}}));
+    // The sun of the main scene is at a height of 35 degrees, behind someone who looks at them and to the right.
+    parts[1] = mesh_spawn(tree, "looks_beam", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, 2.4f, 1.6f}}}, (Vector3){{{width, 0.1f, 0.2f}}}));
+    for (u32 i = 0; i < 2; ++i) game_world_material_set(world, parts[i], "look_floor");
+    const ASSET_ID duck = model_find("Duck");
+    for (u32 i = 0; i < count; ++i) {
+        parts[2 + i] = mesh_spawn(tree, materials[i], duck, place_make((Vector3){{{((f32)i - (f32)(count - 1) * 0.5f) * spacing, 0.0f, 0.0f}}}, Vector3_one()));
+        game_world_material_set(world, parts[2 + i], materials[i]);
+    }
+    for (u32 i = 0; i < 2 + count; ++i) scene_tree_parent_set(tree, parts[i], world->looks);
+}
+
+void game_world_looks_remove(GAME_WORLD* world) {
+    if (!world->tree || !entity_handle_is_valid(world->looks)) return;
+    yworld_despawn(world->tree->world, world->looks);
+    world->looks = ENTITY_HANDLE_INVALID;
 }
 
 static void point_light_1_animate(GAME_WORLD* world, f32 time) {

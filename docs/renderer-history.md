@@ -1058,3 +1058,45 @@ Loading and unloading Sponza every 20 frames, while its textures were still load
 - **WebGPU (native):** `wgpu-native` refuses a submit when a texture was destroyed whose upload is still waiting. The uploads are now sent off first.
 
 Checked with a temporary switch that loads and unloads the scene every 7, 13 or 20 frames: 20 to 80 rounds in 45 seconds each, without errors, on Vulkan (multi-draw, `--no-mdi`, `--vulkan-legacy`) and WebGPU, most of them in Debug with validation. All pictures stayed the same.
+
+### light() and ambient()
+
+Step 4 of the [materials proposal](materials-proposal.md#steps). A material's shader decides how light looks on it. An author picks a ready-made look with `// @light toon` in the shader or `light = "toon"` in the `.y_material`, or writes an own `light()` and `ambient()`. `material_shader.h` has the rules, and `assets/shaders/look_own.y_shader.wgsl` is an example.
+
+- **The four looks are files:** `light_pbr.wgsl` (realistic, the default), `light_toon.wgsl`, `light_blinn_phong.wgsl` and `light_unlit.wgsl` in `assets/shaders/`. An own `light()` can call them, for example `ambient_toon()`.
+- **`light()` runs once per light** and gets its direction, color, shadow and fade; `ambient()` runs once and gets the light of the sky, the reflection and the occlusion. So shadows, the sky, ambient occlusion and all 256 lights work with every look.
+- **Both may take the material's values as a third parameter.** Without it, they only see the surface.
+- **The key in the material goes before `// @light`,** so one shader can be used with several looks. A `light()` in the shader itself always stays. Each pair of shader and look has its own pipelines, and a changed file is read again for all of them.
+- **A look without `light()`,** such as unlit, skips lights and shadows completely.
+- **Removed:** `pbr_enabled` and its switch in the testbed. Its Blinn-Phong is now the look `blinn_phong`, calculated with linear colors and lit by the sky, so it looks a bit different than before.
+- **`light` can't be the name of a material's value anymore,** because it is now a key.
+- **To look at it:** `--look-demo` in the testbed shows five ducks with the four looks and an own one, on a floor with the shadow of a beam. `--look=toon` draws all of Sponza with one look. On Android they are the extras `look_demo` and `look`.
+- **The picture tests have two new changes** (`looks-added`, `looks-removed`), in all five modes, also in VR. All older pictures stayed the same. The demo was also checked in Brave, whose shader compiler is stricter than `naga`.
+
+Sponza, frame p50 in ms, without the UI, old and new in turns (1,800 frames on the PC and the Quest, 1,200 on the phone):
+
+| | Before | light() and ambient() |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop), multi-draw | 1.63, 1.64, 1.64 | 1.65, 1.65, 1.75 |
+| PC, single draws | 1.60, 1.63, 1.61 | 1.64, 1.83 \*, 1.64 |
+| PC, WebGPU | 2.01, 3.57 \*, 2.03 | 1.98, 1.98, 3.90 \* |
+| Phone (Mali-G610), multi-draw | 22.50, 22.33, 22.41 | 22.40, 22.10, 22.02 |
+| Phone, single draws | 21.73, 21.35, 21.65 | 21.66, 21.77, 21.61 |
+| Phone, WebGPU | 23.60, 23.66, 23.58, 23.57, 23.46, 23.53, 23.56 | 23.91, 23.97, 23.90, 23.69, 23.67, 23.59, 23.66 |
+| Quest 3S, medium foveation | 14.59, 14.63, 14.59 | 13.84, 13.85, 13.86 |
+| Quest 3S, without foveation | 19.50, 20.42, 19.44 | 18.66, 18.53, 18.71 |
+
+\* The GPU took as long as in the other runs.
+
+- **The Quest is 5% faster,** with the same picture. Medium foveation now reaches the 72 pictures per second of its screen (13.9 ms), so there it may have more time left than the table shows. Which part of the new shader does it wasn't measured.
+- **On the PC and the phone nothing changed that matters.** On the PC the GPU needs 0.37 to 0.39 ms for the world both before and after. WebGPU on the phone is 0.1 to 0.3 ms slower per frame, about 1%, but the GPU isn't.
+
+The same with 256 lights (`--lights=253`), medium foveation on the Quest, two runs each. All of Sponza has the look (`--look`):
+
+| | Before | Realistic | Toon | Blinn-Phong | Unlit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PC, multi-draw, only the world on the GPU | 0.52 | 0.51, 0.50 | 0.42, 0.42 | 0.39, 0.41 | 0.12, 0.12 |
+| Phone, multi-draw, frame p50 | 33.7, 33.1 | 32.6, 32.6 | 29.4, 29.5 | 28.2, 28.1 | 15.6, 15.6 |
+| Quest 3S, frame p50 | 23.1, 23.1 | 20.6, 20.6 | 20.8, 20.9 | 19.2, 19.2 | 13.8, 13.8 |
+
+Unlit on the Quest waits for the screen; its GPU needs 9 to 10 ms.

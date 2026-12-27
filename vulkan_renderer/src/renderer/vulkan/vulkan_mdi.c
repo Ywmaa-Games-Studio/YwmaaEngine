@@ -42,7 +42,7 @@ typedef struct VULKAN_MDI_GLOBAL_SHADOWS {
 } VULKAN_MDI_GLOBAL_SHADOWS;
 
 typedef struct VULKAN_MDI_GLOBAL_LIGHTS {
-    Vector4 pbr_params;
+    Vector4 light_options;
     Vector4 dir_light_color;
     Vector4 dir_light_direction;
     f32 time;
@@ -154,7 +154,7 @@ static u64 global_ubo_write(const RHI_MDI_WORLD_GLOBALS* globals, u32 eye_count,
     shadows.ambient_color = globals->ambient_color;
 
     VULKAN_MDI_GLOBAL_LIGHTS lights;
-    lights.pbr_params = globals->pbr_params;
+    lights.light_options = globals->light_options;
     lights.dir_light_color = globals->dir_light_color;
     lights.dir_light_direction = globals->dir_light_direction;
     lights.time = globals->time;

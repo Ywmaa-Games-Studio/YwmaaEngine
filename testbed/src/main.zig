@@ -22,6 +22,8 @@ extern fn engine_job_threads_set(count: i32) void;
 extern fn engine_render_thread_mode_set(mode: u32) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
+extern fn engine_look_demo_set(enabled: bool) void;
+extern fn engine_material_look_set(name: [*:0]const u8) bool;
 extern fn engine_light_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
 extern fn engine_moving_camera_set(enabled: bool) void;
@@ -104,6 +106,12 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("debug_lines")) {
         engine_debug_lines_set(true);
+    }
+    if (android_extra_bool("look_demo")) {
+        engine_look_demo_set(true);
+    }
+    if (platform_android_get_launch_extra("look", &value_buffer, value_buffer.len)) {
+        _ = engine_material_look_set(@ptrCast(&value_buffer));
     }
     if (android_extra_bool("moving_object")) {
         engine_moving_object_set(true);
@@ -320,6 +328,12 @@ pub fn main(init: std.process.Init) !void {
             engine_moving_camera_set(true);
         } else if (std.mem.eql(u8, arg, "--debug-lines")) {
             engine_debug_lines_set(true);
+        } else if (std.mem.eql(u8, arg, "--look-demo")) {
+            engine_look_demo_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--look=")) {
+            // Another look for all materials that don't choose one.
+            const value = arg["--look=".len..];
+            if (!engine_material_look_set(value)) std.debug.print("Unknown look: '{s}' (expected pbr|toon|blinn_phong|unlit).\n", .{value});
         } else if (std.mem.eql(u8, arg, "--moving-object")) {
             engine_moving_object_set(true);
         } else if (std.mem.eql(u8, arg, "--no-shadows")) {

@@ -64,7 +64,7 @@ static b8 material_is(const char* name, const MATERIAL_CONFIG* expected) {
     if (!resource_system_load(name, RESOURCE_TYPE_MATERIAL, 0, &resource)) return false;
     const MATERIAL_CONFIG* config = resource.data;
     b8 result = strcmp(config->name, name) == 0 && strcmp(config->shader_name, expected->shader_name) == 0 && config->alpha == expected->alpha &&
-                config->double_sided == expected->double_sided;
+                config->look == expected->look && config->double_sided == expected->double_sided;
     for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) result = result && map_is(config->map_names[i], expected->map_names[i]);
     const f32 numbers[2][15] = {
         {config->albedo.r, config->albedo.g, config->albedo.b, config->albedo.a, config->metallic, config->roughness, config->roughness_range.x, config->roughness_range.y,
@@ -99,7 +99,7 @@ static b8 custom_material_is_right(const char* name) {
         f64 numbers[4];
         const char* texture;
     } expected[] = {{"count", 1, {-3}, ""}, {"is_calm", 1, {1}, ""}, {"ripples", 0, {0}, BARK_NAME}, {"rows", 4, {1, 2, 3, 4.5}, ""}, {"tint", 3, {0.5, 1, 0}, ""}};
-    b8 result = material_config_is_custom(config) && strcmp(config->shader_name, "res://shaders/moved/water.y_shader.wgsl") == 0 && config->alpha == MATERIAL_ALPHA_CUTOUT &&
+    b8 result = material_config_is_custom(config) && strcmp(config->shader_name, "res://shaders/moved/water.y_shader.wgsl") == 0 && config->alpha == MATERIAL_ALPHA_CUTOUT && config->look == MATERIAL_LOOK_UNLIT &&
                 yabs(config->alpha_cutoff - 0.25f) < 0.001f && config->double_sided && config->custom_value_count == 5;
     for (u32 i = 0; i < 5 && result; ++i) {
         const MATERIAL_CUSTOM_VALUE* value = &config->custom_values[i];
@@ -123,6 +123,7 @@ static b8 materials_check(void) {
     expected.emissive_strength = 4.0f;
     expected.normal_scale = 2.0f;
     expected.occlusion = 0.75f;
+    expected.look = MATERIAL_LOOK_TOON;
     expected.alpha = MATERIAL_ALPHA_CUTOUT;
     expected.alpha_cutoff = 0.3f;
     expected.double_sided = true;
@@ -204,14 +205,14 @@ static u8 materials_and_their_textures(void) {
     expect_to_be_true(write_file("mtest://textures/moved/bark.png.import", "!version = 1\nid = \"711f9e37-b8ad-43cf-a297-127a25360e90\"\nimporter = \"image\"\ntype = \"texture\"\n"));
     expect_to_be_true(write_file("mtest://materials/hand.y_material",
                                  "!version = 1\nalbedo = [0.25, 1, 1, 0.5]\nalbedo_map = @ext(1)\nnormal_map = @ext(2)\nmetallic_roughness_map = \"rough\"\nmetallic = 0.25\nroughness = 0.5\n"
-                                 "roughness_range = [1, 0.25]\nemissive = [1, 0.5, 0]\nemissive_strength = 4\nnormal_scale = 2\nocclusion = 0.75\nalpha = \"cutout\"\nalpha_cutoff = 0.3\ndouble_sided = true\n"
+                                 "roughness_range = [1, 0.25]\nemissive = [1, 0.5, 0]\nemissive_strength = 4\nnormal_scale = 2\nocclusion = 0.75\nlight = \"toon\"\nalpha = \"cutout\"\nalpha_cutoff = 0.3\ndouble_sided = true\n"
                                  "[ext_resource]\n1 = { id = \"711f9e37-b8ad-43cf-a297-127a25360e90\", path = \"res://textures/bark.png\" }\n2 = { path = \"res://models/pictures/my bark.png\" }\n"));
     expect_to_be_true(write_file("mtest://materials/empty.y_material", "!version = 1\n") && write_file("mtest://materials/broken.y_material", "!version = 1\nx\n"));
     // With a shader of its own, which was moved too. Its values can have any name.
     expect_to_be_true(write_file("mtest://shaders/moved/water.y_shader.wgsl", "x") &&
                       write_file("mtest://shaders/moved/water.y_shader.wgsl.import", "!version = 1\nid = \"5f1c37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\"\nimporter = \"wgsl\"\ntype = \"shader\"\n"));
     expect_to_be_true(write_file("mtest://materials/water.y_material",
-                                 "!version = 1\nid = \"0c1f37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\"\nshader = @ext(1)\ntint = [0.5, 1, 0]\nrows = [[1, 2], [3, 4.5]]\ncount = -3\nis_calm = true\nripples = @ext(2)\n"
+                                 "!version = 1\nid = \"0c1f37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\"\nshader = @ext(1)\ntint = [0.5, 1, 0]\nrows = [[1, 2], [3, 4.5]]\ncount = -3\nis_calm = true\nripples = @ext(2)\nlight = \"unlit\"\n"
                                  "alpha = \"cutout\"\nalpha_cutoff = 0.25\ndouble_sided = true\n[ext_resource]\n1 = { id = \"5f1c37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\", path = \"res://shaders/water.y_shader.wgsl\" }\n"
                                  "2 = { id = \"711f9e37-b8ad-43cf-a297-127a25360e90\", path = \"res://textures/bark.png\" }\n"));
     expect_to_be_true(write_file("mtest://materials/textures.y_material", "!version = 1\nmetallic_roughness_map = \"rough\"\nemissive_map = \"glow\"\n"));

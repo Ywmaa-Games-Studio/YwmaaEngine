@@ -1,6 +1,6 @@
 # Materials and Custom Shaders
 
-**Status: agreed (owner, 2026-12-25). [Steps 1 to 3](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
+**Status: agreed (owner, 2026-12-25). [Steps 1 to 4](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
 **In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
@@ -8,7 +8,7 @@
 
 - **The built-in material has the values and textures of glTF:** color, metallic, roughness, normal, occlusion and emissive. It is a file like an author's, `assets/shaders/builtin.y_shader.wgsl`.
 - **Authors write `fragment()`** with values and textures of their own. Every material can be opaque, cutout or blend, on one or both sides.
-- **The light is the engine's.** Stylized looks need `light()` and `ambient()`, the next step.
+- **Light is up to the material too:** realistic, toon, Blinn-Phong, unlit, or an author's own `light()` and `ambient()`.
 - **Multi-draw has one pipeline per shader and variant:** with or without cutout, one or both sides.
 - **Shaders are compiled at every start,** and there is no Vulkan pipeline cache.
 
@@ -49,13 +49,13 @@ double_sided = false
 
 ### Stylized light
 
-Without more, a surface gets the engine's realistic light (PBR). A shader can use another ready-made one with `// @light toon`, or bring its own functions:
+Without more, a surface gets the engine's realistic light (PBR). There are two ways to another ready-made one: a line `// @light toon` in the shader, or `light = "toon"` in the `.y_material`, which comes first. The second needs no shader at all. For a look of its own, a shader brings its own functions:
 
 ```wgsl
 // Runs once for every light that reaches the pixel. All results are added up.
 fn light(l: light_input, s: surface) -> vec3f {
     let bands = floor(max(dot(s.normal, l.direction), 0.0) * l.shadow * 3.0) / 3.0;
-    return s.albedo * l.color * bands;
+    return s.albedo * l.color * bands * l.fade;
 }
 
 // Light from all around: the baked sky, or the ambient color.
@@ -64,15 +64,18 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 }
 ```
 
+- **Both can have a third parameter,** `m: material_values`, for a number of bands or a color of the shade. If a shader has only one of the two functions, the other is that of the look.
+- **They can call the ready-made ones,** such as `light_pbr(l, s)`, and add something to it.
+- **All colors in them are linear,** also `s.albedo`, and so is what they return.
 - **`light_input`** has the direction to the light, its color, the direction to the eye, whether it is the sun, and separately the `shadow` (0 to 1) and the `fade` with the distance. So a soft shadow can become hard bands, or a colored one.
-- **`ambient_input`** has the sky's diffuse and reflected light for this pixel, the plain ambient color, and the direction to the eye. Without an own `ambient()`, toon surfaces would still look realistic in the shade.
-- **Four ready-made ones:** `pbr` (default), `toon`, `blinn_phong` and `unlit`. They are files like an author's, and serve as examples. The global switch `pbr_enabled` goes away: Blinn-Phong is a look that a material chooses, not a second path for all of them.
+- **`ambient_input`** has the sky's diffuse and reflected light for this pixel, the plain ambient color, all with the surface's occlusion, and the direction to the eye. Without an own `ambient()`, toon surfaces would still look realistic in the shade.
+- **Four ready-made ones:** `pbr` (default), `toon`, `blinn_phong` and `unlit`. They are files like an author's (`assets/shaders/light_*.wgsl`), and serve as examples. The global switch `pbr_enabled` is gone: Blinn-Phong is a look that a material chooses, not a second path for all of them.
 - **Only objects with such a shader pay for it.**
 - **Not possible with `light()`:** outlines and looks for the whole picture, such as a painted style. They are a step of their own (6).
 
 ## How it works inside
 
-**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. For `fragment()` this is built (`material_shader.h` has the rules). The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
+**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. `material_shader.h` has the rules. The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
 
 **2. All materials' values are in one storage buffer** (built, `material_buffer.h`). Each material has a place in it, and a draw only stores the number of its material. Changing a value (`material_system_value_set()`) writes a few bytes, also while the game runs. The numbers of a material's textures in the bindless array follow directly behind its values.
 
@@ -113,7 +116,7 @@ Each fits in about one session and leaves the engine working.
 1. **Done: one buffer for material values,** the built-in material only. Results are in the [history](renderer-history.md#one-buffer-for-the-values-of-materials).
 2. **Done: fuller materials,** with the new form of `.y_material`, cutout also in shadows, and both sides. Results are in the [history](renderer-history.md#fuller-materials).
 3. **Done: custom `fragment()`,** with groups in multi-draw, the fallback, and errors with the right line. The built-in material is such a file. Results are in the [history](renderer-history.md#custom-fragment).
-4. **`light()` and `ambient()`:** the four ready-made looks as files, `pbr_enabled` removed, and a toon object, a realistic one and an unlit one side by side in the testbed, with shadows and in VR.
+4. **Done: `light()` and `ambient()`,** with the four ready-made looks as files, and without `pbr_enabled`. `--look-demo` shows them side by side. Results are in the [history](renderer-history.md#light-and-ambient).
 5. **`vertex()` and caching.** Reloading while the game runs came with step 3.
 6. **Outlines and looks for the whole picture:** outlines per material, and an author's own full-screen passes.
 7. **Node editor,** with the editor.
@@ -126,3 +129,8 @@ Owner, 2026-12-25:
 2. **Stylized shading from the start:** `light()` and `ambient()` belong to the design and come before `vertex()`. The engine isn't only for performance and realism.
 3. **Blinn-Phong stays as one of four ready-made looks,** and the global switch `pbr_enabled` goes away.
 4. **Old `.y_material` files are abandoned.** Only the new form is read and written.
+
+Owner, 2026-12-27:
+
+5. **A material can choose its look with a key,** `light = "toon"`, also without a shader of its own. It takes the place of the `// @light` line.
+6. **`light()` and `ambient()` can have the material's values** as an optional third parameter.

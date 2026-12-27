@@ -1,0 +1,5 @@
+!version = 1
+id = "fb737ccc-7328-41dc-849b-a5cf77d4de37"
+# For --look-demo: what the others stand on.
+albedo = [0.75, 0.75, 0.75, 1.0]
+roughness = 0.9

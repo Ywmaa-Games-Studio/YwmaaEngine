@@ -750,7 +750,6 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 shadow_lag_enabled;  // true = distant shadows may show moving objects up to 3 frames late, which is faster
     b8 debug_shadow_cascades;
     b8 bloom_enabled;
-    b8 pbr_enabled;
     b8 ibl_enabled;
     b8 culling_auto;  // true = gpu_culling_enabled and hiz_occlusion_enabled are chosen from the workload
     b8 gpu_culling_enabled;

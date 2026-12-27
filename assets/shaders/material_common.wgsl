@@ -20,11 +20,11 @@ struct surface_input {
 
 // How that place looks. fragment() changes what it wants to be different.
 struct surface {
-    // As on the screen (sRGB), like the colors in textures and .y_material files. White.
+    // As on the screen (sRGB), like the colors in textures and .y_material files. White. light() and ambient() get it linear.
     albedo: vec3f,
     // For the materials that are cutout or blend, 1.
     alpha: f32,
-    // In the world. It doesn't have to be 1 long.
+    // In the world. It doesn't have to be 1 long. In light() and ambient() it is, and on the side that is seen.
     normal: vec3f,
     // 0.
     metallic: f32,
@@ -34,6 +34,35 @@ struct surface {
     emissive: vec3f,
     // How much light from all around reaches it, 1.
     occlusion: f32,
+};
+
+// A light that reaches the place. All colors here are linear, and so is what light() returns.
+struct light_input {
+    // To the light, 1 long.
+    direction: vec3f,
+    // To the eye, 1 long.
+    view_direction: vec3f,
+    // What a white, matt surface sends back when it faces the light, without shadow and fade.
+    color: vec3f,
+    // 1 where the light arrives, 0 in the shadow of something, and between them at the edge. Only the sun has shadows so far.
+    shadow: f32,
+    // How much is left at this distance. 1 for the sun.
+    fade: f32,
+    is_sun: bool,
+};
+
+// The light from all around, for ambient(). The surface's occlusion is in it already.
+struct ambient_input {
+    // To the eye, 1 long.
+    view_direction: vec3f,
+    // The scene's ambient color, the same everywhere.
+    color: vec3f,
+    // Of the sky, for the direction the surface faces: what a white, matt surface sends back. Without a sky it is the color.
+    diffuse: vec3f,
+    // Of the sky: what a mirror as rough as the surface shows. Without a sky it is the color.
+    reflection: vec3f,
+    // How much of it a realistic surface reflects: f0 * x + y, where f0 is what it reflects when seen from the front.
+    reflection_amount: vec2f,
 };
 
 // The same as normal_from_map_scaled(), but not 1 long. That is enough for the surface's normal, and faster.

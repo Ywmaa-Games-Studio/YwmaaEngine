@@ -43,6 +43,8 @@ typedef struct EDITOR_GIZMO_INPUT {
     b8 is_pressed;  // it went down in this frame
     b8 is_down;
     b8 is_cancelled;
+    b8 is_confirmed;  // only for a quick action, which has no button that is let go
+    b8 is_slow;       // the same: a tenth of the pointer's way
     b8 inverts_snap;
     f32 ui_scale;  // pixels per UI unit
 } EDITOR_GIZMO_INPUT;
@@ -81,6 +83,17 @@ typedef struct EDITOR_GIZMO {
     Vector2 edge_direction;
     f32 edge_radius;
     f32 last_angle, angle;
+
+    // A quick action: the selection follows the pointer without a handle or a button.
+    b8 is_quick;
+    b8 is_in_step;               // it belongs to a step for undo that began before, such as duplicating
+    b8 is_quick_local;           // which of the axes are in use
+    E_EDITOR_TOOL tool_before;
+    Vector3 quick_axes[2][3];    // the world's and the entity's own ones
+    Vector2 quick_center;        // the pivot in the picture
+    Vector2 quick_last;          // the pointer
+    Vector2 quick_way;           // of the pointer since the start
+    char typed[16];              // a number instead of the pointer
 } EDITOR_GIZMO;
 
 EDITOR_VIEW editor_view_create(const struct Camera* camera, Vector2 size);
@@ -98,6 +111,18 @@ b8 editor_gizmo_update(struct EDITOR* editor, const EDITOR_VIEW* view, const EDI
 void editor_gizmo_draw(struct EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale);
 /** @brief Ends a drag as if the button had been let go, before something else changes the scene. */
 void editor_gizmo_finish(struct EDITOR* editor);
+
+/**
+ * @brief Starts to move, turn or scale the selection with the pointer, as Blender does with G, R and S. editor_gizmo_update goes
+ * on with it until it is confirmed or cancelled. While one runs, another tool takes its place.
+ * @param is_in_step A group of the journal is open that it belongs to. It is ended with the action, also if that is cancelled
+ * or can't start.
+ */
+b8 editor_gizmo_quick_begin(struct EDITOR* editor, const EDITOR_VIEW* view, E_EDITOR_TOOL tool, Vector2 pointer, b8 is_in_step);
+/** @brief Only along an axis (X to Z) or in a plane (YZ to XY). The same again: the entity's own axis or the world's, then none. */
+void editor_gizmo_quick_axis(struct EDITOR* editor, E_GIZMO_HANDLE handle);
+/** @brief A digit, '.', ',' or '-' (turns the sign around), or '\b' to delete the last one. */
+void editor_gizmo_quick_type(struct EDITOR* editor, u32 codepoint);
 static inline b8 editor_gizmo_is_dragging(const EDITOR_GIZMO* gizmo) { return gizmo->dragged != GIZMO_HANDLE_NONE; }
 /** @brief Moves the selection in the world. Again and again is one step for undo. */
 b8 editor_gizmo_nudge(struct EDITOR* editor, Vector3 distance);

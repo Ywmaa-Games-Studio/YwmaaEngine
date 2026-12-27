@@ -2097,6 +2097,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
         case XK_BackSpace:
             return KEY_BACKSPACE;
         case XK_Return:
+        case XK_KP_Enter:
             return KEY_ENTER;
         case XK_Tab:
             return KEY_TAB;
@@ -2160,26 +2161,38 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 
             // case XK_sleep: return KEY_SLEEP; //not supported
 
+        // What the key means without Num Lock, which is what is asked for here, whether it is on or not.
+        case XK_KP_Insert:
         case XK_KP_0:
             return KEY_NUMPAD0;
+        case XK_KP_End:
         case XK_KP_1:
             return KEY_NUMPAD1;
+        case XK_KP_Down:
         case XK_KP_2:
             return KEY_NUMPAD2;
+        case XK_KP_Next:
         case XK_KP_3:
             return KEY_NUMPAD3;
+        case XK_KP_Left:
         case XK_KP_4:
             return KEY_NUMPAD4;
+        case XK_KP_Begin:
         case XK_KP_5:
             return KEY_NUMPAD5;
+        case XK_KP_Right:
         case XK_KP_6:
             return KEY_NUMPAD6;
+        case XK_KP_Home:
         case XK_KP_7:
             return KEY_NUMPAD7;
+        case XK_KP_Up:
         case XK_KP_8:
             return KEY_NUMPAD8;
+        case XK_KP_Prior:
         case XK_KP_9:
             return KEY_NUMPAD9;
+        case XK_KP_Multiply:
         case XK_multiply:
             return KEY_MULTIPLY;
         case XK_KP_Add:
@@ -2188,6 +2201,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
             return KEY_SEPARATOR;
         case XK_KP_Subtract:
             return KEY_SUBTRACT;
+        case XK_KP_Delete:
         case XK_KP_Decimal:
             return KEY_DECIMAL;
         case XK_KP_Divide:
@@ -2928,6 +2942,12 @@ E_KEYS translate_keysym(uint32_t key) {
         case 72: return KEY_NUMPAD8;
         case 73: return KEY_NUMPAD9;
         case 82: return KEY_NUMPAD0;
+        case 83: return KEY_DECIMAL;
+        case 96: return KEY_ENTER;
+        case 55: return KEY_MULTIPLY;
+        case 74: return KEY_SUBTRACT;
+        case 78: return KEY_ADD;
+        case 98: return KEY_DIVIDE;
 
         case 2: return KEY_1;
         case 3: return KEY_2;

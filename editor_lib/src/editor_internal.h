@@ -100,6 +100,7 @@ struct EDITOR {
 
     E_KEYS shortcut;  // pressed with Ctrl since the last frame, or 0
     b8 shortcut_shift;
+    b8 key_shift, key_control, key_alt;  // when the last key went down: by the next frame they can be up again
 
     EDITOR_CONSOLE console;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;

@@ -93,6 +93,13 @@ void panel_viewport_orbit(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch) {
     target_set(state, target);
 }
 
+void panel_viewport_look(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch) {
+    const Vector3 target = target_get(state);
+    camera_rotation_euler_set(camera_get(state), (Vector3){{{pitch, yaw, 0.0f}}});
+    target_set(state, target);
+    engine_request_redraw();
+}
+
 void panel_viewport_zoom(PANEL_VIEWPORT_STATE* state, f32 factor) {
     if (factor <= 0.0f) return;
     const Vector3 target = target_get(state);
@@ -305,7 +312,7 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
     box->size[UI_AXIS_X] = UI_FIXED(state->view.size.x / scale);
     box->size[UI_AXIS_Y] = UI_FIXED(state->view.size.y / scale);
     if (!count && !gizmo->text[0]) return;
-    UI_PAINT_LIST* paint = ui_paint_list_begin(count * 2 + 2);
+    UI_PAINT_LIST* paint = ui_paint_list_begin(count * 2 + 4);
     if (!paint) return;
     for (u32 i = 0; i < count; ++i) {
         const f32 px = signs[i].point.x / scale, py = signs[i].point.y / scale;
@@ -319,9 +326,17 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
     }
     Vector2 center;
     if (gizmo->text[0] && editor_view_project(&state->view, gizmo->pivot_now, &center)) {
-        const f32 px = center.x / scale + 18.0f, py = center.y / scale + 22.0f;
+        // Above the line with the keys.
+        const f32 px = center.x / scale + 18.0f, lowest = gizmo->is_quick ? state->view.size.y / scale - 52.0f : center.y / scale + 22.0f;
+        const f32 py = YMIN(center.y / scale + 22.0f, lowest);
         ui_paint_rect(paint, px - 7.0f, py - 4.0f, (f32)string_length(gizmo->text) * 7.6f + 14.0f, 24.0f, 5.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
         ui_paint_text(paint, px, py, 14.0f, (Color){{{1, 1, 1, 1}}}, gizmo->text);
+    }
+    if (gizmo->is_quick) {
+        static const char* const hint = "Click: keep    Esc: back    X Y Z: axis    Shift+X Y Z: plane    0-9: exact    Ctrl: steps    Shift: slow";
+        const f32 top = state->view.size.y / scale - 26.0f;
+        ui_paint_rect(paint, 0.0f, top, state->view.size.x / scale, 26.0f, 0.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
+        ui_paint_text(paint, 10.0f, top + 5.0f, 13.0f, (Color){{{1, 1, 1, 1}}}, hint);
     }
     box->paint = paint;
 }
@@ -391,30 +406,173 @@ static void nudge_update(EDITOR* editor) {
     editor_gizmo_nudge(editor, distance);
 }
 
-static void keys_update(EDITOR* editor) {
+void panel_viewport_select_all(EDITOR* editor) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    if (!tree || !entity_handle_is_valid(editor->scene_root)) return;
+    editor_selection_set(editor, ENTITY_HANDLE_INVALID);
+    for (ENTITY_HANDLE entity = scene_tree_next(tree, editor->scene_root, editor->scene_root); entity_handle_is_valid(entity); entity = scene_tree_next(tree, editor->scene_root, entity)) {
+        editor_selection_add(editor, entity);
+    }
+    engine_request_redraw();
+}
+
+static b8 hidden_set(EDITOR* editor, ENTITY_HANDLE root, b8 is_hidden) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    b8 has_any = false;
+    for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
+        const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, entity, tree->mesh_instance);
+        if (!mesh || mesh->is_hidden == is_hidden) continue;
+        has_any |= scene_undo_property_set(editor->scene_undo, entity, tree->mesh_instance, yname_hash("is_hidden"), &is_hidden);
+    }
+    return has_any;
+}
+
+b8 panel_viewport_hide_selected(EDITOR* editor) {
+    if (!editor->scene_undo || !editor->selection.count) return false;
+    editor_edits_finish(editor);
+    if (!yundo_group_begin(editor->undo_journal, "Hide")) return false;
+    b8 has_any = false;
+    for (u32 i = 0; i < editor->selection.count; ++i) has_any |= hidden_set(editor, editor->selection.entities[i], true);
+    yundo_group_end(editor->undo_journal);
+    engine_request_redraw();
+    return has_any;
+}
+
+b8 panel_viewport_show_all(EDITOR* editor) {
+    if (!editor->scene_undo || !entity_handle_is_valid(editor->scene_root)) return false;
+    editor_edits_finish(editor);
+    if (!yundo_group_begin(editor->undo_journal, "Show All")) return false;
+    const b8 has_any = hidden_set(editor, editor->scene_root, false);
+    yundo_group_end(editor->undo_journal);
+    engine_request_redraw();
+    return has_any;
+}
+
+b8 panel_viewport_reset(EDITOR* editor, E_EDITOR_TOOL tool) {
+    static const char* const labels[EDITOR_TOOL_COUNT] = {"", "Reset Position", "Reset Rotation", "Reset Scale"};
+    static const char* const names[EDITOR_TOOL_COUNT] = {"", "position", "rotation", "scale"};
+    const SCENE_TREE* tree = editor->scene_tree;
+    if (!editor->scene_undo || !editor->selection.count || tool == EDITOR_TOOL_SELECT) return false;
+    editor_edits_finish(editor);
+    const TRANSFORM_COMP none = TRANSFORM_COMP_DEFAULT;
+    const void* const values[EDITOR_TOOL_COUNT] = {0, &none.position, &none.rotation, &none.scale};
+    if (!yundo_group_begin(editor->undo_journal, labels[tool])) return false;
+    b8 has_any = false;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        if (!yworld_has(tree->world, editor->selection.entities[i], tree->transform)) continue;
+        has_any |= scene_undo_property_set(editor->scene_undo, editor->selection.entities[i], tree->transform, yname_hash(names[tool]), values[tool]);
+    }
+    yundo_group_end(editor->undo_journal);
+    engine_request_redraw();
+    return has_any;
+}
+
+static void quick_begin(EDITOR* editor, u64 focus, E_EDITOR_TOOL tool, Vector2 pointer, b8 is_in_step) {
+    if (!editor_gizmo_quick_begin(editor, &editor->viewport.view, tool, pointer, is_in_step)) return;
+    // Typed numbers come only to something with the focus, and Enter isn't for a button elsewhere.
+    ui_focus_set(focus);
+}
+
+static const E_KEYS quick_keys[EDITOR_TOOL_COUNT] = {(E_KEYS)0, KEY_G, KEY_R, KEY_S};
+
+// As in Blender, for the editor's own viewport: in a game, letters move its camera.
+static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    // From the front, the right and above. With Ctrl from the other side.
+    const f32 other = editor->key_control ? 1.0f : 0.0f, top = deg_to_rad(89.0f), turn = deg_to_rad(15.0f);
+    if (input_is_key_just_pressed(KEY_NUMPAD1)) panel_viewport_look(state, Y_PI * other, 0.0f);
+    if (input_is_key_just_pressed(KEY_NUMPAD3)) panel_viewport_look(state, Y_HALF_PI * (1.0f - 2.0f * other), 0.0f);
+    if (input_is_key_just_pressed(KEY_NUMPAD7)) panel_viewport_look(state, 0.0f, top * (2.0f * other - 1.0f));
+    if (editor->key_control) return;
+    const f32 yaw = (f32)input_is_key_just_pressed(KEY_NUMPAD6) - (f32)input_is_key_just_pressed(KEY_NUMPAD4);
+    const f32 pitch = (f32)input_is_key_just_pressed(KEY_NUMPAD2) - (f32)input_is_key_just_pressed(KEY_NUMPAD8);
+    if (yaw != 0.0f || pitch != 0.0f) panel_viewport_orbit(state, yaw * turn, pitch * turn);
+    if (input_is_key_just_pressed(KEY_DECIMAL)) panel_viewport_focus(editor);
+
+    const b8 is_alt = editor->key_alt, is_shift = editor->key_shift;
+    for (u32 i = EDITOR_TOOL_MOVE; i < EDITOR_TOOL_COUNT; ++i) {
+        if (!input_is_key_just_pressed(quick_keys[i])) continue;
+        if (is_alt) panel_viewport_reset(editor, (E_EDITOR_TOOL)i);
+        else if (!is_shift) quick_begin(editor, focus, (E_EDITOR_TOOL)i, pointer, false);
+        else if (i == EDITOR_TOOL_MOVE) state->hides_grid = !state->hides_grid;
+        return;
+    }
+    if (input_is_key_just_pressed(KEY_A) && !is_shift) {
+        if (is_alt) editor_selection_set(editor, ENTITY_HANDLE_INVALID);
+        else panel_viewport_select_all(editor);
+    }
+    if (input_is_key_just_pressed(KEY_H) && !is_shift) {
+        if (is_alt) panel_viewport_show_all(editor);
+        else panel_viewport_hide_selected(editor);
+    }
+    if (is_alt) return;
+    if (input_is_key_just_pressed(KEY_X) && !is_shift && editor->selection.count) editor_selection_delete(editor);
+    if (input_is_key_just_pressed(KEY_D) && is_shift && editor->undo_journal && editor->selection.count) {
+        // The copy and its move are one step. If the move is taken back, the copy stays where the first one is.
+        editor_edits_finish(editor);
+        if (!yundo_group_begin(editor->undo_journal, "Duplicate")) return;
+        editor->assets.is_active = false;  // the entities, not a file that was clicked last
+        if (!editor_duplicate(editor)) {
+            yundo_group_end(editor->undo_journal);
+            return;
+        }
+        if (editor->owns_scene) scene_tree_update(editor->scene_tree);  // the copies have no place in the world yet
+        quick_begin(editor, focus, EDITOR_TOOL_MOVE, pointer, true);
+    }
+}
+
+// While one runs.
+static void quick_keys_update(EDITOR* editor) {
+    static const E_KEYS axes[3] = {KEY_X, KEY_Y, KEY_Z};
+    for (u32 i = EDITOR_TOOL_MOVE; i < EDITOR_TOOL_COUNT; ++i) {
+        if (input_is_key_just_pressed(quick_keys[i])) editor_gizmo_quick_begin(editor, &editor->viewport.view, (E_EDITOR_TOOL)i, editor->gizmo.quick_last, false);
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        if (input_is_key_just_pressed(axes[i])) editor_gizmo_quick_axis(editor, (E_GIZMO_HANDLE)((editor->key_shift ? GIZMO_HANDLE_YZ : GIZMO_HANDLE_X) + i));
+    }
+    u32 count = 0;
+    const UI_KEY_EVENT* events = ui_key_events_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        if (events[i].type == UI_KEY_EVENT_CHAR) editor_gizmo_quick_type(editor, events[i].codepoint);
+        else if (events[i].type == UI_KEY_EVENT_KEY && events[i].key == UI_KEY_BACKSPACE) editor_gizmo_quick_type(editor, '\b');
+    }
+}
+
+static b8 enter_is_pressed(void) {
+    u32 count = 0;
+    const UI_KEY_EVENT* events = ui_key_events_get(&count);
+    for (u32 i = 0; i < count; ++i) if (events[i].type == UI_KEY_EVENT_KEY && events[i].key == UI_KEY_ENTER) return true;
+    return false;
+}
+
+static void keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
-    if (editor_is_typing() || control_is_held() || alt_is_held() || editor_gizmo_is_dragging(gizmo)) return;
+    if (editor_is_typing() || editor_gizmo_is_dragging(gizmo)) return;
+    if (!editor->is_embedded) blender_keys_update(editor, focus, pointer);
+    if (editor->key_control || editor->key_alt || editor_gizmo_is_dragging(gizmo)) return;
     // In a game, letters can still move its camera.
-    static const E_KEYS letters[EDITOR_TOOL_COUNT] = {KEY_Q, KEY_W, KEY_E, KEY_R};
+    static const E_KEYS letters[] = {KEY_Q, KEY_W, KEY_E};
     for (u32 i = 0; i < EDITOR_TOOL_COUNT; ++i) {
-        if ((!editor->is_embedded && input_is_key_just_pressed(letters[i])) || (i && input_is_key_just_pressed((E_KEYS)(KEY_0 + i)))) gizmo->tool = (E_EDITOR_TOOL)i;
+        if ((!editor->is_embedded && i < 3 && input_is_key_just_pressed(letters[i])) || (i && input_is_key_just_pressed((E_KEYS)(KEY_0 + i)))) gizmo->tool = (E_EDITOR_TOOL)i;
     }
     if (input_is_key_just_pressed(KEY_T)) gizmo->is_local = !gizmo->is_local;
     if (input_is_key_just_pressed(KEY_Y)) gizmo->is_snapping = !gizmo->is_snapping;
     if (input_is_key_just_pressed(KEY_F)) panel_viewport_focus(editor);
-    if (!editor->is_embedded && input_is_key_just_pressed(KEY_G)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
     if (!editor->is_embedded) nudge_update(editor);  // a game turns its camera with the arrows
 }
 
 // Gizmo and picking. The pointer is the gizmo's first.
 static void pointer_update(EDITOR* editor, const VIEW_POINTER* pointer, const SIGN_PLACE* signs, u32 sign_count) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    const b8 is_quick = editor->gizmo.is_quick;
     const EDITOR_GIZMO_INPUT input = {
         .pointer = pointer->point,
         .is_over = pointer->is_over && !state->drag,
         .is_pressed = pointer->is_pressed && !state->drag,
         .is_down = pointer->is_down,
-        .is_cancelled = input_is_key_just_pressed(KEY_ESCAPE) || !input_has_focus(),
+        .is_cancelled = input_is_key_just_pressed(KEY_ESCAPE) || !input_has_focus() || (is_quick && input_is_button_just_pressed(BUTTON_RIGHT)),
+        .is_confirmed = is_quick && (input_is_button_just_pressed(BUTTON_LEFT) || enter_is_pressed()),
+        .is_slow = shift_is_held(),
         .inverts_snap = control_is_held(),
         .ui_scale = state->ui_scale};
     const b8 is_taken = editor_gizmo_update(editor, &state->view, &input);
@@ -502,7 +660,7 @@ static b8 tool_button(const char* key, const char* icon, const char* tip, b8 is_
 
 void panel_viewport_tools_build(EDITOR* editor) {
     static const char* const icons[EDITOR_TOOL_COUNT] = {UI_ICON_MOUSE_POINTER_2, UI_ICON_MOVE_3D, UI_ICON_ROTATE_3D, UI_ICON_SCALE_3D};
-    static const char* const tips[EDITOR_TOOL_COUNT] = {"Select (Q)", "Move (W or 1)", "Rotate (E or 2)", "Scale (R or 3)"};
+    static const char* const tips[EDITOR_TOOL_COUNT] = {"Select (Q)", "Move (W or 1), or right away with G", "Rotate (E or 2), or right away with R", "Scale (3), or right away with S"};
     static const char* const game_tips[EDITOR_TOOL_COUNT] = {"Select", "Move (1)", "Rotate (2)", "Scale (3)"};
     static const char* const keys[EDITOR_TOOL_COUNT] = {"tool_select", "tool_move", "tool_rotate", "tool_scale"};
     EDITOR_GIZMO* gizmo = &editor->gizmo;
@@ -527,7 +685,7 @@ void panel_viewport_tools_build(EDITOR* editor) {
     UI_BOX* field = ui_last_box();
     if (field) field->size[UI_AXIS_X] = UI_FIXED(64.0f);
     ui_tooltip(gizmo->tool == EDITOR_TOOL_ROTATE ? "Step in degrees" : "Step");
-    if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
+    if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (Shift+G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
     if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
     ui_row_end();
 }
@@ -599,7 +757,9 @@ void panel_viewport_build(EDITOR* editor) {
         b8 is_left_taken;
         camera_input_update(state, box, signal.hovered, &is_left_taken);
         // The keys belong to the viewport while the pointer is over it, or after it was clicked.
-        if ((signal.hovered || signal.focused) && !state->drag) keys_update(editor);
+        const Vector2 at = ui_box_local_pointer(box);
+        if (editor->gizmo.is_quick) quick_keys_update(editor);
+        else if ((signal.hovered || signal.focused) && !state->drag) keys_update(editor, box->id, (Vector2){{{at.x * scale, at.y * scale}}});
         // With where the camera is now.
         state->view = editor_view_create(&state->camera, state->view.size);
         state->is_shown = true;
@@ -624,6 +784,17 @@ void panel_viewport_build(EDITOR* editor) {
     ui_column_end();
 }
 
+void panel_viewport_quick_cover_build(EDITOR* editor) {
+    if (!editor->gizmo.is_quick) return;
+    UI_BOX* cover = ui_panel_begin("quick_cover", 0);
+    if (!cover) return;
+    cover->flags |= UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE;
+    cover->size[UI_AXIS_X] = cover->size[UI_AXIS_Y] = UI_GROW(1);
+    cover->style.background = cover->style.border_color = (Color){0};
+    cover->style.corner_radius = cover->style.border_width = 0.0f;
+    ui_panel_end();
+}
+
 void panel_viewport_game_build(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     PLATFORM_WINDOW_INFO window;
@@ -637,7 +808,7 @@ void panel_viewport_game_build(EDITOR* editor) {
     i32 x, y;
     input_get_mouse_position(&x, &y);
     const b8 is_over = !ui_wants_pointer() && !input_mouse_locked();
-    if (is_over) keys_update(editor);
+    if (is_over) keys_update(editor, 0, (Vector2){0});
     const VIEW_POINTER pointer = {
         .point = {{{(f32)x, (f32)y}}},
         .is_over = is_over,
@@ -738,6 +909,7 @@ void panel_viewport_draw(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     const b8 is_shown = state->is_shown;
     state->is_shown = false;  // until it is built again
+    if (!is_shown && editor->gizmo.is_quick) editor_gizmo_finish(editor);  // nothing would go on with it
     if (!is_shown || !editor->scene_tree) return;
     if (!editor->is_embedded && !state->hides_grid) grid_draw(state);
     // More would only be a tangle, and debug lines have a limit.

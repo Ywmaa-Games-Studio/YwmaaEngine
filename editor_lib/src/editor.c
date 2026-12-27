@@ -572,6 +572,12 @@ static b8 on_key(u16 code, void* sender, void* listener, EVENT_CONTEXT context) 
     (void)sender;
     EDITOR* editor = listener;
     if (!editor->is_open) return false;
+    const E_KEYS key = (E_KEYS)context.data.u16[0];
+    if (key != KEY_LSHIFT && key != KEY_RSHIFT && key != KEY_LCONTROL && key != KEY_RCONTROL && key != KEY_LALT && key != KEY_RALT) {
+        editor->key_shift = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT);
+        editor->key_control = input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL);
+        editor->key_alt = input_is_key_pressed(KEY_LALT) || input_is_key_pressed(KEY_RALT);
+    }
     if (input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL)) {
         editor->shortcut = (E_KEYS)context.data.u16[0];
         editor->shortcut_shift = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT);
@@ -928,6 +934,7 @@ void editor_build(EDITOR* editor) {
         editor_game_lib_update(editor);
         editor_scene_io_build(editor);
         editor_title_update(editor);
+        panel_viewport_quick_cover_build(editor);
     }
 
     if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);

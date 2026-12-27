@@ -88,8 +88,8 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 | Turn around the target | middle button, or **Alt** and the left one |
 | Pan, zoom | **Shift** and the middle button, wheel |
 | Look at the selection | **F** |
-| Select, move, rotate, scale | **Q** **W** **E** **R**, or **1** **2** **3** and the buttons |
-| Local or world, snap, grid | **T**, **Y** (**Ctrl** turns snapping around during a drag), **G** |
+| Select, move, rotate, scale | **Q**, **W** or **1**, **E** or **2**, **3**, and the buttons. Right away without handles: [**G** **R** **S**](#keys-as-in-blender-2026-12-27) |
+| Local or world, snap, grid | **T**, **Y** (**Ctrl** turns snapping around during a drag), **Shift+G** |
 | Nudge | arrows, **Page Up**, **Page Down**; **Shift** ten times as far |
 | Cancel a drag | **Escape** |
 
@@ -293,3 +293,46 @@ The other engines: Unity and Godot also have a list of materials for each object
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
 - **Phone and Quest:** only built, not run. The check comes with [step 6](roadmap-editor.md), because the renderer changed: materials of single parts, and `material_override` for the whole model.
 - **Not tried:** running on Windows. The code for macOS wasn't compiled.
+
+## Keys as in Blender (2026-12-27)
+
+They work in the editor's own viewport, while the pointer is over it or after a click into it.
+
+| Key | What happens |
+|---|---|
+| **G**, **R**, **S** | The selection moves, turns or is scaled right away, with the pointer |
+| then **X**, **Y**, **Z** | Only along or around this axis. Again: the entity's own axis instead of the world's. A third time: free again |
+| then **Shift** and **X**, **Y**, **Z** | In the plane without this axis |
+| then a number | Exactly this far, in units, degrees or times. Such as **G X 2.5**, or **R Y 90**. **-** turns the sign around |
+| **Ctrl**, **Shift** held | In steps; a tenth of the pointer's way |
+| Click or **Enter** | Keeps it, as one step to undo |
+| **Escape** or right click | Takes it back |
+| **Shift+D** | Duplicates and moves the copy, both as one step. Escape leaves the copy in its place |
+| **X** | Deletes, like **Delete** |
+| **A**, **Alt+A** | Selects everything, or nothing |
+| **H**, **Alt+H** | Hides the selection, shows everything |
+| **Alt+G**, **Alt+R**, **Alt+S** | Position, rotation or size back to the start |
+| Numpad **1**, **3**, **7** | From the front, the right, above; with **Ctrl** from the other side |
+| Numpad **2** **4** **6** **8**, **.** | Turns the view by 15°, looks at the selection |
+
+**What had to change:**
+
+- **R** chose the tool for scaling, which now only has **3** and its button. **G** switched the grid, which is now **Shift+G**.
+- **Y** is up here, not **Z** as in Blender. So **7** looks along Y.
+
+**How it works:** a quick action is a drag of the gizmo without a button (`editor_gizmo_quick_begin` in [editor_gizmo.h](../editor_lib/src/editor_gizmo.h)). Every frame starts from the values at the beginning, so changing the axis or typing never adds up. While it runs, an invisible cover over the window takes all clicks, so that a click on a panel only keeps the action. A line at the bottom of the viewport shows the keys.
+
+**Found on the way:** on X11 the numpad's digits, point, multiply and Enter never arrived in the engine. On Wayland its point, Enter and signs were missing.
+
+**Known limits:**
+
+- Not inside a game (**F7**): there, letters move the game's camera.
+- Scaling is along the entity's own axes, also with **X**, **Y**, **Z**, and never mirrors.
+- The pointer stops at the edge of the screen. In Blender it comes in again on the other side.
+
+**Checked:**
+
+- **Linux, on a virtual X11 screen,** by script and screenshots: moving, turning and scaling with an axis, a plane and numbers, keeping by a click on another pane, by Enter and by the numpad's Enter, taking back by Escape and right click, Shift+D, select all, hide and show all, the views, and a quick Ctrl+S, which must not scale. In the testbed with F7, letters stay with the game.
+- **Tests:** 3 new ones in [editor_viewport_tests.c](../test/src/editor/editor_viewport_tests.c). 616 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
+- **Pictures, stress runs and builds:** as in the section above, all without a difference or a failure.
+- **Not tried:** the numpad on Wayland and Windows, and a real mouse.

@@ -11,6 +11,8 @@
 #include <renderer/debug_lines.h>
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 // UI units.
 #define SIZE 88.0f
@@ -132,7 +134,8 @@ static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3
     if (!count) return false;
     *out_pivot = Vector3_multiply_scalar(sum, 1.0f / (f32)count);
     // Sizes are always along an entity's own axes.
-    if (!editor->gizmo.is_local && editor->gizmo.tool != EDITOR_TOOL_SCALE) return true;
+    const b8 is_local = editor->gizmo.is_quick ? editor->gizmo.is_quick_local : editor->gizmo.is_local;
+    if (!is_local && editor->gizmo.tool != EDITOR_TOOL_SCALE) return true;
     const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->selection.primary, tree->world_transform);
     for (u32 i = 0; world && i < 3; ++i) {
         const Vector3 row = matrix_row(&world->matrix, i);
@@ -378,6 +381,12 @@ static b8 drag_begin(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO
     return is_possible;
 }
 
+static void distance_text(EDITOR_GIZMO* gizmo, Vector3 distance) {
+    // No "-0.00".
+    for (u32 i = 0; i < 3; ++i) distance.elements[i] = yabs(distance.elements[i]) < 0.005f ? 0.0f : distance.elements[i];
+    string_format(gizmo->text, "%.2f, %.2f, %.2f", distance.x, distance.y, distance.z);
+}
+
 static f32 snap(f32 value, f32 step) {
     return step > 0.0f ? floorf(value / step + 0.5f) * step : value;
 }
@@ -403,7 +412,7 @@ static void drag_move(EDITOR* editor, const EDITOR_VIEW* view, Vector2 pointer, 
     }
     gizmo->pivot_now = Vector3_add(gizmo->pivot, distance);
     items_move(editor, distance);
-    string_format(gizmo->text, "%.2f, %.2f, %.2f", distance.x, distance.y, distance.z);
+    distance_text(gizmo, distance);
 }
 
 static void drag_rotate(EDITOR* editor, const EDITOR_VIEW* view, Vector2 pointer, b8 snaps) {
@@ -446,13 +455,197 @@ static void drag_scale(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZ
     string_format(gizmo->text, "\xC3\x97 %.2f", factor);
 }
 
-void editor_gizmo_finish(EDITOR* editor) {
+static void drag_end(EDITOR* editor, b8 is_kept) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
-    if (!editor_gizmo_is_dragging(gizmo)) return;
+    YUNDO* journal = editor->undo_journal;
     gizmo->dragged = GIZMO_HANDLE_NONE;
     gizmo->text[0] = 0;
-    if (editor->undo_journal && yundo_is_in_group(editor->undo_journal)) yundo_group_end(editor->undo_journal);
+    if (gizmo->is_quick) gizmo->tool = gizmo->tool_before;
+    gizmo->is_quick = false;
+    if (journal && yundo_is_in_group(journal)) {
+        if (is_kept) yundo_group_end(journal);
+        else yundo_group_cancel(journal);
+    }
+    if (gizmo->is_in_step && journal && yundo_is_in_group(journal)) yundo_group_end(journal);
+    gizmo->is_in_step = false;
+    engine_request_redraw();
 }
+
+void editor_gizmo_finish(EDITOR* editor) {
+    if (editor_gizmo_is_dragging(&editor->gizmo)) drag_end(editor, true);
+}
+
+//START Quick actions
+b8 editor_gizmo_quick_begin(EDITOR* editor, const EDITOR_VIEW* view, E_EDITOR_TOOL tool, Vector2 pointer, b8 is_in_step) {
+    static const char* const labels[EDITOR_TOOL_COUNT] = {"", "Move", "Rotate", "Scale"};
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    if (gizmo->is_quick) {
+        // It starts again from where the entities were, and stays in the same step.
+        if (gizmo->tool == tool) return true;
+        is_in_step = gizmo->is_in_step;
+        gizmo->is_in_step = false;
+        pointer = gizmo->quick_last;
+        drag_end(editor, false);
+        if (editor->owns_scene) scene_tree_update(editor->scene_tree);
+    }
+    b8 is_possible = editor->scene_undo && tool != EDITOR_TOOL_SELECT && !editor_gizmo_is_dragging(gizmo);
+    const E_EDITOR_TOOL tool_before = gizmo->tool;
+    if (is_possible) {
+        gizmo->tool = tool;
+        gizmo->is_quick = true;
+        for (u32 i = 0; i < 2 && is_possible; ++i) {
+            gizmo->is_quick_local = i != 0;
+            is_possible = place_get(editor, &gizmo->pivot, gizmo->quick_axes[i]);
+        }
+        is_possible = is_possible && editor_view_project(view, gizmo->pivot, &gizmo->quick_center) && items_collect(editor);
+        if (is_possible) {
+            panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+            is_possible = yundo_group_begin(editor->undo_journal, labels[tool]);
+        }
+    }
+    if (!is_possible) {
+        gizmo->tool = tool_before;
+        gizmo->is_quick = false;
+        if (is_in_step) yundo_group_end(editor->undo_journal);
+        return false;
+    }
+    gizmo->tool_before = tool_before;
+    gizmo->is_in_step = is_in_step;
+    gizmo->is_quick_local = gizmo->is_local;
+    memcpy(gizmo->axes, gizmo->quick_axes[gizmo->is_quick_local], sizeof(gizmo->axes));
+    gizmo->dragged = GIZMO_HANDLE_ALL;
+    gizmo->pivot_now = gizmo->pivot;
+    gizmo->start_pointer = gizmo->quick_last = pointer;
+    gizmo->quick_way = (Vector2){0};
+    // As if the pivot itself had been taken.
+    gizmo->start_point = gizmo->pivot;
+    gizmo->start_distance = 0.0f;
+    gizmo->last_angle = yatan2(pointer.y - gizmo->quick_center.y, pointer.x - gizmo->quick_center.x);
+    gizmo->angle = 0.0f;
+    gizmo->typed[0] = 0;
+    engine_request_redraw();
+    return true;
+}
+
+void editor_gizmo_quick_axis(EDITOR* editor, E_GIZMO_HANDLE handle) {
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    if (!gizmo->is_quick || handle == GIZMO_HANDLE_NONE) return;
+    // Something turns around an axis, not in a plane without it.
+    if (gizmo->tool == EDITOR_TOOL_ROTATE && handle >= GIZMO_HANDLE_YZ && handle <= GIZMO_HANDLE_XY) handle = (E_GIZMO_HANDLE)(handle - 3);
+    if (gizmo->dragged != handle) {
+        gizmo->dragged = handle;
+        gizmo->is_quick_local = gizmo->is_local;
+    } else if (gizmo->tool != EDITOR_TOOL_SCALE && gizmo->is_quick_local == gizmo->is_local) {
+        gizmo->is_quick_local = !gizmo->is_local;
+    } else {
+        gizmo->dragged = GIZMO_HANDLE_ALL;
+        gizmo->is_quick_local = gizmo->is_local;
+    }
+    memcpy(gizmo->axes, gizmo->quick_axes[gizmo->is_quick_local], sizeof(gizmo->axes));
+    engine_request_redraw();
+}
+
+void editor_gizmo_quick_type(EDITOR* editor, u32 codepoint) {
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    if (!gizmo->is_quick) return;
+    char* typed = gizmo->typed;
+    const u64 length = strlen(typed);
+    if (codepoint == '\b') {
+        if (length) typed[length - 1] = 0;
+    } else if (codepoint == '-') {
+        if (typed[0] == '-') memmove(typed, typed + 1, length);
+        else if (length + 1 < sizeof(gizmo->typed)) {
+            memmove(typed + 1, typed, length + 1);
+            typed[0] = '-';
+        }
+    } else if (length + 1 < sizeof(gizmo->typed)) {
+        if (codepoint == ',') codepoint = '.';
+        if ((codepoint < '0' || codepoint > '9') && (codepoint != '.' || strchr(typed, '.'))) return;
+        typed[length] = (char)codepoint;
+        typed[length + 1] = 0;
+    }
+    engine_request_redraw();
+}
+
+// False as long as there is no digit.
+static b8 typed_get(const EDITOR_GIZMO* gizmo, f32* out_number) {
+    if (!strpbrk(gizmo->typed, "0123456789")) return false;
+    // Without strtof, which wants a comma in some languages.
+    f64 number = 0.0, unit = 0.0;
+    for (const char* c = gizmo->typed; *c; ++c) {
+        if (*c == '.') unit = 1.0;
+        if (*c < '0' || *c > '9') continue;
+        number = number * 10.0 + (*c - '0');
+        unit *= 10.0;
+    }
+    if (unit > 0.0) number /= unit;
+    *out_number = (f32)(gizmo->typed[0] == '-' ? -number : number);
+    return true;
+}
+
+static b8 is_plane(E_GIZMO_HANDLE handle) {
+    return handle >= GIZMO_HANDLE_YZ && handle <= GIZMO_HANDLE_XY;
+}
+
+static void quick_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input) {
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    const f32 speed = input->is_slow ? 0.1f : 1.0f;
+    gizmo->quick_way.x += (input->pointer.x - gizmo->quick_last.x) * speed;
+    gizmo->quick_way.y += (input->pointer.y - gizmo->quick_last.y) * speed;
+    gizmo->quick_last = input->pointer;
+    f32 number;
+    const b8 is_typed = typed_get(gizmo, &number), snaps = gizmo->is_snapping != input->inverts_snap;
+    // From the pivot to the pointer, now and at the start.
+    const f32 start_x = gizmo->start_pointer.x - gizmo->quick_center.x, start_y = gizmo->start_pointer.y - gizmo->quick_center.y;
+    const f32 x = start_x + gizmo->quick_way.x, y = start_y + gizmo->quick_way.y;
+    const u32 axis_index = is_axis(gizmo->dragged) ? gizmo->dragged - GIZMO_HANDLE_X : gizmo->dragged == GIZMO_HANDLE_YZ ? 1 : 0;
+    if (gizmo->tool == EDITOR_TOOL_MOVE) {
+        if (is_typed) {
+            const Vector3 distance = Vector3_multiply_scalar(gizmo->axes[axis_index], number);
+            gizmo->pivot_now = Vector3_add(gizmo->pivot, distance);
+            items_move(editor, distance);
+            distance_text(gizmo, distance);
+        } else {
+            drag_move(editor, view, (Vector2){{{gizmo->quick_center.x + gizmo->quick_way.x, gizmo->quick_center.y + gizmo->quick_way.y}}}, snaps);
+        }
+    } else if (gizmo->tool == EDITOR_TOOL_ROTATE) {
+        if (x * x + y * y > 1.0f) {
+            const f32 now = yatan2(y, x);
+            f32 step = now - gizmo->last_angle;
+            if (step > Y_PI) step -= Y_2PI;
+            else if (step < -Y_PI) step += Y_2PI;
+            gizmo->last_angle = now;
+            gizmo->angle -= step;  // y goes down in the picture
+        }
+        const Vector3 axis = turn_axis_get(gizmo, view);
+        const b8 is_from_behind = Vector3_dot(axis, Vector3_sub(view->position, gizmo->pivot)) < 0.0f;
+        f32 angle = is_from_behind ? -gizmo->angle : gizmo->angle;
+        if (snaps) angle = snap(angle, deg_to_rad(gizmo->snap_degrees));
+        if (is_typed) angle = deg_to_rad(number);
+        items_rotate(editor, axis, angle);
+        string_format(gizmo->text, "%.1f\xC2\xB0", rad_to_deg(angle));
+    } else {
+        // Near the pivot, the smallest movement would be many times the size.
+        const f32 start = ysqrt(start_x * start_x + start_y * start_y), least = 12.0f * input->ui_scale;
+        f32 factor = 1.0f + (ysqrt(x * x + y * y) - start) / YMAX(start, least);
+        if (snaps) factor = snap(factor, gizmo->snap_scale);
+        if (is_typed) factor = number;
+        // Not 0, and not mirrored.
+        factor = YMAX(factor, SMALLEST_SCALE);
+        Vector3 factors = {{{factor, factor, factor}}};
+        for (u32 i = 0; i < 3; ++i) {
+            if (is_axis(gizmo->dragged) ? i != axis_index : is_plane(gizmo->dragged) && i == (u32)(gizmo->dragged - GIZMO_HANDLE_YZ)) factors.elements[i] = 1.0f;
+        }
+        items_scale(editor, factors);
+        string_format(gizmo->text, "\xC3\x97 %.2f", factor);
+    }
+    static const char* const names[] = {"", "X", "Y", "Z", "YZ", "ZX", "XY", ""};
+    char value[sizeof(gizmo->text)];
+    memcpy(value, gizmo->text, sizeof(value));
+    const b8 is_own = gizmo->is_quick_local || gizmo->tool == EDITOR_TOOL_SCALE;
+    snprintf(gizmo->text, sizeof(gizmo->text), "%s%s%s%.40s", names[gizmo->dragged], gizmo->dragged == GIZMO_HANDLE_ALL ? "" : is_own ? " local  " : "  ", gizmo->typed[0] ? "= " : "", value);
+}
+//END Quick actions
 
 b8 editor_gizmo_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
@@ -462,11 +655,16 @@ b8 editor_gizmo_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZ
     }
     if (editor_gizmo_is_dragging(gizmo)) {
         if (input->is_cancelled) {
-            gizmo->dragged = GIZMO_HANDLE_NONE;
-            gizmo->text[0] = 0;
             gizmo->waits_for_release = input->is_down;
-            yundo_group_cancel(editor->undo_journal);
-            engine_request_redraw();
+            drag_end(editor, false);
+            return true;
+        }
+        if (gizmo->is_quick) {
+            quick_update(editor, view, input);
+            if (input->is_confirmed) {
+                gizmo->waits_for_release = input->is_down;
+                drag_end(editor, true);
+            }
             return true;
         }
         if (!input->is_down) {
@@ -540,6 +738,18 @@ void editor_gizmo_draw(EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale) {
     Vector3 pivot, axes[3];
     if (gizmo->tool == EDITOR_TOOL_SELECT || !place_get(editor, &pivot, axes)) return;
     if (gizmo->dragged) pivot = gizmo->pivot_now;
+    // The axes that it is held to, from one side of the picture to the other.
+    for (u32 i = 0; i < 3 && gizmo->is_quick; ++i) {
+        const b8 is_used = is_axis(gizmo->dragged) ? i == (u32)(gizmo->dragged - GIZMO_HANDLE_X) : is_plane(gizmo->dragged) && i != (u32)(gizmo->dragged - GIZMO_HANDLE_YZ);
+        if (!is_used) continue;
+        static const Vector4 colors[3] = {{{{0.93f, 0.22f, 0.30f, 0.8f}}}, {{{0.45f, 0.80f, 0.12f, 0.8f}}}, {{{0.20f, 0.52f, 0.98f, 0.8f}}}};
+        // Only as far as it is in front of the camera.
+        const f32 length = editor_view_length(view, gizmo->pivot, view->size.x * 2.0f), towards = Vector3_dot(gizmo->axes[i], view->forward);
+        const f32 depth = Vector3_dot(Vector3_sub(gizmo->pivot, view->position), view->forward) - view->near_clip * 2.0f;
+        const f32 most = yabs(towards) > 1e-5f ? YMAX(depth, 0.0f) / yabs(towards) : length;
+        const f32 back = towards > 0.0f ? YMIN(length, most) : length, ahead = towards < 0.0f ? YMIN(length, most) : length;
+        debug_line(along(gizmo->pivot, gizmo->axes[i], -back), along(gizmo->pivot, gizmo->axes[i], ahead), &(DEBUG_LINE_STYLE){.color = colors[i], .width = 1.5f * ui_scale, .overlay = true});
+    }
     Vector2 center;
     if (!editor_view_project(view, pivot, &center)) return;
     const f32 size = editor_view_length(view, pivot, SIZE * ui_scale), width = 3.0f * ui_scale;

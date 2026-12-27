@@ -66,8 +66,21 @@ void panel_viewport_draw(struct EDITOR* editor);
 void panel_viewport_focus(struct EDITOR* editor);
 /** @brief Turns the camera by radians around the point it looks at. */
 void panel_viewport_orbit(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch);
+/** @brief Looks along an axis at the same point, with radians as in Camera.euler_rotation. */
+void panel_viewport_look(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch);
 /** @brief Goes nearer (above 1) or farther. */
 void panel_viewport_zoom(PANEL_VIEWPORT_STATE* state, f32 factor);
+
+/** @brief While a quick action runs (editor_gizmo_quick_begin), all of the window is for it. After everything else. */
+void panel_viewport_quick_cover_build(struct EDITOR* editor);
+
+/** @brief All but the scene's first entity. */
+void panel_viewport_select_all(struct EDITOR* editor);
+/** @brief The meshes of the selection with everything below it. */
+b8 panel_viewport_hide_selected(struct EDITOR* editor);
+b8 panel_viewport_show_all(struct EDITOR* editor);
+/** @brief Position, rotation or size as a new entity has them. */
+b8 panel_viewport_reset(struct EDITOR* editor, E_EDITOR_TOOL tool);
 
 /** @brief For .ywmaa/local.cfg. */
 void panel_viewport_view_write(const struct EDITOR* editor, char out_text[256]);

@@ -91,13 +91,15 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
+  - **Pause and Step:** the game stands still but goes on drawing and answering, and Step runs one frame or one step of the physics. Buttons next to Play, with keys.
+  - **Keep this change:** a value changed while playing is gone after Stop, unless it is kept. Then it goes into the open scene as one step to undo, for one property, a component or all changes of an entity.
 - **Files:** `engine/src/core/remote_inspector.{h,c}`, `editor_lib/src/panel_remote.{h,c}`.
-- **Watch out:** Compiled out of Release game builds unless explicitly enabled; zero overhead when no editor is connected.
-- **Done when:** Tweaking a light color or transform in the Editor updates the running child-process game live and displays real-time perf/memory data.
+- **Watch out:** Compiled out of Release game builds unless explicitly enabled; zero overhead when no editor is connected. Entities have other handles in the game than in the editor, so keeping a change needs something lasting to find the entity by; what the game spawned itself has no place in the scene and can't be kept. After a pause, the game must not catch up on the lost time.
+- **Done when:** Tweaking a light color or transform in the Editor updates the running child-process game live and displays real-time perf/memory data. The game can be paused and stepped, and a kept change is in the scene after Stop and can be undone.
 
 ### 8. (Post-v0.1) Project Export UI, Pre-Compiled Export Templates & Standalone CLI
 - **Scope:** Export dialog + standalone `ywmaa` CLI subcommands (`ywmaa run`, `ywmaa cook`, `ywmaa export`) supporting two seamless tiers stored per preset in `project.yproj`:
@@ -135,15 +137,23 @@ A project adds to its editor with one file and a build, and sees it without star
   - Kinds of undo steps from a plugin go with its code (`yundo_type_remove`). Plugins should prefer `scene_undo_*`, whose steps stay.
   - An idle editor stays idle: plugins ask for frames, they don't get one all the time.
 - **Done when:** in a new project, an example with a pane, a menu item, an own Inspector row and a Viewport tool is made, changed and loaded again while the editor runs. After a crash on purpose, the unsaved changes can be brought back.
-- **To decide (owner), before starting:**
-  1. **Where its code is.** Suggested: a library of its own next to `game_lib`, named in `project.yproj`, so that games never contain editor code. The other way, in `game_lib` itself, is one file less but ships with the game.
-  2. **How long a built plugin keeps working.** Editor plugins call `ui_*` and use `UI_BOX` directly, which the lasting interface of the plugin system doesn't have. Suggested: they are built for one version of the editor, and others are refused with a clear message.
-  3. **Whether C and Zig are enough at first.** Godot's plugins are quick because a script needs no compiler; here one needs Zig until YScript exists. Suggested: C and Zig first, with handles and simple values in the registry, so that YScript can use the same one later.
+- **Decided** (owner, 2026-12-27):
+  1. **A library of its own** next to `game_lib`, named in `project.yproj`, so that games never contain editor code.
+  2. **Built for one version of the editor.** Editor plugins call `ui_*` and use `UI_BOX` directly, which the lasting interface of the plugin system doesn't have. Those built for another version are refused with a clear message.
+  3. **C and Zig first.** Godot's plugins are quick because a script needs no compiler; here one needs Zig until YScript exists. The registry uses handles and simple values, so that YScript can use the same one later.
 
 ### 12. Asset Browser and Viewport for Other Programs
 - **Scope:** the same as step 10 for the panes that are tied most to the editor. The Asset Browser gets a folder to stay in and the kinds it shows, without `PROJECT` and scenes; the Viewport gets its tools, keys and camera from a config, without `EDITOR`. Help too, if a program needs it.
 - **Files:** `panel_asset_browser.{h,c}`, `editor_assets.{h,c}`, `panel_viewport.{h,c}`, `editor_gizmo.{h,c}`, `editor_preview.{h,c}`, `editor_place.c`.
 - **Done when:** the level builder in the testbed picks a model from one folder, places it and moves it with a gizmo, without `EDITOR`.
+
+### 13. (Post-v0.1) The Running Game in a Pane
+Needs the connection of step 7. The game stays a program of its own, so a crash still leaves the editor as it is.
+- **Scope:** a Game pane that shows the picture of the game that runs, and sends it mouse, keyboard, touch and gamepad while it has the focus. The game draws in the size of the pane, or in a chosen size such as a phone's. A window of its own stays possible, as now.
+- **Find out first:** how the picture gets from one program to the other. Sharing the image on the GPU (on Vulkan `VK_KHR_external_memory` with a semaphore, on Linux and Windows) is fast but needs work in the renderer, and may not be possible with WebGPU. Copying through shared memory works everywhere but costs time. Measure both.
+- **Files:** `editor_lib/src/panel_game.{h,c}`, `editor_play.{h,c}`, `editor/src/run.c`, `engine/src/core/remote_inspector.{h,c}`, `vulkan_renderer/`.
+- **Watch out:** a game that catches the mouse has to give it back, with a key that always works. Keys go either to the game or to the editor, never to both. If the game crashes or hangs, the editor must not wait for its picture. Games in VR and on other devices keep their own display.
+- **Done when:** Play shows the game in the pane on Linux and Windows and it can be played there, resizing works, and killing the game leaves the editor running. The added delay and the time per frame are measured against a window of its own.
 
 ## Later / Backlog
 
@@ -168,5 +178,7 @@ A project adds to its editor with one file and a build, and sees it without star
 - **The game's code** (owner, 2026-12-27): `start`, `update` and `stop` in `GAME_LIB` for simple code, and a `PLUGIN_SCHEDULE` for systems on several cores. Both at once are fine.
 - **Renderer and start memory of the project are for the game only** (owner, 2026-12-27): the editor keeps its own `--renderer`.
 - **Reference by a small tool of our own** (owner, 2026-12-27): `zig build docs` writes it from the headers and the registered components, the pages are in git, and `zig build test` fails if they are out of date. No Doxygen or other program is needed.
+- **Editor plugins** (owner, 2026-12-27): a library of their own next to `game_lib`, built for one version of the editor, in C and Zig first and in YScript later.
+- **The game stays a program of its own, also in a pane** (owner, 2026-12-27): unlike in Unity, a crash of the game doesn't take the editor along. Changes made while playing are lost unless they are kept one by one.
 - **Pages are in the program `ywmaa`** (owner, 2026-12-27): they work without the engine's source and always fit the version.
 - **Descriptions can be left out** (owner, 2026-12-27): `.description` and `.tooltip` in `YHELP()`, and `-Dhelp-texts=false`, so that small programs don't carry them.

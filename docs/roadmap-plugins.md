@@ -182,9 +182,9 @@ The scheduler resolves `before`/`after` constraints deterministically once on pl
 
 ### Editor Plugins: What Is Different
 
-The editor's side is planned in [roadmap-editor.md](roadmap-editor.md) (step 11): a registry for panes, menus, Inspector rows and Viewport tools, first for a library in the project itself. The `[editor]` part of a plugin gets the same registry as `YEDITOR_TOOL_PLUGIN`, so there is only one way to extend the editor. Three things differ from other plugins, and the first is still to decide (owner):
+The editor's side is planned in [roadmap-editor.md](roadmap-editor.md) (step 11): a registry for panes, menus, Inspector rows and Viewport tools, first for a library in the project itself. The `[editor]` part of a plugin gets the same registry as `YEDITOR_TOOL_PLUGIN`, so there is only one way to extend the editor. Three things differ from other plugins:
 
-- **The UI isn't in the lasting ABI.** `[editor]` parts call `ui_*` and use `UI_BOX` directly, but `yplugin_sdk.h` includes no internal headers. Suggested: they may include the headers of `ywmaa_ui` and are built for one version of the editor. `[runtime]` and `[cooker]` parts keep the lasting ABI.
+- **The UI isn't in the lasting ABI.** `[editor]` parts call `ui_*` and use `UI_BOX` directly, but `yplugin_sdk.h` includes no internal headers. So they may include the headers of `ywmaa_ui` and are built for one version of the editor (owner, 2026-12-27). `[runtime]` and `[cooker]` parts keep the lasting ABI.
 - **They run in the editor's process,** unlike the game, so a crash would lose unsaved changes. Step 11 of the editor brings a recovery file and a start without the plugin that crashed.
 - **They don't wait for steps 1 to 5 here.** The project's library is loaded by what `game_lib` uses now, and moves to `plugin_manager` when that exists.
 

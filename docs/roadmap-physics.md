@@ -90,7 +90,7 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 - Names for the 32 layers, in the project's settings.
 - Friction and bouncing are the average of a body's colliders, not of the one that is touched.
 - **For networking (step 7 there):** a function that moves a single character of a scene again, for prediction. `yphysics_character_move` and `yphysics_character_state_set` can do it already, bit for bit; the scene has no function for it yet.
-- In VR, walking around in the real room doesn't move the character. The game would have to add the way of the head to `velocity`.
+- In VR, walking around in the real room doesn't move the character. The game would have to add the way of the head to `velocity`. Planned in step 3 of [roadmap-xr.md](roadmap-xr.md).
 - A running game can show its bodies only from code, with `yphysics_debug_draw(scene_physics_world_get(physics), 0)`. A command or a switch in the editor would help.
 
 ### 5. Constraints, Joints & Basic Ragdolls

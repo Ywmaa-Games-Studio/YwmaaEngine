@@ -13,7 +13,7 @@ How YwmaaEngine could become a **desktop environment on Linux** that shows norma
 - **Several windows** with input of their own, on Wayland and X11.
 - **As a Wayland client:** fractional scales, pens, touchpad gestures, input methods, drag and drop. The desktop needs the other side of the same protocols.
 
-**Missing:** the engine is only a client. It can't take in windows of other programs, and Vulkan here can't use images that another program made. XR takes the first blend mode that the runtime names, usually opaque, so there is no AR.
+**Missing:** the engine is only a client. It can't take in windows of other programs, and Vulkan here can't use images that another program made. XR takes the first blend mode that the runtime names, usually opaque, so there is no AR (planned in [roadmap-xr.md](roadmap-xr.md)).
 
 ## Architecture
 
@@ -45,7 +45,9 @@ Shell, as a process of its own: bar · launcher · notifications · settings
 
 ## Steps
 
-Steps 1 to 6 fit roughly one session each. The later ones are larger and are split when they get closer.
+Steps 1 to 5 fit roughly one session each. The later ones are larger and are split when they get closer.
+
+**AR** needs no step here: seeing the real room behind the windows, and windows that stay in their place, come from steps 6 and 7 of [roadmap-xr.md](roadmap-xr.md).
 
 ### 1. Find Out: wlroots or Our Own Server
 - **Scope:** a small program that runs nested, takes in one window of a real program (`foot` or `weston-terminal`) from shared memory, shows it with the engine's renderer and passes keys and mouse to it. Built on wlroots, but only with its protocols and seat, not its renderer.
@@ -76,29 +78,23 @@ Steps 1 to 6 fit roughly one session each. The later ones are larger and are spl
 ### 5. Switching Between Monitor and Headset
 - **Scope:** putting on the headset moves the windows into the room, taking it off brings them back to where they were. Each presenter remembers its own arrangement. The headset can come and go while the desktop runs.
 - **Files:** `desktop/src/core/`, `engine/src/platform/xr/`, `engine.c`.
-- **Watch out:** today XR is chosen at the start (`--xr`) and picks the GPU. Here the session starts and ends later, on the device that already holds the windows' images.
+- **Watch out:** today XR is chosen at the start (`--xr`) and picks the GPU. Here the session starts and ends later (step 5 of [roadmap-xr.md](roadmap-xr.md)), on the device that already holds the windows' images.
 - **Done when:** a video plays on through ten changes between both, without a program noticing more than a new size.
 
-### 6. AR: Seeing the Real Room
-- **Scope:** passthrough behind the windows. The runtime either blends by alpha (`XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND`) or has `XR_FB_passthrough`; support both and choose by what is there. The scene is drawn with a clear background. After that, windows that stay in their place in the room between sessions (anchors).
-- **Files:** `engine/src/platform/xr/platform_xr.{h,c}`, `render_view_*`, `android/AndroidManifest.openxr.xml`.
-- **Watch out:** tone mapping, bloom and the sky must keep alpha. Useful for games as well, so it belongs in the engine and can be done **before all other steps**.
-- **Done when:** a panel stands in the real room on the Quest 3S, and scenes without passthrough look and cost the same as before.
-
-### 7. A Session of Its Own
+### 6. A Session of Its Own
 - **Scope:** starting from a login screen or a TTY, without another desktop: `DRM/KMS` and `libinput`, several monitors with their own rate and scale, plugging in and out, changing to another TTY, sleep, and screen lock. With wlroots much of this comes from its backends.
 - **Headset on a cable:** it is a display of the same GPU, so the compositor lends it to the OpenXR runtime (`wp_drm_lease_device_v1`). Headsets over Wi-Fi don't need this.
 - **Shared with:** direct display on small Linux computers (step 6 in [roadmap-embedded.md](roadmap-embedded.md)), as far as step 1 decides against wlroots' backends.
 - **Watch out:** the lock screen must stay locked if its process crashes (`ext-session-lock-v1`). Keep a way out to a TTY that always works.
 - **Done when:** a whole work day passes in the session on a PC with two monitors, including sleep and unplugging one.
 
-### 8. Shell and Settings
+### 7. Shell and Settings
 - **Scope:** bar, launcher, notifications, workspaces, window overview, sound, network and Bluetooth, made with `ywmaa_ui` as clients in processes of their own (`wlr-layer-shell`). In VR the same parts are panels near the hand or the wrist.
 - **Portals** (`xdg-desktop-portal`): screenshots, sharing the screen through PipeWire, and choosing files, each with a question to the user.
 - **Accessibility:** screen reader, magnifier and keys for everything.
 - **Done when:** the shell can be killed and comes back without closing a program, and a video call can share one window.
 
-### 9. A Whole Operating System
+### 8. A Whole Operating System
 - **Scope:** an image of an existing Linux distribution, such as NixOS, that starts straight into the desktop, flat or in the headset, with updates that can be undone.
 - **Devices:** a PC with a headset, or a headset that allows its own Linux. On a Quest the system can't be replaced: there, this can only be an app that shows windows, perhaps from a PC.
 - **Done when:** a clean PC starts from the image into the desktop and finds a headset that is switched on later.
@@ -106,7 +102,7 @@ Steps 1 to 6 fit roughly one session each. The later ones are larger and are spl
 ## Later / Backlog
 
 - 3D programs beside each other in one room, each with a volume of its own instead of a flat window
-- Room surfaces: windows that snap to a wall or a desk, and real things in front of windows (depth)
+- Windows that snap to a real wall or desk
 - Windows sent from a PC to a standalone headset, each as its own video
 - Extra monitors that exist only in the headset
 - HDR and colour management, variable refresh rate
@@ -126,9 +122,9 @@ None of these is known to offer one session for both a full flat desktop and VR;
 
 ## Decisions
 
-**Agreed** (owner, 2026-12-27): this is planned as a direction, with one core for flat and VR, in the order nested, VR, AR, own session.
+**Agreed** (owner, 2026-12-27): this is planned as a direction, with one core for flat and VR, in the order nested, VR, own session. AR is planned in [roadmap-xr.md](roadmap-xr.md) (moved there on the same day).
 
 **Open:**
 - **wlroots or our own server:** leaning towards wlroots, which has the protocols, Xwayland, monitors and input. Our own on `libwayland-server` fits the engine more closely but is much more work. Step 1 decides.
-- **How the shell looks and works**, and whether windows are tiled or free: before step 8.
+- **How the shell looks and works**, and whether windows are tiled or free: before step 7.
 - **A name.**

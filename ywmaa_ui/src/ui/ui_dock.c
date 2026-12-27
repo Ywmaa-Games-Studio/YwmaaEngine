@@ -372,6 +372,7 @@ b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id) {
 
 //START Drawing
 #define DOCK_TAB_WIDTH 180.0f      // at most
+#define DOCK_SPLITTER 6.0f         // how thick the line between two panes is
 #define DOCK_DRAG_START 5.0f       // how far a tab is pulled before it moves
 #define DOCK_TOUCH_DRAG_START 10.0f  // the same for a finger, which trembles
 #define DOCK_SIDE 0.25f            // how much of a pane belongs to each side
@@ -432,14 +433,17 @@ static f32 tab_width(const char* title, u32 length, f32 font_size, b8 can_close)
     const UI_THEME* theme = ui_theme_get();
     if (!config->measure_text) return DOCK_TAB_WIDTH;
     f32 rest = 2.0f;
-    if (can_close) {
+    const f32 padding = ui_control_padding(theme, 8.0f, 0.0f).left * 2.0f;
+    if (can_close && ui_theme_has_density(theme)) {
+        rest += theme->icon_button_size;
+    } else if (can_close) {
         // Fonts have whole sizes in pixels, so at some scales the button is wider than its font size says.
         const char* icon = ui_icon(UI_ICON_X, "x");
         const f32 button = 12.0f + tab_text_width(config, icon, (u32)string_length(icon), theme->font_size) + 0.1f;
         rest += font_size + 12.0f;
         if (rest < button) rest = button;
     }
-    const f32 width = tab_text_width(config, title, length, font_size) + 16.0f + theme->border_width * 2.0f + rest;
+    const f32 width = tab_text_width(config, title, length, font_size) + padding + theme->border_width * 2.0f + rest;
     return width < DOCK_TAB_WIDTH ? width : DOCK_TAB_WIDTH;
 }
 
@@ -457,8 +461,8 @@ static void drag_name_build(void* data) {
     UI_BOX* name = ui_box_begin("##dock_tab", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST | UI_BOX_FLAG_PASS_THROUGH);
     ui_popup_style(name);
     name->layout.float_anchor = UI_FLOAT_WINDOW;
-    name->layout.padding = (UI_EDGES){8.0f, 4.0f, 8.0f, 4.0f};
-    ui_part_text(title, ui_label_display_length(title), theme->button_text, theme->font_size * 0.9f);
+    name->layout.padding = ui_control_padding(theme, 8.0f, 4.0f);
+    ui_part_text(title, ui_label_display_length(title), theme->button_text, ui_text_normal(theme, 0.9f));
     ui_box_end();
 }
 
@@ -471,7 +475,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     const char* title = pane_title(r, pane);
     const u32 length = ui_label_display_length(title);
     const b8 is_active = (i32)index == node->active_tab, can_close = r->config->can_close, can_move = r->config->can_move;
-    const f32 font_size = theme->font_size * 0.9f;
+    const f32 font_size = ui_text_normal(theme, 0.9f);
 
     pane_id_push(r, pane);
     UI_BOX* tab = ui_box_begin("##tab", UI_BOX_FLAG_CLIP);
@@ -488,7 +492,8 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     button->role = UI_ROLE_BUTTON;
     button->aria = UI_ARIA_TAB;
     button->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
-    button->layout.padding = (UI_EDGES){8.0f, 3.0f, 8.0f, 3.0f};
+    button->layout.padding = ui_control_padding(theme, 8.0f, 3.0f);
+    button->size[UI_AXIS_Y].min = theme->icon_button_size;
     button->size[UI_AXIS_X] = UI_GROW(1);
     button->style.text_color = is_active ? theme->text : theme->text_muted;
     button->style.font_size = font_size;
@@ -561,8 +566,8 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
         return;
     }
     pane->layout.axis = UI_AXIS_Y;
-    pane->layout.gap = 4.0f;
-    pane->layout.padding = UI_EDGES_ALL(6.0f);
+    pane->layout.gap = ui_size_or(theme->gap_small, 4.0f);
+    pane->layout.padding = UI_EDGES_ALL(ui_size_or(theme->gap_small, 6.0f));
     pane->layout.direction = r->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
     pane->size[UI_AXIS_X] = pane->size[UI_AXIS_Y] = UI_GROW(1);
     pane->style.background = theme->panel_background;
@@ -576,7 +581,7 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
         UI_BOX* tabs = ui_box_begin("##tabs", 0);
         tabs->aria = UI_ARIA_TAB_LIST;
         tabs->layout.axis = UI_AXIS_X;
-        tabs->layout.gap = 4.0f;
+        tabs->layout.gap = ui_size_or(theme->gap_small, 4.0f);
         tabs->size[UI_AXIS_X] = UI_GROW(1);
         for (u32 i = 0; i < node->tab_count; ++i) tab_build(r, node, i);
         ui_box_end();
@@ -585,7 +590,7 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
         pane_id_push(r, pane_id);
         UI_BOX* content = ui_box_begin("##content", UI_BOX_FLAG_CLIP);
         content->layout.axis = UI_AXIS_Y;
-        content->layout.gap = 4.0f;
+        content->layout.gap = ui_size_or(theme->gap_small, 4.0f);
         content->size[UI_AXIS_X] = content->size[UI_AXIS_Y] = UI_GROW(1);
         if (r->config->draw_pane) r->config->draw_pane(pane_id, r->config->user_data);
         ui_box_end();
@@ -622,12 +627,24 @@ static void node_build(DOCK_RENDER* r, u32 node_idx) {
     node_build(r, node->left);
     ui_box_end();
 
-    UI_BOX* bar = ui_box_make("##splitter", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+    // For fingers, what is dragged is wider than the line that is seen, and floats over the edges of both panes.
+    const f32 handle = ui_handle_size(theme, DOCK_SPLITTER);
+    UI_BOX* line = 0;
+    if (handle > DOCK_SPLITTER) {
+        line = ui_box_begin("##line", 0);
+        line->size[axis] = UI_FIXED(DOCK_SPLITTER);
+        line->size[cross] = UI_GROW(1);
+    }
+    UI_BOX* bar = ui_box_make("##splitter", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | (line ? UI_BOX_FLAG_FLOATING : 0));
+    if (line) {
+        bar->layout.float_offset = axis == UI_AXIS_X ? (Vector2){{{(DOCK_SPLITTER - handle) * 0.5f, 0.0f}}} : (Vector2){{{0.0f, (DOCK_SPLITTER - handle) * 0.5f}}};
+        ui_box_end();
+    }
     UI_SIGNAL sig = ui_box_signal(bar);
     bar->style.cursor = axis == UI_AXIS_X ? UI_CURSOR_RESIZE_HORIZONTAL : UI_CURSOR_RESIZE_VERTICAL;
-    bar->size[axis] = UI_FIXED(6.0f);
+    bar->size[axis] = UI_FIXED(handle);
     bar->size[cross] = UI_GROW(1);
-    bar->style.background = sig.hovered || sig.pressed ? theme->accent : theme->panel_border;
+    (line ? line : bar)->style.background = sig.hovered || sig.pressed ? theme->accent : theme->panel_border;
     f32 extent = axis == UI_AXIS_X ? split->rect.w : split->rect.h;
     if (extent <= 10.0f) extent = 600.0f;
     f32 dx = 0.0f, dy = 0.0f;

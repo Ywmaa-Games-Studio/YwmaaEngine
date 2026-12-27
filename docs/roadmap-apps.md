@@ -100,8 +100,8 @@ File dialogs (also our own, where the system has none), notifications, the tray 
 Before step 4, whose sheets and transitions build on it, and before steps 14 and 15 of the [editor](roadmap-editor.md), its first large user. Needs none of the other steps.
 - **Scope:** three things that a program chooses apart from each other:
   - **Look:** colors and corners, as now in `UI_THEME`.
-  - **Density:** Compact for a mouse, Touch for fingers. Named sizes in the theme for text (small, normal, heading), rows, icons, indentation and gaps, which all widgets use. Until now there is only `control_height`.
-  - **Arrangement:** narrow, medium or wide, by the room there is. On top of that a bar for navigation (at the bottom when narrow, at the side when wide), a list with details (one after the other, or beside each other), and a simple sheet.
+  - **Density:** Compact for a mouse, Touch for fingers. **Done** (2026-12-27): `ui_theme_density_set`, see [UISystem.md](UISystem.md#density-compact-and-touch) and [apps-history.md](apps-history.md#density-compact-and-touch-2026-12-27).
+  - **Arrangement**, the rest of this step: narrow, medium or wide, by the room there is. On top of that a bar for navigation (at the bottom when narrow, at the side when wide), a list with details (one after the other, or beside each other), and a simple sheet.
 - **Files:** `ywmaa_ui/src/ui/{ui_adaptive,ui_sheet}.{h,c}`, `ui_types.h`, `ui_widgets.c`, a window in the testbed, tests and picture tests.
 - **Watch out:** width counts for a window, a panel or a box, not for the screen: with [several windows](roadmap-engine.md#several-windows), panels in the world and docked panes, one program has different ones at once. A narrow window on a PC stays Compact, and a tablet is wide but Touch. When the arrangement changes, focus, scrolling and text that is being typed stay. Right-to-left, HTML panels, and the size of the library for microcontrollers.
 - **Also helps:** hands and rays in XR, which need large targets; settings and menus of games on phones and PCs; the node graph of [visual scripts](roadmap-scripting.md) on a phone; the app template of step 8.

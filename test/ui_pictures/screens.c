@@ -82,7 +82,9 @@ static void click(UI_INPUT* input, u32 now, u32 frame, const char* name) {
 //END Using a screen
 
 //START Screens
+static Vector2 screen_size;  // of one with a density, whose panel fills it. 0: the panel has the size it asks for
 static UI_BOX* panel_begin(f32 width, f32 height) {
+    if (screen_size.x > 0.0f) width = screen_size.x, height = screen_size.y;
     UI_BOX* panel = ui_panel_begin("panel", 0);
     panel->size[0] = UI_FIXED(width);
     panel->size[1] = UI_FIXED(height);
@@ -540,6 +542,7 @@ typedef struct SCREEN {
     void (*use)(u32 now, UI_INPUT* input);  // before each frame, from the second on
     f32 scale;          // pixels per unit; 0: 1
     b8 is_light;
+    E_UI_DENSITY density;
 } SCREEN;
 
 static const SCREEN screens[] = {
@@ -577,8 +580,51 @@ static const SCREEN screens[] = {
     {"file-picker", 700, 380, picker_build, picker_use},
     {"file-picker-arabic", 700, 380, picker_build, picker_arabic_use},
     {"file-picker-save", 360, 380, picker_build, picker_save_use},
+    {"controls-compact", 300, 380, controls_build, .density = UI_DENSITY_COMPACT},
+    {"controls-touch", 480, 760, controls_build, .density = UI_DENSITY_TOUCH},
+    {"controls-touch-150", 480, 760, controls_build, .scale = 1.5f, .is_light = true, .density = UI_DENSITY_TOUCH},
+    {"translated-arabic-compact", 300, 480, translated_build, arabic_use, .density = UI_DENSITY_COMPACT},
+    {"translated-arabic-touch", 480, 900, translated_build, arabic_use, .density = UI_DENSITY_TOUCH},
+    {"text-compact", 320, 200, text_build, text_use, .density = UI_DENSITY_COMPACT},
+    {"text-touch", 320, 260, text_build, text_use, .density = UI_DENSITY_TOUCH},
+    {"dropdown-compact", 240, 160, dropdown_build, dropdown_use, .density = UI_DENSITY_COMPACT},
+    {"dropdown-touch", 240, 260, dropdown_build, dropdown_use, .density = UI_DENSITY_TOUCH},
+    {"menu-compact", 320, 160, menu_build, menu_use, .density = UI_DENSITY_COMPACT},
+    {"menu-touch", 480, 280, menu_build, menu_use, .density = UI_DENSITY_TOUCH},
+    {"window-compact", 600, 300, window_build, .density = UI_DENSITY_COMPACT},
+    {"window-touch", 600, 420, window_build, .density = UI_DENSITY_TOUCH},
+    {"modal-compact", 320, 200, modal_build, .density = UI_DENSITY_COMPACT},
+    {"modal-touch", 320, 260, modal_build, .density = UI_DENSITY_TOUCH},
+    {"lists-compact", 340, 260, lists_build, .density = UI_DENSITY_COMPACT},
+    {"lists-touch", 340, 560, lists_build, .density = UI_DENSITY_TOUCH},
+    {"dock-compact", 400, 260, dock_build, .density = UI_DENSITY_COMPACT},
+    {"dock-touch", 520, 320, dock_build, .density = UI_DENSITY_TOUCH},
+    {"color-picker-compact", 320, 480, color_picker_build, .density = UI_DENSITY_COMPACT},
+    {"color-picker-touch", 340, 880, color_picker_build, .density = UI_DENSITY_TOUCH},
+    {"inspector-compact", 720, 640, inspector_build, inspector_use, .density = UI_DENSITY_COMPACT},
+    {"inspector-touch", 720, 640, inspector_build, inspector_use, .density = UI_DENSITY_TOUCH},
+    {"file-picker-compact", 700, 300, picker_build, picker_use, .density = UI_DENSITY_COMPACT},
+    {"file-picker-touch", 700, 560, picker_build, picker_use, .density = UI_DENSITY_TOUCH},
+    {"file-picker-arabic-touch", 700, 560, picker_build, picker_arabic_use, .density = UI_DENSITY_TOUCH},
 };
 //END The list
+
+//START Large enough for fingers
+// Everything that is pressed is at least 44 units high in Touch, except edges that are dragged and links in a text.
+static void touch_sizes_check(void) {
+    static const char* const edges[] = {"##handle", "##splitter", "##resize"};
+    for (u32 i = 1; i < context.box_capacity; ++i) {
+        const UI_BOX* box = &context.boxes[i];
+        if (!box->id || box->last_frame_touched != context.frame_index || !(box->flags & UI_BOX_FLAG_CLICKABLE) || box->role == UI_ROLE_TEXT) continue;
+        b8 is_edge = false;
+        for (u32 k = 0; k < sizeof(edges) / sizeof(edges[0]); ++k) is_edge |= box->label && !strcmp(box->label, edges[k]);
+        const f32 least = is_edge ? 0.0f : 44.0f;
+        if (box->rect.h > least - 0.01f) continue;
+        printf("  \"%s\" is only %.1f units high.\n", box->label ? box->label : "?", (double)box->rect.h);
+        problems++;
+    }
+}
+//END Large enough for fingers
 
 //START For main.zig
 #define FRAMES 60  // a second: long enough that nothing moves any more, and the caret shows
@@ -659,7 +705,9 @@ b8 screens_draw(u32 index, u8* rgba) {
                     .nodes = {{{{20, 30}}}, {{{160, 90}}}, {{{300, 30}}}}};
     ui_color_picker_init(&state.picker, state.color);
     ui_graph_init(&state.graph);
-    const UI_THEME theme = screen->is_light ? ui_theme_default_light() : ui_theme_default_dark();
+    UI_THEME theme = screen->is_light ? ui_theme_default_light() : ui_theme_default_dark();
+    if (screen->density) ui_theme_density_set(&theme, screen->density);
+    screen_size = screen->density ? (Vector2){{{(f32)screen->width, (f32)screen->height}}} : (Vector2){0};
     ui_theme_set(&theme);
     language_set("en");
     ui_direction_set(UI_DIRECTION_LTR);
@@ -691,6 +739,7 @@ b8 screens_draw(u32 index, u8* rgba) {
         ui_end_frame();
         ui_fonts_frame_end(fonts);
     }
+    if (screen->density == UI_DENSITY_TOUCH) touch_sizes_check();
     const UI_DRAW_CONFIG draw = {.fonts = fonts, .text_arena = &scratch, .viewport_width = (f32)width, .viewport_height = (f32)height, .scale = scale, .theme = ui_theme_get()};
     ui_software_draw(&painter, &context, &draw);
     if (painter.stats.send_count != 1 || painter.stats.pixel_count != width * height) {

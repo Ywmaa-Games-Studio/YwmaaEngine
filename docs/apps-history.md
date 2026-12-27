@@ -221,3 +221,39 @@ The testbed, ReleaseFast, Vulkan on X11, builds in turn, medians of 5 to 7 runs.
 | 2 | with the theme, dragging out and scaling, too | 435 ms | 196.5 MiB |
 
 Threads: 25 in all of them. So all of this together costs about half a MiB and no time. The 3.4 MiB in round 1 came with other work, such as the new job system and scene files; which of it wasn't looked at.
+
+## Density: Compact and Touch (2026-12-27)
+
+The first part of adaptive UI (step 9): how large widgets are, apart from how they look and how they are arranged. How to use it, and all sizes: [UISystem.md](UISystem.md#density-compact-and-touch). In the testbed: General > Windows > Density.
+
+**Decided:**
+- **Sizes are part of `UI_THEME`**, not a setting beside it. So one push changes a window or a panel, popups and tooltips have the density of what opened them, and HTML gets it the same way as colors.
+- **`ui_theme_density_set` writes only sizes**, so look and density can be chosen in any combination, also with a theme that a program made itself.
+- **0 keeps the old size.** Programs that choose nothing are unchanged to the pixel; the 34 saved pictures from before are the proof.
+- **The program chooses**, never a touch.
+- **Two exceptions to 44 units in Touch:** edges that are dragged catch 24, because wider ones would cover what is beside them, and links are as high as their line.
+- **A splitter in Touch** looks as thin as before. The wide area floats above both sides, so it takes no room.
+
+**Compared:**
+
+| | Mouse: row / text | Fingers: target / text |
+|---|---|---|
+| Here | 24 / 13 | 44 / 16 |
+| Apple (macOS, iOS) | 28 by default, at least 20 / 13 | 44 by default, at least 28 / 17 |
+| Windows | 32 | 40 |
+| Android (Material) | no fixed height | 48 |
+| WCAG 2.2 | 24 for level AA | 44 for level AAA |
+
+Office lets the user switch the ribbon between mouse and touch, as programs can here. Godot has three steps of spacing, and for touchscreens larger scrollbars, splitters and menu rows, but not every control. A program that wants 48 units sets `control_height` afterwards.
+
+**Checked:**
+- **Tests:** three new ones in `ui_theme_tests.c`: the look stays, two densities at once and none by touch, and HTML.
+- **Pictures:** 26 new ones, 12 in Compact and 14 in Touch, also in Arabic and at 150%. In Touch, everything that can be clicked is measured as well. That found the color picker's preview, which was 28 high.
+- **In a browser (HTML):** all widgets measured in the page: 24 high in Compact, except the chosen tab with 25.5 because of its border, and 44 in Touch.
+- **In the testbed:** clicks in the Touch half, and the whole program in each density.
+- **Size for microcontrollers:** the library for Cortex-M7 (ReleaseSmall, `size -t` with musl's headers) went from 244.7 to 248.0 KB, by 1.4%.
+
+**Left as it was:**
+- The browser draws the thumb of a slider in its own size.
+- Scrollbars and the node graph, see [UISystem.md](UISystem.md#density-compact-and-touch).
+- The editor's panes have sizes of their own; that is step 14 of the [editor](roadmap-editor.md).

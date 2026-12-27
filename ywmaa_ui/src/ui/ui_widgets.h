@@ -24,6 +24,13 @@
 
 YAPI UI_THEME ui_theme_default_dark(void);
 YAPI UI_THEME ui_theme_default_light(void);
+// Writes the sizes of a density into a theme, and leaves its look: colors, corners, borders and shadows. Single sizes can
+// still be changed afterwards. The UI never does this by itself, also not when a finger touches the screen.
+//
+//     UI_THEME theme = ui_theme_default_dark();
+//     ui_theme_density_set(&theme, UI_DENSITY_TOUCH);
+//     ui_theme_set(&theme);  // or ui_theme_push for a part
+YAPI void ui_theme_density_set(UI_THEME* theme, E_UI_DENSITY density);
 // The background of what is chosen in a list. The theme's text colors can be read on it.
 YAPI Color ui_selected_background(void);
 // The theme for what is built now: the one pushed last, or the program's. The program's stays where it is, a pushed one
@@ -73,6 +80,7 @@ YAPI void ui_grid_end(void);
 //START Content
 // One line of text at its natural width; in a column it wraps if the column is narrower.
 YAPI UI_BOX* ui_label(const char* text);
+YAPI UI_BOX* ui_heading(const char* text);  // the same in the theme's font_size_heading
 // Text that takes the whole width of its parent and wraps.
 YAPI UI_BOX* ui_paragraph(const char* text);
 // Returns true on the frame it is clicked.

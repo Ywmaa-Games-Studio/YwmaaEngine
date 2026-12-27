@@ -296,7 +296,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         css_text(&w, "display:block;min-width:0;");
         if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:160px;");
     } else if (box->role == UI_ROLE_CHECKBOX) {
-        css_text(&w, "display:flex;flex-direction:row;align-items:center;gap:8px;");
+        css_text(&w, "display:flex;flex-direction:row;align-items:center;");
+        css_px(&w, "gap", ui_checkbox_gap(box));
+        if (box->value.mark_size) css_px(&w, "--ui-mark", (f32)box->value.mark_size);
     } else if (text_leaf) {
         css_text(&w, "display:block;white-space:pre-wrap;");
     } else if (ui_layout_is_grid(box)) {

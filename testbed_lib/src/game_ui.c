@@ -285,10 +285,23 @@ void game_graphics_settings_build(TESTBED_GAME_STATE* state) {
 //END Graphics settings
 
 #ifdef YUI_YWMAA
+static E_UI_DENSITY program_density = UI_DENSITY_NONE;
+
 UI_THEME game_ui_theme_get(b8 is_dark) {
     UI_THEME theme = is_dark ? ui_theme_default_dark() : ui_theme_default_light();
-    theme.control_height = 44.0f;  // for fingers
+    if (program_density != UI_DENSITY_NONE) ui_theme_density_set(&theme, program_density);
+    else theme.control_height = 44.0f;  // for fingers
     return theme;
+}
+
+E_UI_DENSITY game_ui_density_get(void) { return program_density; }
+
+void game_ui_density_choose(E_UI_DENSITY density) {
+    program_density = density;
+    const b8 is_dark = ui_theme_get()->text.r > 0.5f;
+    const UI_THEME light = game_ui_theme_get(false), dark = game_ui_theme_get(true);
+    ui_theme_set(is_dark ? &dark : &light);
+    if (ui_theme_follows_system()) ui_theme_follow_system(&light, &dark);
 }
 
 void game_ui_theme_choose(TESTBED_GAME_STATE* state, b8 is_dark) {
@@ -485,6 +498,7 @@ static void general_tab(TESTBED_GAME_STATE* state) {
     ui_grid_begin("windows", &column, 1)->layout.columns_repeat = true;
     ui_switch_key(TEXT_KEY("general.notes"), &state->notes.open);
     ui_switch_key(TEXT_KEY("general.widgets"), &state->widgets.open);
+    ui_switch_key(TEXT_KEY("general.density"), &state->density.open);
     ui_switch_key(TEXT_KEY("general.gestures"), &state->gestures.open);
     ui_switch_key(TEXT_KEY("general.color_picker"), &state->ui_color_picker_open);
     b8 inspector_open = ui_system_inspector_is_open();
@@ -616,6 +630,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
 static void windows_build(TESTBED_GAME_STATE* state) {
     game_notes_build(&state->notes);
     game_widgets_build(&state->widgets);
+    game_density_build(&state->density);
     game_gestures_build(&state->gestures, state->delta_time);
 
     if (state->ui_color_picker_open) {

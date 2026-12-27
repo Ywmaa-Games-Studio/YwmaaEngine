@@ -179,6 +179,112 @@ static u8 theme_html(void) {
     return true;
 }
 
+//START Density
+// Only the sizes change, and UI_DENSITY_NONE brings back those of the default theme.
+static u8 density_keeps_look(void) {
+    const UI_THEME before = ui_theme_default_light();
+    UI_THEME theme = before;
+    ui_theme_density_set(&theme, UI_DENSITY_TOUCH);
+    expect_float_to_be(44.0f, theme.control_height);
+    expect_float_to_be(16.0f, theme.font_size);
+    expect_to_be_true(colors_equal(before.accent, theme.accent) && colors_equal(before.window_shadow.color, theme.window_shadow.color));
+    expect_float_to_be(before.corner_radius, theme.corner_radius);
+    expect_float_to_be(before.border_width, theme.border_width);
+    expect_float_to_be(before.transition_rate, theme.transition_rate);
+    ui_theme_density_set(&theme, UI_DENSITY_COMPACT);
+    expect_float_to_be(24.0f, theme.control_height);
+    ui_theme_density_set(&theme, UI_DENSITY_COUNT);  // there is no such density: nothing happens
+    expect_float_to_be(24.0f, theme.control_height);
+    ui_theme_density_set(&theme, UI_DENSITY_NONE);
+    expect_to_be_true(memcmp(&before, &theme, sizeof(theme)) == 0);
+    return true;
+}
+
+static b8 g_open = true, g_on = true;
+static f32 g_volume = 0.0f;
+static void density_widgets(void) {
+    static const char* const items[] = {"a", "b"};
+    static i32 chosen = 0;
+    ui_button("button");
+    ui_checkbox("checkbox", &g_on);
+    ui_switch("switch", &g_on);
+    ui_radio("radio", &chosen, 0);
+    ui_slider("slider", &g_volume, 0.0f, 1.0f);
+    ui_dropdown("dropdown", &chosen, items, 2);
+    ui_tabs("tabs", &chosen, items, 2);
+    if (ui_collapsible_begin("section", &g_open)) ui_collapsible_end();
+    if (ui_tree_item_begin("tree", &g_open, false)) ui_tree_item_end();
+}
+
+// Both at once, and a touch changes nothing by itself.
+static u8 density_two_at_once(void) {
+    UI_THEME compact = ui_theme_default_dark(), touch = compact;
+    ui_theme_set(&compact);
+    ui_theme_density_set(&compact, UI_DENSITY_COMPACT);
+    ui_theme_density_set(&touch, UI_DENSITY_TOUCH);
+    theme_begin(UI_BACKEND_RENDERED);
+    for (u32 frame = 0; frame < 3; ++frame) {
+        g_pointer.pointer_is_touch = true;
+        g_pointer.pointer_present = g_pointer.pointer_down = frame == 1;
+        test_pointer_set(&g_pointer);
+        ui_begin_frame(800, 2000);
+        for (u32 i = 0; i < 2; ++i) {
+            ui_theme_push(i ? &touch : &compact);
+            UI_BOX* column = ui_column_begin(i ? "touch" : "compact");
+            column->size[UI_AXIS_X] = UI_FIXED(300);
+            density_widgets();
+            ui_column_end();
+            ui_theme_pop();
+        }
+        ui_button("own");
+        ui_end_frame();
+        u32 pressed[2] = {0, 0};
+        const UI_BOX* compact_column = box_find("compact");
+        const UI_BOX* touch_column = box_find("touch");
+        for (u32 i = 1; i < g_context.box_capacity; ++i) {
+            const UI_BOX* box = &g_context.boxes[i];
+            if (box->id == UI_ID_NONE || !(box->flags & UI_BOX_FLAG_CLICKABLE)) continue;
+            const b8 is_touch = ui_box_is_inside(box->id, touch_column->id);
+            if (!is_touch && !ui_box_is_inside(box->id, compact_column->id)) continue;
+            pressed[is_touch]++;
+            expect_float_to_be(is_touch ? 44.0f : 24.0f, box->rect.h);
+        }
+        expect_should_be(10, pressed[0]);  // two tabs
+        expect_should_be(10, pressed[1]);
+        expect_float_to_be(18.0f, box_find("own")->style.font_size);
+    }
+    ui_context_destroy(&g_context);
+    return true;
+}
+
+// The square of a checkbox comes with its style, and only where there is a density.
+static u8 density_html(void) {
+    UI_THEME touch = ui_theme_default_dark();
+    ui_theme_density_set(&touch, UI_DENSITY_TOUCH);
+    UI_HTML_STATE html;
+    char text[2048];
+    for (u32 i = 0; i < 2; ++i) {
+        theme_begin(UI_BACKEND_HTML);
+        ui_html_create(g_context.box_capacity, &html);
+        ui_begin_frame(800, 600);
+        if (i) ui_theme_push(&touch);
+        ui_panel_begin("panel", 0);
+        ui_checkbox("checkbox", &g_on);
+        ui_panel_end();
+        if (i) ui_theme_pop();
+        ui_end_frame();
+        const u32 size = ui_html_diff(&html, &g_context);
+        expect_should_be(2, commands_find(&html, size, UI_HTML_OP_SET_STYLE, 0, text, sizeof(text)));
+        expect_to_be_true((strstr(text, "--ui-mark:24px;") != 0) == i);
+        expect_to_be_true((strstr(text, "min-height:44px;") != 0) == i);
+        expect_to_be_true(strstr(text, "gap:8px;") != 0);
+        ui_html_destroy(&html);
+        ui_context_destroy(&g_context);
+    }
+    return true;
+}
+//END Density
+
 static UI_BOX* solid(UI_BOX* box, Color color) {
     box->size[UI_AXIS_X] = box->size[UI_AXIS_Y] = UI_FIXED(50);
     box->style.background = color;
@@ -255,6 +361,9 @@ void ui_theme_register_tests(void) {
     test_manager_register_test(theme_push_and_pop, "UI theme: push and pop, per instance");
     test_manager_register_test(theme_of_popups, "UI theme: tooltips, toasts and drag previews");
     test_manager_register_test(theme_html, "UI theme: sent to the page where it starts");
+    test_manager_register_test(density_keeps_look, "UI density: changes sizes and keeps the look");
+    test_manager_register_test(density_two_at_once, "UI density: Compact and Touch at once, never by itself");
+    test_manager_register_test(density_html, "UI density: sent to the page");
     test_manager_register_test(opacity_drawn, "UI opacity: every quad of a box and what is in it");
     test_manager_register_test(opacity_html, "UI opacity: CSS, also for popups");
 }

@@ -54,6 +54,7 @@ general.dropped.other = أُفلت {count} ملف:
 general.windows = النوافذ
 general.notes = الملاحظات
 general.widgets = العناصر
+general.density = كثافة العرض
 general.gestures = الإيماءات
 general.color_picker = منتقي الألوان
 general.inspector = الفاحص

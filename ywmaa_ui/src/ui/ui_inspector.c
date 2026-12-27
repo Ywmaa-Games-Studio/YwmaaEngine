@@ -485,10 +485,10 @@ static void tree_row_build(TREE_WALK* walk, const UI_BOX* box, u32 depth, b8 has
             }
             UI_BOX* arrow = ui_last_box();
             arrow->layout.padding.left = arrow->layout.padding.right = 2.0f;
-            arrow->size[UI_AXIS_X] = UI_FIXED(20);
+            if (!ui_theme_has_density(theme)) arrow->size[UI_AXIS_X] = UI_FIXED(20);
             arrow->style.text_align = UI_TEXT_ALIGN_CENTER;
         } else {
-            ui_box_make("no_arrow", 0)->size[UI_AXIS_X] = UI_FIXED(20);
+            ui_box_make("no_arrow", 0)->size[UI_AXIS_X] = UI_FIXED(ui_size_or(theme->icon_button_size, 20.0f));
         }
 
         UI_BOX* content = ui_box_begin("name", box ? UI_BOX_FLAG_CLICKABLE : 0);
@@ -864,7 +864,10 @@ static b8 tool_button(const char* label, b8 is_on, b8 is_disabled) {
 
 static void buttons_build(UI_INSPECTOR* inspector) {
     UI_BOX* row = ui_row_begin("buttons");
-    if (row) row->layout.cross_align = UI_ALIGN_CENTER;
+    if (row) {
+        row->layout.cross_align = UI_ALIGN_CENTER;
+        row->size[UI_AXIS_X] = UI_GROW(1);  // the hint wraps
+    }
     if (tool_button("Pick", inspector->is_picking, false)) {
         ui_inspector_pick(inspector, !inspector->is_picking);
         ui_redraw_after(0.0f);
@@ -887,6 +890,7 @@ static UI_THEME theme_make(void) {
     theme.gap = 4.0f;
     theme.padding = 8.0f;
     theme.control_height = control_height > 0.0f ? 36.0f : 0.0f;  // for fingers, but smaller than in a program
+    if (ui_theme_has_density(ui_theme_get())) ui_theme_sizes_copy(&theme, ui_theme_get());
     theme.panel_background.a = 1.0f;
     return theme;
 }

@@ -36,3 +36,11 @@ b8 ui_layout_wraps(const UI_BOX* box);
 
 // A FIT box that scrolls gives up the space its parent doesn't have, unless the parent scrolls too. Used by both backends.
 b8 ui_layout_can_shrink(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis);
+
+// The square of a checkbox, and the room between it and the label.
+static inline f32 ui_checkbox_mark_size(const UI_BOX* box) {
+    if (box->value.mark_size) return (f32)box->value.mark_size;
+    return (box->style.font_size > 0.0f ? box->style.font_size : 16.0f) * 1.05f;
+}
+
+static inline f32 ui_checkbox_gap(const UI_BOX* box) { return box->layout.gap > 0.0f ? box->layout.gap : 8.0f; }

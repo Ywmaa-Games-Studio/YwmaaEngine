@@ -408,9 +408,42 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 - **Popups fade with the box** they are opened from, in both backends.
 - **Input:** a faded box still takes it, also at opacity 0.
 
+### Density: Compact and Touch
+
+How large everything is, apart from how it looks. `ui_theme_density_set` writes the sizes of a density into a theme and leaves its colors, corners, borders and shadows:
+
+```c
+UI_THEME theme = ui_theme_default_dark();
+ui_theme_density_set(&theme, UI_DENSITY_TOUCH);
+ui_theme_set(&theme);  // or ui_theme_push for a part
+```
+
+| `UI_THEME` | None | Compact | Touch | For |
+|---|---|---|---|---|
+| `font_size` | 18 | 13 | 16 | text |
+| `font_size_small` | 0 | 11 | 14 | shortcuts, tooltips, titles of tables |
+| `font_size_heading` | 0 | 16 | 20 | `ui_heading`, titles of dialogs |
+| `control_height` | 0 | 24 | 44 | the least height of what can be pressed: buttons, checkboxes, switches, sliders, text fields, tabs, and rows of menus, dropdowns, tables and trees |
+| `control_padding` | 0 | 8, 1 | 16, 8 | left and right, above and below the text in them |
+| `icon_size` | 0 | 16 | 24 | icons, checkboxes, radio buttons, switches, thumbs of sliders |
+| `icon_button_size` | 0 | 24 | 44 | buttons with only an icon, docking tabs |
+| `indent` | 0 | 16 | 24 | inside a tree item or a section |
+| `padding` | 12 | 8 | 16 | in panels and windows |
+| `gap`, `gap_small` | 8, 0 | 6, 4 | 12, 8 | between widgets; between an icon and its text |
+| `handle_size` | 0 | 6 | 24 | the area that takes hold of splitters and edges |
+
+- **0** means that each widget has a size of its own, as before there were densities. A program that chooses nothing looks as it did. Single sizes can be changed after `ui_theme_density_set`; the testbed sets only `control_height` to 44.
+- **The program chooses.** The UI never changes the density, also not when a finger touches the screen: what is pressed would jump away under it.
+- **Several at once:** two windows, or a panel in the world and one on the screen, can have different ones, through `ui_theme_push`.
+- **At least 44 units high in Touch** is everything that is pressed, with two exceptions: edges that are dragged (splitters, columns, windows) catch 24 units and look thin, and links in a text are as high as their line. `touch_sizes_check` in `test/ui_pictures/screens.c` fails if a widget is lower.
+- **Widgets of your own** take their sizes from `ui_theme_get()` instead of numbers, and work without a density if 0 has a replacement.
+- **What stays the same in both:** scrollbars are 8 wide, because fingers scroll the content. The node graph has its own sizes, because it zooms.
+- **HTML** has the same sizes, with one difference: the browser draws the thumb of a slider in its own size. What takes the press is 44 high there too.
+- **To see both:** the Density window in the testbed (Settings > General > Windows) shows them beside each other, and changes the whole program.
+
 ### Small screens and fingers
 
-- **Least height:** `UI_THEME.control_height` is the least height of everything that can be pressed: buttons, checkboxes, switches, sliders, text fields, tabs, and rows of menus, dropdowns, tables and trees. The default themes have 0, which means as high as the text. The testbed uses 44.
+- **Least height:** see `control_height` above.
 - **Windows stay on the screen:** a window is shown no wider than the screen and not beside it. Its top stays high enough that some of its content is visible. `UI_WINDOW_CONFIG.position` and `size` keep the program's values until the user drags or resizes, so the window goes back to its place when the screen gets bigger. Dragging starts where it is shown.
 - **`ui_file_picker`** fills its parent, with files from a `UI_FILE_SOURCE`: `io/folder_view.h` for those of the disk. To only ask for a file, use `platform_file_dialog_open`, which prefers the system's dialog. On web and Android it always opens the system's one, and gives `picked://` addresses that `io/filesystem.h` opens.
 - **`ui_modal_begin`** makes a dialog of at most 380 units. It gets narrower with the screen, and scrolls when it is too high.

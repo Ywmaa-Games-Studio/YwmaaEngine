@@ -1,7 +1,10 @@
 #include "core/logger.h"
 #include "ui_widgets_internal.h"
 #include "ui_text_edit.h"
+#include "core/ymemory.h"
 #include "core/ystring.h"
+
+#include <stddef.h>
 
 UI_THEME ui_theme_default_dark(void) {
     return (UI_THEME){
@@ -80,6 +83,36 @@ UI_THEME ui_theme_default_light(void) {
         .transition_rate = 15.0f,
     };
 }
+
+//START Density
+void ui_theme_density_set(UI_THEME* theme, E_UI_DENSITY density) {
+    static const struct { f32 font, padding, gap, control, small, heading, icon, icon_button, indent, gap_small, handle, control_x, control_y; } sizes[UI_DENSITY_COUNT] = {
+        [UI_DENSITY_NONE] = {.font = 18.0f, .padding = 12.0f, .gap = 8.0f},
+        [UI_DENSITY_COMPACT] = {.font = 13.0f, .padding = 8.0f, .gap = 6.0f, .control = 24.0f, .small = 11.0f, .heading = 16.0f, .icon = 16.0f, .icon_button = 24.0f,
+                                .indent = 16.0f, .gap_small = 4.0f, .handle = 6.0f, .control_x = 8.0f, .control_y = 1.0f},
+        [UI_DENSITY_TOUCH] = {.font = 16.0f, .padding = 16.0f, .gap = 12.0f, .control = 44.0f, .small = 14.0f, .heading = 20.0f, .icon = 24.0f, .icon_button = 44.0f,
+                              .indent = 24.0f, .gap_small = 8.0f, .handle = 24.0f, .control_x = 16.0f, .control_y = 8.0f},
+    };
+    if (!theme || (u32)density >= UI_DENSITY_COUNT) return;
+    theme->font_size = sizes[density].font;
+    theme->padding = sizes[density].padding;
+    theme->gap = sizes[density].gap;
+    theme->control_height = sizes[density].control;
+    theme->font_size_small = sizes[density].small;
+    theme->font_size_heading = sizes[density].heading;
+    theme->icon_size = sizes[density].icon;
+    theme->icon_button_size = sizes[density].icon_button;
+    theme->indent = sizes[density].indent;
+    theme->gap_small = sizes[density].gap_small;
+    theme->handle_size = sizes[density].handle;
+    theme->control_padding = (Vector2){{{sizes[density].control_x, sizes[density].control_y}}};
+}
+
+void ui_theme_sizes_copy(UI_THEME* to, const UI_THEME* from) {
+    // They are beside each other in UI_THEME.
+    ycopy_memory(&to->font_size, &from->font_size, offsetof(UI_THEME, corner_radius) - offsetof(UI_THEME, font_size));
+}
+//END Density
 
 //START Theme
 static UI_THEME g_theme;  // the program's
@@ -248,6 +281,12 @@ UI_BOX* ui_label(const char* text) {
     return text_box(text);
 }
 
+UI_BOX* ui_heading(const char* text) {
+    UI_BOX* box = text_box(text);
+    if (box) box->style.font_size = ui_text_heading(ui_theme_get());
+    return box;
+}
+
 UI_BOX* ui_paragraph(const char* text) {
     UI_BOX* box = text_box(text);
     if (!box) return 0;
@@ -265,7 +304,7 @@ b8 ui_button_key(const char* key, const char* label) {
     UI_SIGNAL signal = ui_box_signal(box);
     box->role = UI_ROLE_BUTTON;
     ui_control_height_set(box);
-    box->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.5f, theme->padding, theme->padding * 0.5f};
+    box->layout.padding = ui_control_padding(theme, theme->padding, theme->padding * 0.5f);
     Color background = ui_color_lerp(theme->button, theme->button_hot, box->hot_t);
     box->style.background = ui_color_lerp(background, theme->button_active, box->active_t);
     box->style.border_color = theme->button_border;
@@ -309,6 +348,8 @@ b8 ui_checkbox_key(const char* key, const char* label, b8* value) {
     box->style.font_size = theme->font_size;
     box->value.kind = UI_VALUE_CHECKED;
     box->value.checked = *value;
+    box->value.mark_size = ui_mark_size(theme);
+    box->layout.gap = theme->gap_small;
     ui_box_text_set_n(box, label, ui_label_display_length(label));
     return changed;
 }
@@ -347,7 +388,7 @@ static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
             ui_edit_begin(box->id);
             context->drag_step_value = before;
         }
-        f32 thumb_r = 8.0f;
+        f32 thumb_r = ui_size_or((f32)ui_mark_size(theme), 16.0f) * 0.5f;
         f32 x0 = box->rect.x + box->style.border_width + box->layout.padding.left + thumb_r;
         f32 usable = box->rect.w - box->style.border_width * 2.0f - box->layout.padding.left - box->layout.padding.right - thumb_r * 2.0f;
         if (usable > 0.0f) {
@@ -391,6 +432,7 @@ static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
     box->value.min = min;
     box->value.max = max;
     box->value.step = step;
+    box->value.mark_size = ui_mark_size(theme);
     return changed;
 }
 
@@ -474,8 +516,8 @@ UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
     trigger->size[UI_AXIS_X] = UI_GROW(1);
     trigger->layout.axis = UI_AXIS_X;
     trigger->layout.cross_align = UI_ALIGN_CENTER;
-    trigger->layout.gap = 6.0f;
-    trigger->layout.padding = (UI_EDGES){theme->padding * 0.75f, theme->padding * 0.45f, theme->padding * 0.75f, theme->padding * 0.45f};
+    trigger->layout.gap = ui_size_or(theme->gap_small, 6.0f);
+    trigger->layout.padding = ui_control_padding(theme, theme->padding * 0.75f, theme->padding * 0.45f);
     Color bg = ui_color_lerp(theme->button, theme->button_hot, trigger->hot_t);
     trigger->style.background = ui_color_lerp(bg, theme->button_active, trigger->active_t);
     trigger->style.border_color = is_open ? theme->accent : theme->button_border;
@@ -525,7 +567,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
         menu->aria = UI_ARIA_LIST_BOX;
         menu->layout.axis = UI_AXIS_Y;
         menu->layout.gap = 2.0f;
-        menu->layout.padding = UI_EDGES_ALL(4.0f);
+        menu->layout.padding = UI_EDGES_ALL(ui_size_or(theme->gap_small, 4.0f));
         menu->layout.float_anchor = UI_FLOAT_BELOW;
         menu->layout.float_offset.y = 2.0f;
         menu->size[UI_AXIS_Y].max = root && root->rect.h > 0.0f && root->rect.h < 320.0f ? root->rect.h : 320.0f;
@@ -541,7 +583,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->aria = UI_ARIA_OPTION;
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)i == *selected ? UI_ARIA_SELECTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
-            item->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
+            item->layout.padding = ui_control_padding(theme, 8.0f, 5.0f);
             Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, theme->button_hot, item->hot_t);
             item->style.background = ibg;
             item->style.corner_radius = theme->corner_radius * 0.6f;
@@ -581,7 +623,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     if (!row) return false;
     row->aria = UI_ARIA_TAB_LIST;
     row->layout.axis = UI_AXIS_X;
-    row->layout.gap = 4.0f;
+    row->layout.gap = ui_size_or(theme->gap_small, 4.0f);
     row->layout.wrap = true;  // in a narrow window
     row->size[UI_AXIS_X] = UI_GROW(1);
     const i32 row_step = (ui_box_key_pressed(row, UI_KEY_PAGE_DOWN) && *active_tab + 1 < (i32)count) - (ui_box_key_pressed(row, UI_KEY_PAGE_UP) && *active_tab > 0);
@@ -600,7 +642,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         ui_control_height_set(tab);
         tab->aria = UI_ARIA_TAB;
         tab->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
-        tab->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.45f, theme->padding, theme->padding * 0.45f};
+        tab->layout.padding = ui_control_padding(theme, theme->padding, theme->padding * 0.45f);
         Color base = is_active ? theme->tab_active : theme->button;
         tab->style.background = ui_color_lerp(ui_color_lerp(base, theme->button_hot, tab->hot_t), theme->button_active, tab->active_t);
         tab->style.border_color = is_active ? theme->accent : theme->button_border;
@@ -631,7 +673,7 @@ static void pointer_text(const char* label, const char* text, const UI_THEME* th
     UI_CONTEXT* context = ui_context_get_current();
     // Measured now rather than read from last frame, so it is placed right on its first frame.
     const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
-    f32 font_size = theme->font_size * 0.88f;
+    f32 font_size = ui_text_small(theme, 0.88f);
     f32 inset_x = (pad_x + theme->border_width) * 2.0f, inset_y = (pad_y + theme->border_width) * 2.0f;
     f32 x = pointer.x + 12.0f, y = pointer.y + 16.0f;
     UI_BOX* root = ui_box_root();
@@ -916,7 +958,7 @@ b8 ui_tree_item_begin_key(const char* key, const char* label, b8* expanded, b8 i
     header->aria = UI_ARIA_TREE_ITEM;
     header->aria_index = level + 1;
     header->size[UI_AXIS_X] = UI_GROW(1);
-    header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
+    header->layout.padding = ui_control_padding(theme, 6.0f, 3.0f);
     if (is_leaf) *(is_rtl ? &header->layout.padding.right : &header->layout.padding.left) += theme->font_size * 1.27f;  // where the text after an arrow starts
     Color hbg = ui_color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, theme->button_hot, header->hot_t);
     header->style.background = ui_color_lerp(hbg, theme->button_active, header->active_t);
@@ -945,7 +987,8 @@ b8 ui_tree_item_begin_key(const char* key, const char* label, b8* expanded, b8 i
             children->aria_index = level + 1;
             children->layout.axis = UI_AXIS_Y;
             children->layout.gap = theme->gap * 0.25f;
-            children->layout.padding = (UI_EDGES){is_rtl ? 0.0f : 18.0f, 2.0f, is_rtl ? 18.0f : 0.0f, 2.0f};
+            const f32 indent = ui_size_or(theme->indent, 18.0f);
+            children->layout.padding = (UI_EDGES){is_rtl ? 0.0f : indent, 2.0f, is_rtl ? indent : 0.0f, 2.0f};
             children->size[UI_AXIS_X] = UI_GROW(1);
         }
         return true;
@@ -1013,19 +1056,13 @@ b8 ui_modal_begin_key(const char* key, const char* title, b8* open) {
     tbox->role = UI_ROLE_TEXT;
     tbox->size[UI_AXIS_X] = UI_GROW(1);
     tbox->style.text_color = theme->text;
-    tbox->style.font_size = theme->font_size * 1.15f;
+    tbox->style.font_size = ui_text_heading(theme);
     ui_box_text_set_n(tbox, title, ui_label_display_length(title));
     dialog->aria_label = tbox->text;
     UI_BOX* close_btn = ui_box_make("##modal_close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     UI_SIGNAL csig = ui_box_signal(close_btn);
     close_btn->role = UI_ROLE_BUTTON;
-    close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
-    close_btn->style.background = ui_color_lerp(theme->button, theme->button_hot, close_btn->hot_t);
-    close_btn->style.corner_radius = theme->corner_radius * 0.6f;
-    close_btn->style.text_color = theme->button_text;
-    close_btn->style.font_size = theme->font_size * 0.9f;
-    ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
-    close_btn->aria_label = ui_word("ui.close", "Close");
+    ui_close_button_style(close_btn);
     ui_box_end();  // header
 
     if (csig.clicked || ui_box_key_pressed(backdrop, UI_KEY_ESCAPE)) {

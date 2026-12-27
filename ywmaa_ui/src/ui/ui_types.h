@@ -228,6 +228,14 @@ typedef enum E_UI_GRADIENT {
 } E_UI_GRADIENT;
 
 //START Theme
+// How large everything is, apart from how it looks: ui_theme_density_set writes the sizes for one into a theme.
+typedef enum E_UI_DENSITY {
+    UI_DENSITY_NONE = 0,  // the sizes of the default themes, where each widget has its own
+    UI_DENSITY_COMPACT,   // for a mouse: much fits on the screen
+    UI_DENSITY_TOUCH,     // for fingers: what can be pressed is at least 44 units high
+    UI_DENSITY_COUNT
+} E_UI_DENSITY;
+
 // See ui_theme_set and ui_theme_push. Only 4-byte fields, so it can be compared and hashed.
 typedef struct UI_THEME {
     Color panel_background;
@@ -256,12 +264,22 @@ typedef struct UI_THEME {
     Color tooltip_bg;
     Color window_title_bg;
     Color focus_ring;
+    //START Sizes, which a density sets. 0 for one of the later ones: each widget has a size of its own
     f32 font_size;
-    f32 padding;
-    f32 gap;
+    f32 padding;               // of panels and windows
+    f32 gap;                   // between widgets
+    f32 control_height;        // the least height of what can be pressed, such as buttons and sliders. 0: as high as its text
+    f32 font_size_small;       // shortcuts, tooltips, titles of tables
+    f32 font_size_heading;     // ui_heading and titles of dialogs
+    f32 icon_size;             // also of checkboxes, radio buttons, switches and the thumbs of sliders
+    f32 icon_button_size;      // both sides of buttons with only an icon, such as Close; also the height of docking tabs
+    f32 indent;                // of what is inside a tree item or a section
+    f32 gap_small;             // between an icon and its text, and around the items of a menu
+    f32 handle_size;           // how thick the area is that takes hold of a splitter or an edge. Never less than without it
+    Vector2 control_padding;   // left and right, above and below the text of buttons, text fields, tabs and rows
+    //END Sizes
     f32 corner_radius;
     f32 border_width;
-    f32 control_height;        // the least height of what can be pressed, such as buttons and sliders. 0: as high as its text
     UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
     UI_SHADOW window_shadow;   // windows and modals
     f32 transition_rate;       // hover/press/focus animation speed per second
@@ -305,6 +323,7 @@ typedef struct UI_VALUE {
     f32 max;
     f32 step;  // of a slider; 0: smooth
     b8 checked;
+    u8 mark_size;  // of the square of a checkbox and the thumb of a slider, in whole units. 0: by the text, and 16
 } UI_VALUE;
 
 typedef struct UI_BOX {

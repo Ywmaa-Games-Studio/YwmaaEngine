@@ -67,18 +67,19 @@ static UI_BOX* item_build(const char* id, const char* label, u32 label_length, c
     item->size[UI_AXIS_X] = UI_GROW(1);
     item->layout.axis = UI_AXIS_X;
     item->layout.cross_align = UI_ALIGN_CENTER;
-    item->layout.gap = theme->gap;
-    item->layout.padding = (UI_EDGES){8.0f, 4.0f, 8.0f, 4.0f};
+    item->layout.gap = ui_size_or(theme->gap_small, theme->gap);
+    item->layout.padding = ui_icon_row_padding(theme, 8.0f, 4.0f);
+    const f32 icon_size = ui_size_or(theme->icon_size, theme->font_size);
     item->style.background = ui_quiet_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
-    if (config->is_checked) ui_part_icon(UI_ICON_CHECK, "*", color, theme->font_size);
-    else if (config->icon) ui_part_icon(config->icon, "", color, theme->font_size);
-    else ui_box_make(0, 0)->size[UI_AXIS_X] = UI_FIXED(theme->font_size);
+    if (config->is_checked) ui_part_icon(UI_ICON_CHECK, "*", color, icon_size);
+    else if (config->icon) ui_part_icon(config->icon, "", color, icon_size);
+    else ui_box_make(0, 0)->size[UI_AXIS_X] = UI_FIXED(icon_size);
     UI_BOX* text = ui_part_text(label, label_length, color, theme->font_size);
     if (text) text->size[UI_AXIS_X] = UI_GROW(1);
     if (config->shortcut) {
         ui_box_make(0, 0)->size[UI_AXIS_X] = UI_FIXED(theme->font_size);
-        ui_part_text(config->shortcut, (u32)string_length(config->shortcut), theme->text_muted, theme->font_size * 0.88f);
+        ui_part_text(config->shortcut, (u32)string_length(config->shortcut), theme->text_muted, ui_text_small(theme, 0.88f));
     }
     if (is_submenu) ui_part_icon(UI_ICON_CHEVRON_RIGHT, ">", theme->text_muted, theme->font_size);
     ui_box_end();
@@ -135,7 +136,7 @@ static UI_BOX* menu_box_begin(const char* label) {
     menu->aria = UI_ARIA_MENU;
     menu->layout.axis = UI_AXIS_Y;
     menu->layout.gap = 2.0f;
-    menu->layout.padding = UI_EDGES_ALL(4.0f);
+    menu->layout.padding = UI_EDGES_ALL(ui_size_or(ui_theme_get()->gap_small, 4.0f));
     menu->size[UI_AXIS_X].min = 160.0f;
     if (root) menu->size[UI_AXIS_Y].max = root->size[UI_AXIS_Y].value - root->layout.padding.top - root->layout.padding.bottom;
     ui_popup_style(menu);
@@ -215,7 +216,7 @@ static UI_BOX* bar_item_build(const char* label, b8 is_open) {
     item->role = UI_ROLE_BUTTON;
     item->aria = UI_ARIA_MENU_ITEM;
     ui_control_height_set(item);
-    item->layout.padding = (UI_EDGES){10.0f, 3.0f, 10.0f, 3.0f};
+    item->layout.padding = ui_control_padding(theme, 10.0f, 3.0f);
     item->style.background = is_open ? theme->button_hot : ui_quiet_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
     item->style.text_color = theme->text;
@@ -329,8 +330,8 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
 
     UI_BOX* popup = ui_box_begin("##popup", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
     popup->layout.axis = UI_AXIS_Y;
-    popup->layout.gap = 4.0f;
-    popup->layout.padding = UI_EDGES_ALL(4.0f);
+    popup->layout.gap = ui_size_or(theme->gap_small, 4.0f);
+    popup->layout.padding = UI_EDGES_ALL(popup->layout.gap);
     popup->layout.float_anchor = UI_FLOAT_BELOW;
     popup->layout.float_offset.y = 2.0f;
     popup->size[UI_AXIS_X] = UI_FIXED(trigger && trigger->rect.w > 180.0f ? trigger->rect.w : 180.0f);
@@ -378,7 +379,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)matches[i] == *selected ? UI_ARIA_SELECTED : 0) | (i == *highlight ? UI_ARIA_HIGHLIGHTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->size[UI_AXIS_Y] = UI_FIXED(row);
-            item->layout.padding = (UI_EDGES){8.0f, 1.0f, 8.0f, 1.0f};
+            item->layout.padding = ui_control_padding(theme, 8.0f, 1.0f);
             item->style.background = (i32)matches[i] == *selected ? ui_selected_background() : i == *highlight ? theme->button_hot : ui_quiet_background(item);
             item->style.corner_radius = theme->corner_radius * 0.6f;
             item->style.text_color = theme->button_text;

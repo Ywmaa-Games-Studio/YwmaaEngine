@@ -606,8 +606,7 @@ static void draw_files_over(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, co
 }
 
 static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
-    f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
-    f32 indicator = edge_pixels(font_size * 1.05f * scale);
+    f32 indicator = edge_pixels(ui_checkbox_mark_size(box) * scale);
     f32 border = box->style.border_width * scale;
     f32 pad_t = box->layout.padding.top * scale;
     f32 pad_b = box->layout.padding.bottom * scale;
@@ -642,8 +641,8 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     // The label is next to the indicator whatever its language, as in a browser.
     if (box->text && box->text_length > 0 && config->fonts && config->text_arena) {
         {
-            f32 gap = 8.0f * scale;
-            f32 tw = content_right - content_left - font_size * 1.05f * scale - gap;  // as the layout measured it
+            f32 gap = ui_checkbox_gap(box) * scale;
+            f32 tw = content_right - content_left - ui_checkbox_mark_size(box) * scale - gap;  // as the layout measured it
             if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) tw += 4.0f * scale;
             UI_RECT clip = rect_round_out(rect_intersect(rect_scale(box->rect, scale), scissor));
             UI_TEXT_DESC desc = ui_box_text_desc(box);
@@ -669,7 +668,7 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     if (w <= 0.0f) return;
     f32 track_h = edge_pixels(6.0f * scale);
     f32 cy = edge_pixels(r.y + (r.h - track_h) * 0.5f) + track_h * 0.5f;
-    f32 thumb_r = 8.0f * scale;
+    f32 thumb_r = (box->value.mark_size ? (f32)box->value.mark_size * 0.5f : 8.0f) * scale;
     f32 range = box->value.max - box->value.min;
     f32 t = range > 0.0f ? (box->value.value - box->value.min) / range : 0.0f;
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);

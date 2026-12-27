@@ -9,6 +9,7 @@
 #define PLACES_WIDTH 170.0f
 #define PLACES_MIN_WIDTH 520.0f   // of the whole; below it there are no places
 #define COLUMNS_MIN_WIDTH 400.0f  // of the table; below it there are only names
+#define NAME_MIN_WIDTH 220.0f     // of the names beside other columns, with a density
 #define CRUMBS_MAX 4
 #define CRUMB_MIN_WIDTH 90.0f
 #define SPINNER_DELAY 0.25f       // a folder that is there quickly doesn't flicker
@@ -343,11 +344,10 @@ static b8 tool_button(const char* key, const char* icon, const char* letter, con
     UI_BOX* box = ui_box_make(key, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | (is_enabled ? 0 : UI_BOX_FLAG_DISABLED));
     box->role = UI_ROLE_BUTTON;
     ui_control_height_set(box);
-    box->layout.padding = (UI_EDGES){7.0f, 5.0f, 7.0f, 5.0f};
+    ui_icon_button_size_set(box, 7.0f, 5.0f, theme->font_size * 1.05f);
     box->style.background = is_enabled ? ui_quiet_background(box) : (Color){0};
     box->style.corner_radius = theme->corner_radius;
     box->style.text_color = is_enabled ? theme->text : ui_color_fade(theme->text_muted, 0.4f);
-    box->style.font_size = theme->font_size * 1.05f;
     ui_box_text_set(box, ui_icon(icon, letter));
     ui_tooltip(name);
     ui_accessible_name(name);
@@ -437,7 +437,8 @@ static void crumbs_build(UI_FILE_PICKER* picker) {
     u32 parts = 0;
     // In a narrow place rather a few that can be read.
     const UI_BOX* before = ui_box_from_id(ui_id_from_label("##crumbs"));
-    const u32 fitting = before && before->rect.w > 0.0f ? (u32)(before->rect.w / CRUMB_MIN_WIDTH) : CRUMBS_MAX;
+    const f32 crumb_width = ui_theme_has_density(theme) ? theme->font_size * 5.0f + theme->control_padding.x * 3.0f : CRUMB_MIN_WIDTH;
+    const u32 fitting = before && before->rect.w > 0.0f ? (u32)(before->rect.w / crumb_width) : CRUMBS_MAX;
     const u32 shown_max = fitting < 1 ? 1 : fitting > CRUMBS_MAX ? CRUMBS_MAX : fitting;
     ends[count++] = root < length ? root : length;
     for (u32 i = root; i < length; ++i) {
@@ -461,7 +462,8 @@ static void crumbs_build(UI_FILE_PICKER* picker) {
     row->style.border_color = theme->input_border;
     row->style.border_width = theme->border_width;
     row->style.corner_radius = theme->corner_radius;
-    const f32 room = row->rect.w > 0.0f ? (row->rect.w - 40.0f) / (f32)(count > 1 ? count - 1 : 1) - 16.0f : 0.0f;  // for each name
+    const UI_EDGES padding = ui_control_padding(theme, 6.0f, 3.0f);
+    const f32 room = row->rect.w > 0.0f ? (row->rect.w - 40.0f) / (f32)(count > 1 ? count - 1 : 1) - padding.left * 2.0f - 4.0f : 0.0f;  // for each name
     char target[FOLDER_PATH_MAX] = {0};
     for (u32 i = 0; i < count; ++i) {
         u32 start = i ? ends[i] : 0;
@@ -474,7 +476,7 @@ static void crumbs_build(UI_FILE_PICKER* picker) {
         UI_BOX* crumb = ui_box_make("##crumb", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         crumb->role = UI_ROLE_BUTTON;
         ui_control_height_set(crumb);
-        crumb->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
+        crumb->layout.padding = padding;
         crumb->style.background = ui_quiet_background(crumb);
         crumb->style.corner_radius = theme->corner_radius * 0.6f;
         crumb->style.text_color = i + 1 == count ? theme->text : theme->text_muted;
@@ -567,7 +569,7 @@ static void search_row_build(UI_FILE_PICKER* picker, const UI_FILE_PICKER_CONFIG
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.cross_align = UI_ALIGN_CENTER;
     row->layout.gap = theme->gap * 0.5f;
-    ui_part_icon(UI_ICON_SEARCH, "?", theme->text_muted, theme->font_size);
+    ui_part_icon(UI_ICON_SEARCH, "?", theme->text_muted, ui_size_or(theme->icon_size, theme->font_size));
     const u32 typed = ui_text_input("##search", picker->search, sizeof(picker->search));
     ui_accessible_name(ui_word("ui.search", "Search"));
     if (typed & UI_TEXT_INPUT_CHANGED) picker->cursor = picker->anchor = 0;
@@ -635,13 +637,14 @@ static void places_build(UI_FILE_PICKER* picker, const UI_FILE_SOURCE* source) {
         ui_control_height_set(row);
         row->layout.axis = UI_AXIS_X;
         row->layout.cross_align = UI_ALIGN_CENTER;
-        row->layout.gap = 8.0f;
-        row->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
+        row->layout.gap = ui_size_or(theme->gap_small, 8.0f);
+        row->layout.padding = ui_icon_row_padding(theme, 8.0f, 5.0f);
+        const f32 icon_size = ui_size_or(theme->icon_size, theme->font_size);
         row->size[UI_AXIS_X] = UI_GROW(1);
         row->style.background = is_here ? ui_selected_background() : ui_quiet_background(row);
         row->style.corner_radius = theme->corner_radius * 0.6f;
-        ui_part_icon(place_icon(place->kind), "-", theme->text_muted, theme->font_size);
-        name_fit(ui_part_text(name, (u32)strlen(name), theme->text, theme->font_size * 0.95f), PLACES_WIDTH - theme->font_size - 40.0f);
+        ui_part_icon(place_icon(place->kind), "-", theme->text_muted, icon_size);
+        name_fit(ui_part_text(name, (u32)strlen(name), theme->text, ui_text_normal(theme, 0.95f)), PLACES_WIDTH - icon_size - row->layout.gap - row->layout.padding.left * 2.0f - 16.0f);
         ui_box_end();
         if (ui_box_signal(row).clicked) chosen = place;
         ui_pop_id();
@@ -775,9 +778,12 @@ static E_UI_FILE_PICKER row_build(UI_FILE_PICKER* picker, const UI_FILE_PICKER_C
         box->size[UI_AXIS_X] = UI_FIT();
         ui_accessible_name(entry->name);
     }
-    ui_part_icon(is_folder ? UI_ICON_FOLDER : file_icon(entry->name), is_folder ? "/" : "-", is_folder ? theme->accent : theme->text_muted, theme->font_size);
-    UI_BOX* text = ui_part_text(entry->name, (u32)strlen(entry->name), entry->is_hidden ? theme->text_muted : theme->text, theme->font_size * 0.95f);
-    name_fit(text, picker->table.widths[0] - 28.0f - theme->font_size * (config->is_multiple && !is_folder ? 3.2f : 1.4f));
+    ui_part_icon(is_folder ? UI_ICON_FOLDER : file_icon(entry->name), is_folder ? "/" : "-", is_folder ? theme->accent : theme->text_muted, ui_size_or(theme->icon_size, theme->font_size));
+    UI_BOX* text = ui_part_text(entry->name, (u32)strlen(entry->name), entry->is_hidden ? theme->text_muted : theme->text, ui_text_normal(theme, 0.95f));
+    const b8 has_mark = config->is_multiple && !is_folder;
+    f32 used = 28.0f + theme->font_size * (has_mark ? 3.2f : 1.4f);
+    if (ui_theme_has_density(theme)) used = theme->control_padding.x * 2.0f + (theme->icon_size + theme->gap_small) * (has_mark ? 2.0f : 1.0f) + 8.0f;
+    name_fit(text, picker->table.widths[0] - used);
     ui_table_cell_end();
     if (column_count > 1) {
         char size[32] = {0}, time[64] = {0};
@@ -834,7 +840,8 @@ static E_UI_FILE_PICKER list_build(UI_FILE_PICKER* picker, const UI_FILE_PICKER_
     UI_TABLE_COLUMN columns[] = {{ui_word("ui.file_name", "Name"), 0.0f, true, UI_TEXT_ALIGN_START},
                                  {ui_word("ui.file_size", "Size"), 0.0f, true, UI_TEXT_ALIGN_END},
                                  {ui_word("ui.file_modified", "Modified"), 0.0f, true, UI_TEXT_ALIGN_START}};
-    const u32 column_count = width > 0.0f && width < COLUMNS_MIN_WIDTH ? 1 : 3;
+    const f32 columns_width = ui_theme_has_density(ui_theme_get()) ? picker->table.widths[1] + picker->table.widths[2] + NAME_MIN_WIDTH : COLUMNS_MIN_WIDTH;
+    const u32 column_count = width > 0.0f && width < columns_width ? 1 : 3;
     if (width > 0.0f && width != picker->table_width) {  // the names get what the others leave
         const f32 others = column_count > 1 ? picker->table.widths[1] + picker->table.widths[2] : 0.0f;
         picker->table.widths[0] = ui_clamp(width - others - 24.0f, 120.0f, 4000.0f);
@@ -960,7 +967,8 @@ E_UI_FILE_PICKER ui_file_picker(const char* label, UI_FILE_PICKER* picker, const
     if (!context) return UI_FILE_PICKER_NONE;
     if (!picker->is_started) {
         path_clean(picker->folder);
-        picker->table = (UI_TABLE_STATE){.widths = {260.0f, theme->font_size * 5.5f, theme->font_size * 10.0f}, .sort_column = FOLDER_SORT_NAME, .is_initialized = true};
+        const f32 more = theme->control_padding.x * 2.0f;  // the text in the cells is a bit larger, and has other room beside it
+        picker->table = (UI_TABLE_STATE){.widths = {260.0f, theme->font_size * 5.5f + more, theme->font_size * 10.0f + more}, .sort_column = FOLDER_SORT_NAME, .is_initialized = true};
         ui_file_picker_go(picker, picker->folder);
         picker->moves_cursor = config->kind != UI_FILE_PICKER_SAVE;
     }

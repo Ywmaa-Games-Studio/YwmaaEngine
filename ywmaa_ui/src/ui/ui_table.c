@@ -7,7 +7,11 @@
 #define TABLE_PADDING 4.0f         // of ui_scroll_begin, on the left
 
 static f32 row_height_get(void) { return ui_control_row_height((f32)(i32)(ui_theme_get()->font_size * TABLE_ROW_HEIGHT)); }
-static UI_EDGES cell_padding(void) { return (UI_EDGES){8.0f, 0.0f, 8.0f, 0.0f}; }
+static UI_EDGES cell_padding(void) {
+    UI_EDGES edges = ui_control_padding(ui_theme_get(), 8.0f, 0.0f);
+    edges.top = edges.bottom = 0.0f;  // rows have a height
+    return edges;
+}
 
 static void title_build(UI_TABLE_STATE* state, const UI_TABLE_COLUMN* column, u32 index, f32 height) {
     const UI_THEME* theme = ui_theme_get();
@@ -30,17 +34,17 @@ static void title_build(UI_TABLE_STATE* state, const UI_TABLE_COLUMN* column, u3
     if (column->can_sort) title->role = UI_ROLE_BUTTON;
     title->layout.axis = UI_AXIS_X;
     title->layout.cross_align = UI_ALIGN_CENTER;
-    title->layout.gap = 4.0f;
+    title->layout.gap = ui_size_or(theme->gap_small, 4.0f);
     title->layout.padding = cell_padding();
     title->size[UI_AXIS_X] = title->size[UI_AXIS_Y] = UI_GROW(1);
     if (column->can_sort) title->style.background = ui_quiet_background(title);
-    UI_BOX* text = ui_part_text(column->title ? column->title : "", column->title ? (u32)string_length(column->title) : 0, is_sorted ? theme->text : theme->text_muted, theme->font_size * 0.9f);
+    UI_BOX* text = ui_part_text(column->title ? column->title : "", column->title ? (u32)string_length(column->title) : 0, is_sorted ? theme->text : theme->text_muted, ui_text_small(theme, 0.9f));
     if (text) {
         text->size[UI_AXIS_X] = UI_GROW(1);
         text->style.text_max_lines = 1;
         text->style.text_align = column->text_align;
     }
-    if (is_sorted) ui_part_icon(state->is_descending ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_UP, state->is_descending ? "v" : "^", theme->accent, theme->font_size * 0.9f);
+    if (is_sorted) ui_part_icon(state->is_descending ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_UP, state->is_descending ? "v" : "^", theme->accent, ui_text_small(theme, 0.9f));
     ui_box_end();
     if (column->can_sort && ui_box_signal(title).clicked) {
         state->is_descending = is_sorted && !state->is_descending;
@@ -51,15 +55,16 @@ static void title_build(UI_TABLE_STATE* state, const UI_TABLE_COLUMN* column, u3
     UI_BOX* handle = ui_box_begin("##resize", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
     if (handle) {
         Vector2 moved;
+        const f32 size = ui_handle_size(theme, TABLE_HANDLE), least = size * 3.0f > TABLE_MIN_WIDTH ? size * 3.0f : TABLE_MIN_WIDTH;  // room for the title
         u32 drag = ui_box_drag(handle, 0, &moved);
         if (drag & UI_DRAG_STARTED) context->drag_start.w = state->widths[index];
-        if (drag) state->widths[index] = ui_clamp(context->drag_start.w + moved.x, TABLE_MIN_WIDTH, 4000.0f);
+        if (drag) state->widths[index] = ui_clamp(context->drag_start.w + moved.x, least, 4000.0f);
         cell->size[UI_AXIS_X] = UI_FIXED(state->widths[index]);
         handle->style.cursor = UI_CURSOR_RESIZE_HORIZONTAL;
         handle->layout.axis = UI_AXIS_X;
         handle->layout.main_align = UI_ALIGN_CENTER;
-        handle->layout.float_offset.x = state->widths[index] - TABLE_HANDLE * 0.5f;
-        handle->size[UI_AXIS_X] = UI_FIXED(TABLE_HANDLE);
+        handle->layout.float_offset.x = state->widths[index] - size * 0.5f;
+        handle->size[UI_AXIS_X] = UI_FIXED(size);
         handle->size[UI_AXIS_Y] = UI_FIXED(height);
         UI_BOX* line = ui_box_make(0, 0);
         line->size[UI_AXIS_X] = UI_FIXED(drag ? 3.0f : 1.0f);
@@ -166,7 +171,7 @@ UI_BOX* ui_table_cell_begin(void) {
     cell->aria = UI_ARIA_CELL;
     cell->layout.axis = UI_AXIS_X;
     cell->layout.cross_align = UI_ALIGN_CENTER;
-    cell->layout.gap = 6.0f;
+    cell->layout.gap = ui_size_or(ui_theme_get()->gap_small, 6.0f);
     cell->layout.padding = cell_padding();
     cell->size[UI_AXIS_X] = UI_FIXED(index < context->table_column_count ? context->table->widths[index] : 0.0f);
     cell->size[UI_AXIS_Y] = UI_GROW(1);
@@ -182,7 +187,7 @@ void ui_table_cell(const char* text) {
     UI_CONTEXT* context = ui_context_get_current();
     if (!text) text = "";
     if (!ui_table_cell_begin()) return;
-    UI_BOX* box = ui_part_text(text, (u32)string_length(text), theme->text, theme->font_size * 0.95f);
+    UI_BOX* box = ui_part_text(text, (u32)string_length(text), theme->text, ui_text_normal(theme, 0.95f));
     if (box) {
         u32 index = context->table_cell - 1;
         box->size[UI_AXIS_X] = UI_GROW(1);

@@ -58,7 +58,8 @@ static void resize_handle_update(UI_CONTEXT* context, const UI_WINDOW_CONFIG* co
 // Three rows of three cells over the window. The outer cells hold a box that can be dragged and reaches a bit
 // out of the window. Built like this, neither the engine's layout nor the browser needs to know the window's size.
 static void resize_handles_build(UI_CONTEXT* context, const UI_WINDOW_CONFIG* config, const UI_BOX* window) {
-    const f32 out = context->pointer.type == UI_POINTER_TYPE_TOUCH ? RESIZE_OUTSIDE_TOUCH : RESIZE_OUTSIDE;
+    const f32 least = context->pointer.type == UI_POINTER_TYPE_TOUCH ? RESIZE_OUTSIDE_TOUCH : RESIZE_OUTSIDE;
+    const f32 out = ui_handle_size(ui_theme_get(), RESIZE_INSIDE + least) - RESIZE_INSIDE;
     UI_BOX* cells = ui_box_begin("##resize", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
     if (!cells) return;
     cells->layout.axis = UI_AXIS_Y;
@@ -102,7 +103,9 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
     bar->layout.axis = UI_AXIS_X;
     bar->layout.cross_align = UI_ALIGN_CENTER;
     bar->layout.gap = theme->gap;
-    bar->layout.padding = ui_box_is_rtl(bar) ? (UI_EDGES){6.0f, 6.0f, theme->padding, 6.0f} : (UI_EDGES){theme->padding, 6.0f, 6.0f, 6.0f};
+    const f32 edge = ui_size_or(theme->gap_small * 0.5f, 6.0f);
+    bar->layout.padding = ui_box_is_rtl(bar) ? (UI_EDGES){edge, edge, theme->padding, edge} : (UI_EDGES){theme->padding, edge, edge, edge};
+    bar->size[UI_AXIS_Y].min = theme->icon_button_size;  // it is dragged
     bar->size[UI_AXIS_X] = UI_GROW(1);
     bar->style.background = theme->window_title_bg;
     bar->style.corner_radius = theme->corner_radius;
@@ -119,13 +122,7 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
     if (config->open) {
         UI_BOX* close = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | (config->is_tool ? 0 : UI_BOX_FLAG_FOCUSABLE));
         close->role = UI_ROLE_BUTTON;
-        close->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
-        close->style.background = ui_color_lerp(theme->button, theme->button_hot, close->hot_t);
-        close->style.corner_radius = theme->corner_radius * 0.6f;
-        close->style.text_color = theme->button_text;
-        close->style.font_size = theme->font_size * 0.9f;
-        ui_box_text_set(close, ui_icon(UI_ICON_X, "x"));
-        close->aria_label = ui_word("ui.close", "Close");
+        ui_close_button_style(close);
         if (ui_box_signal(close).clicked) *config->open = false;
     }
     ui_box_end();
@@ -291,10 +288,10 @@ static b8 toast_build(const UI_TOAST* toast, f32 alpha, f32 width) {
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius;
     box->style.shadow = theme->popup_shadow;
-    ui_part_icon(icons[kind], letters[kind], colors[kind], theme->font_size * 1.1f);
-    UI_BOX* text = ui_part_text(toast->text, (u32)string_length(toast->text), theme->button_text, theme->font_size * 0.95f);
+    ui_part_icon(icons[kind], letters[kind], colors[kind], ui_size_or(theme->icon_size, theme->font_size * 1.1f));
+    UI_BOX* text = ui_part_text(toast->text, (u32)string_length(toast->text), theme->button_text, ui_text_normal(theme, 0.95f));
     if (text) text->size[UI_AXIS_X] = UI_GROW(1);
-    ui_part_icon(UI_ICON_X, "x", theme->text_muted, theme->font_size * 0.9f);
+    ui_part_icon(UI_ICON_X, "x", theme->text_muted, ui_size_or(theme->icon_size, theme->font_size * 0.9f));
     ui_box_end();
     return ui_box_signal(box).clicked;
 }
@@ -346,7 +343,7 @@ b8 ui_system_title_bar(const UI_WINDOWS* windows, const char* title, b8 is_rtl) 
     UI_BOX* bar = ui_box_begin("##title_bar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
     bar->layout.axis = UI_AXIS_X;
     bar->layout.cross_align = UI_ALIGN_CENTER;
-    bar->layout.gap = 6.0f;
+    bar->layout.gap = ui_size_or(theme->gap_small, 6.0f);
     bar->layout.padding = (UI_EDGES){14.0f, 4.0f, 14.0f, 4.0f};
     bar->layout.direction = is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
     bar->size[UI_AXIS_X] = UI_GROW(1);
@@ -354,7 +351,7 @@ b8 ui_system_title_bar(const UI_WINDOWS* windows, const char* title, b8 is_rtl) 
     Vector2 point, moved;
     const u32 drag = ui_box_drag(bar, &point, &moved);
     if ((drag & UI_DRAG_HELD) && moved.x * moved.x + moved.y * moved.y > 4.0f) windows->move_begin(windows->user_data);
-    ui_part_text(title, (u32)string_length(title), theme->text, theme->font_size * 0.9f);
+    ui_part_text(title, (u32)string_length(title), theme->text, ui_text_normal(theme, 0.9f));
     UI_BOX* space = ui_box_make("##space", UI_BOX_FLAG_PASS_THROUGH);
     space->size[UI_AXIS_X] = UI_GROW(1);
     const b8 is_closed = ui_icon_button("##close", UI_ICON_X, "x");
@@ -372,10 +369,11 @@ void ui_system_edges(const UI_WINDOWS* windows, Vector2 size) {
         {"##edge_top_right", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NESW},
         {"##edge_bottom_left", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NESW},
     };
+    const f32 edge_size = ui_handle_size(ui_theme_get(), SYSTEM_EDGE * 2.0f) * 0.5f;  // all of it is inside the window
     ui_root_scope_begin();
     for (u32 i = 0; i < 8; ++i) {
         const u32 edges = places[i].edges;
-        const f32 thick = i < 4 ? SYSTEM_EDGE : SYSTEM_EDGE * 2.0f;
+        const f32 thick = i < 4 ? edge_size : edge_size * 2.0f;
         const b8 has_x = (edges & (UI_WINDOW_EDGE_LEFT | UI_WINDOW_EDGE_RIGHT)) != 0, has_y = (edges & (UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_BOTTOM)) != 0;
         UI_BOX* edge = ui_box_make(places[i].label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST);
         edge->layout.float_anchor = UI_FLOAT_WINDOW;

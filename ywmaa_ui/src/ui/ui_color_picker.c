@@ -242,6 +242,12 @@ static b8 handle_canvas_drag(UI_BOX* canvas, b8* dragging, Vector2* out_lp) {
     return changed;
 }
 
+// Of the square and the bars. Five of the colors below fit beside each other.
+static f32 panel_width(const UI_THEME* theme) {
+    const f32 swatches = theme->icon_button_size * 5.0f + theme->gap_small * 4.0f;
+    return swatches > 224.0f ? swatches : 224.0f;
+}
+
 b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha) {
     if (!color || !state) return false;
     const UI_THEME* theme = ui_theme_get();
@@ -259,10 +265,10 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     root->layout.gap = theme->gap * 0.75f;
     root->size[UI_AXIS_X] = UI_GROW(1);
 
-    const f32 panel_w = 224.0f;
+    const f32 panel_w = panel_width(theme);
     const f32 sv_h = 156.0f;
-    const f32 hue_h = 18.0f;
-    const f32 alpha_h = 16.0f;
+    const f32 hue_h = ui_size_or(theme->icon_button_size, 18.0f);
+    const f32 alpha_h = ui_size_or(theme->icon_button_size, 16.0f);
 
     //SV square: two layered gradients avoid 2-triangle diagonal interpolation artifacts.
     Color pure_hue = ui_color_hsv_to_rgb(state->h, 1.0f, 1.0f, 1.0f);
@@ -357,9 +363,10 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     UI_BOX* preview_row = ui_row_begin("##cp_preview_row");
     if (preview_row) preview_row->size[UI_AXIS_X] = UI_GROW(1);
     UI_PAINT_LIST* swatch_paint = ui_paint_list_begin(32);
-    draw_checkerboard(swatch_paint, 38.0f, 28.0f, 7.0f);
-    ui_paint_rect(swatch_paint, 0.0f, 0.0f, 38.0f, 28.0f, 0.0f, rgb_cur);
-    UI_BOX* swatch = ui_custom_canvas("##cp_swatch", ui_word("ui.selected_color", "Selected Color"), 38.0f, 28.0f, swatch_paint);
+    const f32 swatch_h = ui_size_or(theme->icon_button_size, 28.0f), swatch_w = swatch_h > 38.0f ? swatch_h : 38.0f;
+    draw_checkerboard(swatch_paint, swatch_w, swatch_h, swatch_h * 0.25f);
+    ui_paint_rect(swatch_paint, 0.0f, 0.0f, swatch_w, swatch_h, 0.0f, rgb_cur);
+    UI_BOX* swatch = ui_custom_canvas("##cp_swatch", ui_word("ui.selected_color", "Selected Color"), swatch_w, swatch_h, swatch_paint);
     if (swatch) {
         swatch->style.border_width = 1.0f;
         swatch->style.border_color = theme->panel_border;
@@ -472,7 +479,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     UI_BOX* swatch_row = ui_box_begin("##cp_presets", 0);
     if (swatch_row) {
         swatch_row->layout.axis = UI_AXIS_X;
-        swatch_row->layout.gap = 4.0f;
+        swatch_row->layout.gap = ui_size_or(theme->gap_small, 4.0f);
         swatch_row->layout.wrap = true;
         swatch_row->size[UI_AXIS_X] = UI_GROW(1);
         for (u32 i = 0; i < 10; ++i) {
@@ -482,7 +489,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
                 UI_SIGNAL sig = ui_box_signal(btn);
                 btn->role = UI_ROLE_BUTTON;
                 btn->aria_label = preset_names[i];
-                btn->size[UI_AXIS_X] = btn->size[UI_AXIS_Y] = UI_FIXED(theme->control_height > 40.0f ? 40.0f : ui_control_row_height(18.0f));
+                btn->size[UI_AXIS_X] = btn->size[UI_AXIS_Y] = UI_FIXED(ui_size_or(theme->icon_button_size, theme->control_height > 40.0f ? 40.0f : ui_control_row_height(18.0f)));
                 btn->style.background = presets[i];
                 btn->style.border_color = sig.hovered ? theme->accent : theme->panel_border;
                 btn->style.border_width = sig.hovered ? 2.0f : 1.0f;
@@ -508,7 +515,9 @@ b8 ui_color_picker_window(const char* title, Vector2* position, b8* open, Color*
 }
 
 b8 ui_color_picker_window_key(const char* key, const char* title, Vector2* position, b8* open, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha) {
+    const UI_THEME* theme = ui_theme_get();
     Vector2 size = {{{256.0f, 0.0f}}};
+    if (ui_theme_has_density(theme)) size.x = panel_width(theme) + theme->padding + (theme->padding > UI_SCROLLBAR_PADDING ? theme->padding : UI_SCROLLBAR_PADDING) + (theme->border_width + 1.0f) * 2.0f;
     if (!ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.key = key, .position = position, .size = &size, .open = open})) return false;
     b8 changed = ui_color_picker("##picker", color, state, show_alpha);
     ui_window_end();

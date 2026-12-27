@@ -157,6 +157,7 @@ Needs the connection of step 7. The game stays a program of its own, so a crash 
 
 ### 14. Compact and Touch
 Uses the density of [adaptive UI](roadmap-apps.md) (step 9 of the apps), and makes the editor better on the desktop too.
+- **Ready:** `ui_theme_density_set` and the sizes in `UI_THEME`, which all widgets, windows, docking tabs and splitters use ([UISystem.md](UISystem.md#density-compact-and-touch)). What is left are the panes' own sizes, the setting and the theme. `touch_sizes_check` in `test/ui_pictures/screens.c` can check the panes as it does the widgets.
 - **Now:** the editor has the UI's default theme, with rows as high as their text. The panes have many sizes of their own, such as 16x18 units for the arrows and 20x18 for the eye in the Scene Tree: too small for a finger, while text of 18 is large for a mouse.
 - **Scope:** all sizes in the editor's panes come from the density. Settings get Auto, Compact and Touch; Auto is Touch on phones and tablets, and Compact on PCs. A theme for the editor, apart from the default one of games.
 - **Files:** `editor_settings.{h,c}`, `editor.c`, all `panel_*.c`, picture tests of the panes.

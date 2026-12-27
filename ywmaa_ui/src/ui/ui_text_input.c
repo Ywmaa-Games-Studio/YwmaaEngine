@@ -336,7 +336,7 @@ static void input_style(UI_BOX* box) {
     box->role = UI_ROLE_TEXT_INPUT;
     ui_control_height_set(box);
     box->size[UI_AXIS_X] = UI_GROW(1);
-    box->layout.padding = (UI_EDGES){theme->padding * 0.75f, theme->padding * 0.5f, theme->padding * 0.75f, theme->padding * 0.5f};
+    box->layout.padding = ui_control_padding(theme, theme->padding * 0.75f, theme->padding * 0.5f);
     box->style.background = theme->input;
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius;

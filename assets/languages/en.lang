@@ -39,6 +39,7 @@ general.dropped.other = {count} files dropped:
 general.windows = Windows
 general.notes = Notes
 general.widgets = Widgets
+general.density = Density
 general.gestures = Gestures
 general.color_picker = Color picker
 general.inspector = Inspector

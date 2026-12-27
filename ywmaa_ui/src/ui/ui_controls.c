@@ -53,17 +53,37 @@ Color ui_selected_background(void) {
     return color;
 }
 
+void ui_icon_button_size_set(UI_BOX* box, f32 padding_x, f32 padding_y, f32 font_size) {
+    const UI_THEME* theme = ui_theme_get();
+    box->style.font_size = ui_size_or(theme->icon_size, font_size);
+    if (theme->icon_button_size > 0.0f) {
+        box->size[UI_AXIS_X] = box->size[UI_AXIS_Y] = UI_FIXED(theme->icon_button_size);
+        box->style.text_align = UI_TEXT_ALIGN_CENTER;
+    } else {
+        box->layout.padding = (UI_EDGES){padding_x, padding_y, padding_x, padding_y};
+    }
+}
+
+void ui_close_button_style(UI_BOX* box) {
+    const UI_THEME* theme = ui_theme_get();
+    ui_icon_button_size_set(box, 8.0f, 2.0f, theme->font_size * 0.9f);
+    box->style.background = ui_color_lerp(theme->button, theme->button_hot, box->hot_t);
+    box->style.corner_radius = theme->corner_radius * 0.6f;
+    box->style.text_color = theme->button_text;
+    ui_box_text_set(box, ui_icon(UI_ICON_X, "x"));
+    box->aria_label = ui_word("ui.close", "Close");
+}
+
 b8 ui_icon_button(const char* label, const char* icon, const char* letter) {
     const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE);
     if (!box) return false;
     box->role = UI_ROLE_BUTTON;
     box->aria = UI_ARIA_HIDDEN;
-    box->layout.padding = (UI_EDGES){6.0f, 2.0f, 6.0f, 2.0f};
+    ui_icon_button_size_set(box, 6.0f, 2.0f, theme->font_size);
     box->style.background = ui_quiet_background(box);
     box->style.corner_radius = theme->corner_radius * 0.6f;
     box->style.text_color = theme->text;
-    box->style.font_size = theme->font_size;
     ui_box_text_set(box, ui_icon(icon, letter));
     return ui_box_signal(box).clicked;
 }
@@ -79,7 +99,7 @@ static UI_BOX* choice_begin(const char* key, UI_SIGNAL* out_signal) {
     ui_control_height_set(row);
     row->layout.axis = UI_AXIS_X;
     row->layout.cross_align = UI_ALIGN_CENTER;
-    row->layout.gap = 8.0f;
+    row->layout.gap = ui_size_or(theme->gap_small, 8.0f);
     row->style.corner_radius = theme->corner_radius * 0.6f;
     return row;
 }
@@ -106,7 +126,7 @@ b8 ui_radio_key(const char* key, const char* label, i32* value, i32 option) {
     row->aria = UI_ARIA_RADIO;
     row->aria_state = UI_ARIA_CAN_CHECK | (*value == option ? UI_ARIA_CHECKED : 0);
 
-    f32 size = (f32)(i32)(theme->font_size * 1.05f), dot = size * 0.5f * on;
+    f32 size = ui_size_or(theme->icon_size, (f32)(i32)(theme->font_size * 1.05f)), dot = size * 0.5f * on;
     UI_BOX* circle = ui_box_begin("##circle", 0);
     circle->size[UI_AXIS_X] = circle->size[UI_AXIS_Y] = UI_FIXED(size);
     circle->layout.main_align = circle->layout.cross_align = UI_ALIGN_CENTER;
@@ -138,7 +158,7 @@ b8 ui_switch_key(const char* key, const char* label, b8* value) {
     row->aria = UI_ARIA_SWITCH;
     row->aria_state = UI_ARIA_CAN_CHECK | (*value ? UI_ARIA_CHECKED : 0);
 
-    const f32 width = 34.0f, height = 20.0f, inset = 3.0f, knob_size = height - inset * 2.0f;
+    const f32 height = ui_size_or(theme->icon_size, 20.0f), width = (f32)(i32)(height * 1.7f), inset = (f32)(i32)(height * 0.15f), knob_size = height - inset * 2.0f;
     UI_BOX* track = ui_box_begin("##track", 0);
     track->size[UI_AXIS_X] = UI_FIXED(width);
     track->size[UI_AXIS_Y] = UI_FIXED(height);
@@ -260,7 +280,7 @@ void ui_separator(const char* text) {
     row->layout.gap = theme->gap;
     if (in_grid) row->layout.column_span = UI_COLUMN_SPAN_ALL;
     row->size[UI_AXIS_X] = UI_GROW(1);
-    ui_part_text(text, length, theme->text_muted, theme->font_size * 0.88f);
+    ui_part_text(text, length, theme->text_muted, ui_text_small(theme, 0.88f));
     separator_line(false, false);
     ui_box_end();
 }
@@ -285,8 +305,8 @@ b8 ui_collapsible_begin_key(const char* key, const char* label, b8* open) {
     header->aria_state = UI_ARIA_CAN_EXPAND | (*open ? UI_ARIA_EXPANDED : 0);
     header->layout.axis = UI_AXIS_X;
     header->layout.cross_align = UI_ALIGN_CENTER;
-    header->layout.gap = 6.0f;
-    header->layout.padding = (UI_EDGES){8.0f, 4.0f, 8.0f, 4.0f};
+    header->layout.gap = ui_size_or(theme->gap_small, 6.0f);
+    header->layout.padding = ui_control_padding(theme, 8.0f, 4.0f);
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->style.background = ui_color_lerp(ui_color_lerp(theme->button, theme->button_hot, header->hot_t), theme->button_active, header->active_t);
     header->style.corner_radius = theme->corner_radius;
@@ -304,7 +324,8 @@ b8 ui_collapsible_begin_key(const char* key, const char* label, b8* open) {
     UI_BOX* content = ui_box_begin("##content", 0);
     content->layout.axis = UI_AXIS_Y;
     content->layout.gap = theme->gap;
-    content->layout.padding = (UI_EDGES){is_rtl ? 0.0f : theme->padding, 0.0f, is_rtl ? theme->padding : 0.0f, theme->gap * 0.5f};
+    const f32 indent = ui_size_or(theme->indent, theme->padding);
+    content->layout.padding = (UI_EDGES){is_rtl ? 0.0f : indent, 0.0f, is_rtl ? indent : 0.0f, theme->gap * 0.5f};
     content->size[UI_AXIS_X] = UI_GROW(1);
     return true;
 }

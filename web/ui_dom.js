@@ -104,7 +104,7 @@ Module['uiDom'] = (function () {
 .ui-link:focus-visible { outline: 2px solid var(--ui-focus-ring); }
 .ui-number:not(:focus) { cursor: ew-resize; touch-action: pan-y; }
 .ui-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; }
-.ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); color-scheme: var(--ui-color-scheme, dark); cursor: pointer; }
+.ui-checkbox input[type="checkbox"] { all: revert; margin: 0; flex-shrink: 0; width: var(--ui-mark, 16px); height: var(--ui-mark, 16px); accent-color: var(--ui-accent); color-scheme: var(--ui-color-scheme, dark); cursor: pointer; }
 .ui-slider { all: revert; margin: 0; color-scheme: var(--ui-color-scheme, dark); accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
 .ui-box::-webkit-scrollbar { width: 8px; height: 8px; }
 .ui-box::-webkit-scrollbar-corner { background: transparent; }

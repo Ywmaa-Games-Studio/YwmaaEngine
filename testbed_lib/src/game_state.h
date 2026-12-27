@@ -24,6 +24,7 @@
 #include "game_system.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
+#include "game_density.h"
 #include "game_gestures.h"
 #include "game_notes.h"
 #include "game_widgets.h"
@@ -87,6 +88,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_NOTES_STATE notes;
     GAME_WIDGETS_STATE widgets;
     GAME_GESTURES_STATE gestures;
+    GAME_DENSITY_STATE density;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif
     GAME_SYSTEM_STATE system;

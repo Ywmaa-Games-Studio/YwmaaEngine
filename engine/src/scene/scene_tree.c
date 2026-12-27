@@ -535,6 +535,10 @@ RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, EN
     return scene_sync_instance_get(&tree->state->sync, tree, entity);
 }
 
+void scene_tree_material_preview(SCENE_TREE* tree, ENTITY_HANDLE entity, yname slot, ASSET_ID material) {
+    scene_sync_material_preview(&tree->state->sync, tree, entity, slot, material);
+}
+
 ENTITY_HANDLE scene_tree_entity_from_instance(const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance) {
     return scene_sync_entity_from_instance(&tree->state->sync, tree, instance);
 }
@@ -560,6 +564,7 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .properties = builtin_properties.point_light, .drop = component_changed, .changed = component_changed);
     REGISTER(camera, "Camera", CAMERA_COMP, .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
     REGISTER(sky, "Sky", SKY_COMP, .properties = builtin_properties.sky);
+    REGISTER(mesh_materials, "MeshMaterials", MESH_MATERIALS_COMP, .properties = builtin_properties.mesh_materials, .drop = component_changed, .changed = component_changed);
 #undef REGISTER
     return true;
 }

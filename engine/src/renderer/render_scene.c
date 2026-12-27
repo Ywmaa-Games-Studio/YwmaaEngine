@@ -78,6 +78,11 @@ typedef struct RENDER_SCENE_ANIMATION {
     u64 batch;  // of skinning, that the last pose went into
 } RENDER_SCENE_ANIMATION;
 
+typedef struct INSTANCE_MATERIAL {
+    yname slot;
+    MATERIAL_HANDLE material;
+} INSTANCE_MATERIAL;
+
 typedef struct RENDER_SCENE_INSTANCE_SLOT {
     u32 generation;
     b8 active;
@@ -91,6 +96,9 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
     Transform transform;
     MODEL_HANDLE model;
     MATERIAL_HANDLE override_material;
+    // Go before that one. 0 if there are none.
+    INSTANCE_MATERIAL* materials;
+    u32 material_count;
     // MODEL.number of what the rest is for, or 0.
     u64 shown_model;
     // One per part of the model, 0 for those that no skeleton moves. The array is 0 if there are none.
@@ -298,10 +306,31 @@ static void instance_override_set(RENDER_SCENE_INSTANCE_SLOT* slot, b8 has_gpu) 
     material_release(old);
 }
 
+static void instance_materials_free(INSTANCE_MATERIAL* materials, u32 count) {
+    for (u32 i = 0; i < count; ++i) material_release(materials[i].material);
+    if (materials) yfree(materials);
+}
+
+static MATERIAL* part_material_get(const RENDER_SCENE_INSTANCE_SLOT* slot, const MODEL_PART* part) {
+    MATERIAL_HANDLE other = slot->override_material;
+    for (u32 i = 0; i < slot->material_count; ++i) {
+        if (slot->materials[i].slot == part->material_slot) other = slot->materials[i].material;
+    }
+    if (asset_handle_is_set(other.asset)) {
+        // Until it is loaded, the part keeps its own.
+        MATERIAL* material = material_get(other);
+        if (material || asset_system_state_get(other.asset) == ASSET_STATE_FAILED) return material;
+    }
+    return material_get(part->material);
+}
+
 static void instance_free(RENDER_SCENE_INSTANCE_SLOT* slot) {
     instance_parts_free(slot);
     model_release(slot->model);
     material_release(slot->override_material);
+    instance_materials_free(slot->materials, slot->material_count);
+    slot->materials = 0;
+    slot->material_count = 0;
     slot->model = (MODEL_HANDLE){0};
     slot->override_material = (MATERIAL_HANDLE){0};
     slot->active = false;
@@ -665,6 +694,23 @@ b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDE
     }
     scene->objects_dirty = true;
     instance_override_set(slot, scene->attach_gpu);
+    return true;
+}
+
+b8 render_scene_instance_materials_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const RENDER_MATERIAL_SLOT* slots, u32 count) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) return false;
+    if (!count && !slot->material_count) return true;
+    INSTANCE_MATERIAL* materials = count ? yallocate_aligned(sizeof(INSTANCE_MATERIAL) * count, 8, MEMORY_TAG_SCENE) : 0;
+    for (u32 i = 0; i < count; ++i) {
+        const b8 has_any = scene->attach_gpu && slots[i].material_name && slots[i].material_name[0];
+        materials[i] = (INSTANCE_MATERIAL){slots[i].slot, has_any ? material_acquire(slots[i].material_name) : (MATERIAL_HANDLE){0}};
+    }
+    // Last, so that those in both stay loaded.
+    instance_materials_free(slot->materials, slot->material_count);
+    slot->materials = materials;
+    slot->material_count = count;
+    scene->objects_dirty = true;
     return true;
 }
 
@@ -1282,12 +1328,7 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
             const MODEL_PART* part = &model->parts[j];
             draw.geometry = slot->posed && slot->posed[j] ? slot->posed[j] : part->geometry;
             if (!draw.geometry) continue;
-            draw.material = material_get(part->material);
-            // The first part gets another material. Until that is loaded it keeps its own.
-            if (j == 0 && asset_handle_is_set(slot->override_material.asset)) {
-                MATERIAL* override = material_get(slot->override_material);
-                if (override || asset_system_state_get(slot->override_material.asset) == ASSET_STATE_FAILED) draw.material = override;
-            }
+            draw.material = part_material_get(slot, part);
             object_push(scene, &draw);
         }
         slot->object_count = scene->objects.count - slot->first_object;

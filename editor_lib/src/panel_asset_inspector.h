@@ -7,6 +7,7 @@
 #include <assets/asset_registry.h>
 #include <core/ytext.h>
 #include <io/vfs.h>
+#include <scene/yworld.h>
 #include <systems/asset_system.h>
 
 struct EDITOR;
@@ -91,6 +92,8 @@ typedef struct ASSET_SLOT {
     const char* none;   // what no asset is called, a literal
     b8 is_mixed;
     b8 is_readonly;
+    ENTITY_HANDLE shown_on;  // while a material is dragged over the field: the entity that shows it, or none
+    yname shown_slot;        // only this part of it, or YNAME_NONE
 } ASSET_SLOT;
 /** @returns True when another one was chosen. */
 b8 editor_asset_slot_build(struct EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id);

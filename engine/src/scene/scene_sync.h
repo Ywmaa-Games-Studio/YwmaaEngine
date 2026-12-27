@@ -9,6 +9,7 @@ typedef struct SCENE_SYNC {
     // What entities have in the RENDER_SCENE, as components so that it goes when they go. Not for files.
     COMPONENT_ID render_mesh_instance;
     COMPONENT_ID render_point_light;
+    COMPONENT_ID render_materials;  // A tag: its MeshMaterials were seen. Sparse, so that it is in no file.
     ENTITY_HANDLE sun;
     RENDER_LIGHT_HANDLE sun_light;
     ENTITY_HANDLE active_camera;
@@ -23,5 +24,6 @@ b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree);
 void scene_sync_destroy(SCENE_SYNC* sync);
 // Between moving the entities and clearing the dirty tag.
 void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree);
+void scene_sync_material_preview(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, yname slot, ASSET_ID material);
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity);
 ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance);

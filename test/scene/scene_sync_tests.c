@@ -64,6 +64,24 @@ static u8 meshes(void) {
     scene_tree_update(tree);
     expect_to_be_true(strcmp(shown(tree, scene, fox)->resource, RENDER_SCENE_BOX_RESOURCE_NAME) == 0);
     expect_to_be_true(shown(tree, scene, fox)->is_hidden && strcmp(shown(tree, scene, fox)->material, "fur") == 0);
+
+    // For one part of the model. Only when they change.
+    MESH_MATERIALS_COMP materials = {.slots = {.count = 1, .items = {{yname_create("mat:Fur"), MOCK_MATERIAL}}}};
+    yworld_add(world, fox, tree->mesh_materials, &materials);
+    expect_should_be(2, calls_of_update(tree, scene));  // Its materials and its matrix.
+    expect_to_be_true(strcmp(shown(tree, scene, fox)->slots, "mat:Fur=fur;") == 0);
+    yworld_add(world, fox, tree->dirty, 0);
+    expect_should_be(2, calls_of_update(tree, scene));
+    // Shown for a while, without a change to the entity.
+    scene_tree_material_preview(tree, fox, yname_create("mat:Eye"), MOCK_MATERIAL);
+    expect_to_be_true(strcmp(shown(tree, scene, fox)->slots, "mat:Fur=fur;mat:Eye=fur;") == 0);
+    scene_tree_material_preview(tree, fox, YNAME_NONE, MOCK_MATERIAL);
+    expect_to_be_true(!shown(tree, scene, fox)->slots[0]);
+    scene_tree_material_preview(tree, fox, YNAME_NONE, ASSET_ID_NONE);
+    expect_to_be_true(strcmp(shown(tree, scene, fox)->slots, "mat:Fur=fur;") == 0 && strcmp(shown(tree, scene, fox)->material, "fur") == 0);
+    yworld_remove(world, fox, tree->mesh_materials);
+    scene_tree_update(tree);
+    expect_to_be_true(!shown(tree, scene, fox)->slots[0]);
     expect_should_be(3, scene->instance_count);
 
     // A copy of a component has an instance of its own.

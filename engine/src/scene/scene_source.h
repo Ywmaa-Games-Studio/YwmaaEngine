@@ -205,6 +205,10 @@ SCENE_PLACE scene_place_find(SCENE_DOCUMENT* document, const SCENE_ENTITY_COMP* 
 // ---- Spawning ----
 
 // Calls the function for each ENTITY_HANDLE in a struct.
+// scene_file.c, for scene_copy.c: the entities and everything below them as a scene, whose first entity is an empty one above
+// them. `root`: of the scene they are in. The scene stays as it is. 0 without memory. Free it with yfree.
+char* scene_entities_write(SCENE_TREE* tree, ENTITY_HANDLE root, const ENTITY_HANDLE* entities, u32 count, u64* out_length);
+
 void scene_handles_visit(const YSTRUCT_DESC* desc, void* structure, void (*function)(ENTITY_HANDLE* handle, void* context), void* context);
 // The same for one property, whose value can be anywhere.
 void scene_handles_visit_value(const YPROPERTY_DESC* property, void* value, void (*function)(ENTITY_HANDLE* handle, void* context), void* context);

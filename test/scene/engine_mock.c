@@ -39,7 +39,7 @@ struct ASSET_REGISTRY* resource_system_registry(void) {
 
 b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_info) {
     (void)registry;
-    *out_info = (ASSET_INFO){.id = id, .file_id = id, .key = "", .cooked_path = ""};
+    *out_info = (ASSET_INFO){.id = id, .key = "", .cooked_path = ""};
     if (asset_id_equal(id, MOCK_MODEL)) {
         out_info->type = ASSET_TYPE_MODEL;
         out_info->path = "res://models/fox.glb";
@@ -149,6 +149,17 @@ b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDE
     MOCK_INSTANCE* instance = instance_change(scene, handle);
     if (!instance) return false;
     snprintf(instance->material, sizeof(instance->material), "%s", material_name);
+    return true;
+}
+
+b8 render_scene_instance_materials_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const RENDER_MATERIAL_SLOT* slots, u32 count) {
+    MOCK_INSTANCE* instance = instance_change(scene, handle);
+    if (!instance) return false;
+    instance->slots[0] = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const size_t length = strlen(instance->slots);
+        snprintf(instance->slots + length, sizeof(instance->slots) - length, "%s=%s;", yname_string(slots[i].slot), slots[i].material_name);
+    }
     return true;
 }
 

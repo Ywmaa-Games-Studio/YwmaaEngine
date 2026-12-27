@@ -148,6 +148,18 @@ void panel_asset_browser_show(EDITOR* editor, const char* path) {
     engine_request_redraw();
 }
 
+void panel_asset_browser_seen(EDITOR* editor) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    const u32 count = editor_assets_selected_count(editor);
+    if (!count) return;
+    const char* path = editor->assets.selected[count - 1];
+    char folder[VFS_PATH_MAX];
+    editor_assets_folder_of(path, folder);
+    if (!state->search[0] && !state->filter && strcmp(folder, state->folder) != 0) panel_asset_browser_folder_open(editor, folder);
+    snprintf(state->scroll_to, sizeof(state->scroll_to), "%s", path);
+    state->is_old = true;
+}
+
 void panel_asset_browser_moved(EDITOR* editor, const char* from, const char* to) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     const u64 length = strlen(from);
@@ -646,7 +658,7 @@ typedef struct ACTIONS {
     char open_folder[VFS_PATH_MAX];
     char drop_folder[VFS_PATH_MAX];
     char add[VFS_PATH_MAX];  // to the scene
-    b8 renames, deletes, makes_folder, asks_twins;
+    b8 copies, pastes, duplicates, renames, deletes, makes_folder, asks_twins;
 } ACTIONS;
 
 static void path_build(EDITOR* editor, ACTIONS* actions) {
@@ -869,6 +881,12 @@ static void rename_build(EDITOR* editor) {
     panel_asset_browser_rename_commit(editor, name);
 }
 
+// Not entities, which would go into the scene.
+static b8 can_paste(const EDITOR* editor) {
+    const EDITOR_CLIPBOARD* clipboard = &editor->clipboard;
+    return clipboard->files && darray_length(clipboard->files) && editor_can_paste(editor);
+}
+
 static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const ASSET_ROW* row, ACTIONS* actions) {
     if (!ui_context_menu_begin("##asset_menu", box)) return;
     const u32 count = editor_assets_selected_count(editor);
@@ -884,6 +902,9 @@ static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const 
     }
     if (ui_menu_item_ex("Copy Path", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY})) platform_clipboard_set_text(path, (u32)strlen(path));
     ui_separator(0);
+    if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILES, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) actions->copies = true;
+    if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste(editor)})) actions->pastes = true;
+    if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) actions->duplicates = true;
     if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = !is_one || !is_changeable})) actions->renames = true;
     if (ui_menu_item_ex("Delete...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = !is_changeable})) actions->deletes = true;
     ui_separator(0);
@@ -1016,6 +1037,7 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
     if (!state->search[0] && !state->filter && folder_target(editor, column, state->folder)) memcpy(actions->drop_folder, state->folder, sizeof(state->folder));
     if (ui_context_menu_begin("##assets_menu", column)) {
         if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !can_change(editor, state->folder)})) actions->makes_folder = true;
+        if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste(editor)})) actions->pastes = true;
         ui_menu_end();
     }
 }
@@ -1045,6 +1067,9 @@ void panel_asset_browser_build(EDITOR* editor) {
     if (actions.drop_folder[0]) panel_asset_browser_move_dragged(editor, actions.drop_folder);
     if (actions.add[0]) editor_scene_add(editor, actions.add, editor->scene_root);
     if (actions.makes_folder) panel_asset_browser_folder_new(editor);
+    if (actions.copies) editor_copy(editor);
+    if (actions.pastes) editor_paste(editor);
+    if (actions.duplicates) editor_duplicate(editor);
     if (actions.renames) panel_asset_browser_rename_begin(editor);
     if (actions.deletes) panel_asset_browser_delete_ask(editor);
     if (actions.asks_twins) panel_asset_browser_twins_ask(editor);

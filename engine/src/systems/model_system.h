@@ -21,6 +21,8 @@ typedef struct MODEL_PART {
     /** @brief The vertices and indices are only there for parts that a skeleton moves. */
     GEOMETRY_CONFIG config;
     MATERIAL_HANDLE material;
+    /** @brief What the model calls the material, "mat:Fur" as in the .import file. Several parts can have the same. YNAME_NONE: it has no name. */
+    yname material_slot;
 } MODEL_PART;
 
 typedef struct MODEL {

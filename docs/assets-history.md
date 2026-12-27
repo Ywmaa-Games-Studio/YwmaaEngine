@@ -206,4 +206,5 @@ For the editor's [Asset Browser](editor-history.md#asset-browser-and-import-sett
 - `asset_files_move` moves files and folders with their `.import` files, so IDs and references stay. The paths beside IDs in other files are corrected. Nothing is replaced, and if something fails, what was moved goes back.
 - `asset_files_users` says what uses files from outside of them, and `asset_files_remove` puts them into the system's trash.
 - **In a model's `[sub_asset_overrides]`** a material can be written as `@ext(1)`, with its ID, so it can move too. A path still works.
+- `asset_files_copy` copies files and folders with their `.import` files. The copies get their own IDs right away, and either all files are copied or none.
 - `asset_system_look` looks for changes on a worker thread, and `asset_system_import` cooks one asset there.

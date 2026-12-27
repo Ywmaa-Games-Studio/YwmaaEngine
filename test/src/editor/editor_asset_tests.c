@@ -33,6 +33,7 @@
 #define MAIN "res://scenes/main.y_scene"
 #define LAMP "res://scenes/lamp.y_scene"
 #define CRATE "res://models/crate.obj"
+#define HOUSE "res://models/house.obj"
 #define RED "res://materials/red.y_material"
 
 static const char main_text[] =
@@ -152,6 +153,8 @@ static void end(TEST_ASSETS* test) {
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
+    editor_clipboard_destroy(editor);
+    editor_materials_destroy(&editor->materials);
     editor_scenes_clear(editor);
     ui_context_destroy(&test->ui);
     yfree(editor);
@@ -549,11 +552,251 @@ static u8 twins_get_own_ids(void) {
     return true;
 }
 
+// A box whose upper side is another material.
+static b8 house_write(void) {
+    static const char text[] =
+        "mtllib house.mtl\nv -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nusemtl Stone\n"
+        "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\nusemtl Roof\nf 4 7 3\nf 4 8 7\n";
+    if (!text_write(HOUSE, text) || !text_write("res://models/house.mtl", "newmtl Stone\nKd 1 1 1\nnewmtl Roof\nKd 1 0 0\n")) return false;
+    asset_registry_scan(resource_system_registry(), true, 0);
+    return asset_system_import(id_of(HOUSE), false);
+}
+
+static u8 parts_get_materials(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN) && house_write());
+    work_wait();
+    SCENE_TREE* tree = editor->scene_tree;
+    const ENTITY_HANDLE crate = named(editor, "Crate");
+    const yname roof = yname_create("mat:Roof"), stone = yname_create("mat:Stone");
+    ((MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->mesh = id_of(HOUSE);
+    scene_tree_update(tree);
+    const EDITOR_MATERIAL_SLOT* slots;
+    expect_should_be(2, editor_materials_slots(editor, id_of(HOUSE), &slots));
+    expect_to_be_true(slots[0].slot == roof && strcmp(slots[1].name, "Stone") == 0);
+    expect_should_be(1, editor_materials_slots(editor, id_of(CRATE), &slots));
+    expect_should_be(0, editor_materials_slots(editor, SCENE_BOX_MESH, &slots));
+
+    // From above it is the roof, from below the stone.
+    Camera camera = camera_create();
+    camera_position_set(&camera, (Vector3){{{0.2f, 10.0f, 0.1f}}});
+    camera_rotation_euler_set(&camera, (Vector3){{{deg_to_rad(-89.0f), 0.0f, 0.0f}}});
+    camera_lens_set(&camera, deg_to_rad(60.0f), 0.05f, 1000.0f);
+    EDITOR_VIEW view = editor_view_create(&camera, (Vector2){{{800.0f, 600.0f}}});
+    EDITOR_PLACE place = editor_place_find(editor, &view, (Vector2){{{400.0f, 300.0f}}}, false);
+    expect_to_be_true(entity_handle_equals(place.entity, crate) && editor_materials_slot_at(editor, &place) == roof);
+    drag(editor, RED);
+    expect_to_be_true(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, Vector3_zero()));
+    expect_to_be_true(asset_id_equal(editor_materials_get(editor, crate, roof), id_of(RED)) && !asset_id_is_valid(editor_materials_get(editor, crate, stone)));
+    expect_to_be_false(asset_id_is_valid(((const MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->material_override));
+    camera_position_set(&camera, (Vector3){{{0.2f, -10.0f, 0.1f}}});
+    camera_rotation_euler_set(&camera, (Vector3){{{deg_to_rad(89.0f), 0.0f, 0.0f}}});
+    view = editor_view_create(&camera, (Vector2){{{800.0f, 600.0f}}});
+    place = editor_place_find(editor, &view, (Vector2){{{400.0f, 300.0f}}}, false);
+    expect_to_be_true(editor_materials_slot_at(editor, &place) == stone);
+    expect_to_be_true(editor_materials_set(editor, crate, stone, id_of(RED)));
+    expect_should_be(2, ((const MESH_MATERIALS_COMP*)yworld_get(tree->world, crate, tree->mesh_materials))->slots.count);
+    // Each is one step, and the last one takes the component along.
+    expect_to_be_true(editor_undo(editor) && editor_undo(editor) && !yworld_has(tree->world, crate, tree->mesh_materials));
+    expect_to_be_true(editor_redo(editor) && editor_redo(editor));
+    expect_to_be_true(editor_materials_set(editor, crate, roof, ASSET_ID_NONE) && asset_id_is_valid(editor_materials_get(editor, crate, stone)));
+    expect_to_be_true(editor_materials_set(editor, crate, stone, ASSET_ID_NONE) && !yworld_has(tree->world, crate, tree->mesh_materials));
+    expect_to_be_true(editor_undo(editor));
+
+    // It is in the file, and nothing that is only for showing.
+    expect_to_be_true(editor_scene_save(editor) && text_has(MAIN, "MeshMaterials = { slots = [{ material = @ext(") && text_has(MAIN, "slot = \"mat:Stone\"") && !text_has(MAIN, "Render"));
+    // The Inspector shows it with the mesh.
+    editor_selection_set(editor, crate);
+    frame(&test);
+    frame(&test);
+
+    // All of it.
+    drag(editor, RED);
+    expect_to_be_true(editor_assets_drop(editor, crate, ENTITY_HANDLE_INVALID, 0, Vector3_zero()));
+    expect_to_be_true(!yworld_has(tree->world, crate, tree->mesh_materials) && asset_id_equal(((const MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->material_override, id_of(RED)));
+    expect_to_be_true(editor_undo(editor) && asset_id_is_valid(editor_materials_get(editor, crate, stone)));
+    end(&test);
+    return true;
+}
+
+static u8 drags_are_shown(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    EDITOR_PREVIEW* preview = &editor->preview;
+    expect_to_be_true(editor_scene_open(editor, MAIN) && asset_system_import(id_of(CRATE), false));
+    work_wait();
+    const u32 count = entity_count(editor);
+    // A scene, a material that has no place, and a model. The two are beside each other as they will be.
+    drag(editor, LAMP);
+    editor_assets_select(editor, LAMP);
+    char* others[] = {string_duplicate(RED), string_duplicate(CRATE)};
+    for (u32 i = 0; i < 2; ++i) darray_push(editor->assets.dragged, others[i]);
+    editor->assets.is_dragging = editor->assets.has_place = true;
+    editor->assets.place = (EDITOR_PLACE){.position = {{{3.0f, 0.0f, 2.0f}}}, .normal = {{{0.0f, 1.0f, 0.0f}}}, .room = 10.0f};
+    editor->assets.sideways = (Vector3){{{1.0f, 0.0f, 0.0f}}};
+    editor_preview_update(editor);
+    expect_to_be_true(preview->tree && !preview->is_hidden && darray_length(preview->roots) == 3 && !entity_handle_is_valid(preview->roots[1]));
+    expect_to_be_true(darray_length(preview->meshes) == 1 && darray_length(preview->lamps) == 1);
+    SCENE_TREE* tree = preview->tree;
+    const Vector3 lamp = ((const TRANSFORM_COMP*)yworld_get(tree->world, preview->roots[0], tree->transform))->position;
+    const Vector3 crate = ((const TRANSFORM_COMP*)yworld_get(tree->world, preview->roots[2], tree->transform))->position;
+    expect_to_be_true(lamp.x == 3.0f && crate.y == 1.0f && crate.x > 4.0f);
+    // The scene knows nothing of it.
+    expect_to_be_true(entity_count(editor) == count && !editor_scene_is_unsaved(editor));
+    // Outside of the Viewport it is dark, and still there.
+    editor->assets.has_place = false;
+    editor_preview_update(editor);
+    const POINT_LIGHT_COMP* light = yworld_get(tree->world, preview->lamps[0].entity, tree->point_light);
+    expect_to_be_true(preview->tree == tree && light->color.r == 0.0f && ((const MESH_INSTANCE_COMP*)yworld_get(tree->world, preview->meshes[0], tree->mesh_instance))->is_hidden);
+    editor->assets.has_place = true;
+    editor_preview_update(editor);
+    light = yworld_get(tree->world, preview->lamps[0].entity, tree->point_light);
+    expect_to_be_true(light->color.r > 0.0f && !((const MESH_INSTANCE_COMP*)yworld_get(tree->world, preview->meshes[0], tree->mesh_instance))->is_hidden);
+    // Dropped, it is where it was shown.
+    expect_to_be_true(editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &editor->assets.place, editor->assets.sideways) || entity_count(editor) == count + 2);
+    const TRANSFORM_COMP* dropped = yworld_get(editor->scene_tree->world, editor->selection.primary, editor->scene_tree->transform);
+    expect_to_be_true(Vector3_compare(dropped->position, crate, 0.0001f));
+    editor->assets.is_dragging = editor->assets.has_place = false;
+    for (u32 i = 0; i < 4; ++i) editor_preview_update(editor);
+    expect_to_be_true(!preview->tree && !preview->roots);
+    // Still there when the scene is opened again.
+    const u32 dropped_count = entity_count(editor);
+    expect_to_be_true(editor_scene_save(editor) && editor_scene_open(editor, LAMP) && editor_scene_open(editor, MAIN) && entity_count(editor) == dropped_count);
+    const ENTITY_HANDLE again = named(editor, "crate");
+    const MESH_INSTANCE_COMP* mesh = entity_handle_is_valid(again) ? yworld_get(editor->scene_tree->world, again, editor->scene_tree->mesh_instance) : 0;
+    expect_to_be_true(mesh && asset_id_equal(mesh->mesh, id_of(CRATE)));
+    // Another scene in the middle of it.
+    editor->assets.is_dragging = editor->assets.has_place = true;
+    editor_preview_material(editor, named(editor, "Crate"), YNAME_NONE, id_of(RED));
+    editor_preview_update(editor);
+    expect_to_be_true(preview->tree && entity_handle_is_valid(preview->shown.entity) && editor_scene_open(editor, LAMP) && !preview->tree && !entity_handle_is_valid(preview->shown.entity));
+    end(&test);
+    return true;
+}
+
+static const char* name_at(const EDITOR* editor, ENTITY_HANDLE entity) {
+    const NAME_COMP* name = yworld_get(editor->scene_tree->world, entity, editor->scene_tree->name);
+    return name ? yname_string(name->name) : "";
+}
+
+static b8 order_is(const EDITOR* editor, ENTITY_HANDLE parent, const char* expected) {
+    char names[512] = "";
+    const SCENE_TREE* tree = editor->scene_tree;
+    const HIERARCHY_COMP* links = yworld_get(tree->world, parent, tree->hierarchy);
+    for (ENTITY_HANDLE entity = links ? links->first_child : ENTITY_HANDLE_INVALID; entity_handle_is_valid(entity);
+         entity = ((const HIERARCHY_COMP*)yworld_get(tree->world, entity, tree->hierarchy))->next_sibling) {
+        const u64 length = strlen(names);
+        snprintf(names + length, sizeof(names) - length, "%s%s", length ? "," : "", name_at(editor, entity));
+    }
+    if (strcmp(names, expected) == 0) return true;
+    PRINT_ERROR("The order is %s, and not %s.", names, expected);
+    return false;
+}
+
+static u8 entities_are_copied(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN) && !editor_can_copy(editor) && !editor_can_paste(editor) && !editor_can_duplicate(editor));
+    const ENTITY_HANDLE root = editor->scene_root;
+    // Each right behind the first one, with names that are free.
+    editor_selection_set(editor, named(editor, "Crate"));
+    editor_selection_add(editor, named(editor, "Lamp"));
+    expect_to_be_true(editor_duplicate(editor) && order_is(editor, root, "Lamp,Lamp 2,Crate,Crate 2"));
+    expect_to_be_true(editor->selection.count == 2 && strcmp(name_at(editor, editor->selection.entities[1]), "Crate 2") == 0);
+    expect_to_be_true(editor_duplicate(editor) && order_is(editor, root, "Lamp,Lamp 2,Lamp 3,Crate,Crate 2,Crate 3"));
+    expect_to_be_true(editor_undo(editor) && editor_undo(editor) && order_is(editor, root, "Lamp,Crate") && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(editor_redo(editor) && order_is(editor, root, "Lamp,Lamp 2,Crate,Crate 2") && editor_undo(editor));
+    // The scene itself has no place for a second one. What is selected below it has.
+    editor_selection_set(editor, root);
+    expect_to_be_true(!editor_can_duplicate(editor) && !editor_can_cut(editor) && editor_can_copy(editor));
+    editor_selection_add(editor, named(editor, "Lamp"));
+    expect_to_be_true(editor_duplicate(editor) && order_is(editor, root, "Lamp,Lamp 2,Crate") && editor_undo(editor));
+
+    // Cut has its own step, and the name is free again.
+    editor_selection_set(editor, named(editor, "Lamp"));
+    expect_to_be_true(editor_cut(editor) && order_is(editor, root, "Crate") && strcmp(yundo_undo_label(editor->undo_journal), "Cut") == 0);
+    expect_to_be_true(editor_paste(editor) && order_is(editor, root, "Crate,Lamp"));
+    // Below another one.
+    expect_to_be_true(editor_paste_below(editor, named(editor, "Crate")) && order_is(editor, named(editor, "Crate"), "Lamp"));
+    // Beside what is selected.
+    editor_selection_set(editor, named(editor, "Crate"));
+    expect_to_be_true(editor_paste(editor) && order_is(editor, root, "Crate,Lamp 2,Lamp"));
+    expect_to_be_true(editor_undo(editor) && editor_undo(editor) && editor_undo(editor) && editor_undo(editor) && order_is(editor, root, "Lamp,Crate"));
+
+    // Into another scene. There the lamp would be in itself, but not the crate.
+    editor_selection_set(editor, named(editor, "Lamp"));
+    expect_to_be_true(editor_copy(editor) && editor_scene_open(editor, LAMP));
+    expect_to_be_false(editor_paste(editor));
+    expect_to_be_true(entity_count(editor) == 1 && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    editor_selection_set(editor, named(editor, "Crate"));
+    expect_to_be_true(editor_copy(editor) && editor_scene_open(editor, LAMP) && editor_paste(editor));
+    expect_to_be_true(order_is(editor, editor->scene_root, "Crate") && editor_scene_save(editor) && text_has(LAMP, "crate.obj"));
+
+    // In a running game a scene has no first entity that belongs to the editor, and can be there twice.
+    const ENTITY_HANDLE first = editor->scene_root;
+    char second_name[64];
+    snprintf(second_name, sizeof(second_name), "%s 2", name_at(editor, first));
+    editor->scene_root = ENTITY_HANDLE_INVALID;
+    editor->owns_scene = false;
+    editor_selection_set(editor, first);
+    expect_to_be_true(editor_duplicate(editor) && entity_count(editor) == 4 && strcmp(name_at(editor, editor->selection.entities[0]), second_name) == 0);
+    expect_to_be_true(editor_undo(editor) && entity_count(editor) == 2);
+    editor->scene_root = first;
+    editor->owns_scene = true;
+    end(&test);
+    return true;
+}
+
+static u8 files_are_copied(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    panel_asset_browser_reset(state);
+    editor_assets_select(editor, RED);
+    expect_to_be_true(editor_can_copy(editor) && !editor_can_cut(editor) && editor_duplicate(editor));
+    expect_to_be_true(editor_assets_is_selected(editor, "res://materials/red 2.y_material") && strcmp(state->folder, "res://materials") == 0);
+    expect_to_be_true(editor_duplicate(editor) && editor_assets_is_selected(editor, "res://materials/red 3.y_material"));
+    expect_to_be_false(asset_id_equal(id_of(RED), id_of("res://materials/red 2.y_material")));
+    // Into another folder, twice, and a model with its .mtl file.
+    editor_assets_select(editor, RED);
+    editor_assets_select_add(editor, CRATE);
+    expect_to_be_true(editor_copy(editor));
+    editor_assets_select_clear(editor);
+    panel_asset_browser_folder_open(editor, "res://scenes");
+    expect_to_be_true(editor_paste(editor) && filesystem_exists("res://scenes/red.y_material") && filesystem_exists("res://scenes/crate.mtl"));
+    expect_to_be_true(editor_paste(editor) && filesystem_exists("res://scenes/red 2.y_material") && filesystem_exists("res://scenes/crate 2.obj") && !filesystem_exists("res://scenes/crate 2.mtl"));
+    expect_to_be_true(filesystem_exists(CRATE) && editor_assets_selected_count(editor) == 2);
+    ASSET_CONFLICT conflict;
+    expect_to_be_false(asset_registry_conflict_at(resource_system_registry(), 0, &conflict));
+    // A folder, and not into itself.
+    editor_assets_select(editor, "res://materials");
+    expect_to_be_true(editor_duplicate(editor) && filesystem_exists("res://materials 2/red 3.y_material") && editor_copy(editor));
+    panel_asset_browser_folder_open(editor, "res://materials 2");
+    expect_to_be_false(editor_paste(editor));
+    // What was copied last counts, and it knows where the files went.
+    editor_assets_select(editor, RED);
+    expect_to_be_true(editor_copy(editor) && editor_assets_move(editor, &(ASSET_MOVE){RED, "res://red.y_material"}, 1));
+    panel_asset_browser_folder_open(editor, "res://models");
+    expect_to_be_true(editor_paste(editor) && filesystem_exists("res://models/red.y_material"));
+    end(&test);
+    return true;
+}
+
 void editor_asset_register_tests(void) {
     test_manager_register_test(folders_are_shown, "Asset Browser: folders, files, search and filters, without what is ignored");
     test_manager_register_test(open_scenes_follow_files, "Asset Browser: files are renamed and moved while the open scene uses them");
     test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");
     test_manager_register_test(assets_are_dropped, "Asset Browser: scenes, models and materials are dropped into the scene, with undo");
+    test_manager_register_test(parts_get_materials, "Editor materials: each part of a model can have its own");
+    test_manager_register_test(drags_are_shown, "Editor preview: what is dragged is shown, and isn't in the scene");
+    test_manager_register_test(entities_are_copied, "Editor clipboard: entities are copied, cut, pasted and duplicated, also into another scene");
+    test_manager_register_test(files_are_copied, "Editor clipboard: files are copied and get their own IDs");
     test_manager_register_test(twins_get_own_ids, "Asset Browser: copies get their own IDs, and what uses an asset is said before it is deleted");
 }
 #endif  // YUI_YWMAA

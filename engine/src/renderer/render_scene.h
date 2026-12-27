@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/yname.h"
 #include "defines.h"
 #include "math/math_types.h"
 
@@ -93,8 +94,15 @@ YAPI b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_I
 YAPI b8 render_scene_instance_matrix_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* matrix);
 YAPI b8 render_scene_instance_transform_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform* out_transform);
 YAPI b8 render_scene_instance_visible_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, b8 visible);
-/** @brief Another material for the first part of the model. @param material_name See material_acquire() in systems/material_system.h. */
+/** @brief Another material for all of the model, apart from what render_scene_instance_materials_set() says. "" or 0: its own ones. @param material_name See material_acquire() in systems/material_system.h. */
 YAPI b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* material_name);
+/** @brief A material of the model, by what the model calls it (MODEL_PART.material_slot), and what loads the one that is used instead. */
+typedef struct RENDER_MATERIAL_SLOT {
+    yname slot;
+    const char* material_name;
+} RENDER_MATERIAL_SLOT;
+/** @brief Other materials for single parts of the model, instead of those that were set before. What the model doesn't have is ignored. */
+YAPI b8 render_scene_instance_materials_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const RENDER_MATERIAL_SLOT* slots, u32 count);
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_find(const struct RENDER_SCENE* scene, const char* name);
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* scene);
 /** @brief Whether a grey box stands where a model is still loading, as soon as its size is known. On at first. For all scenes. */

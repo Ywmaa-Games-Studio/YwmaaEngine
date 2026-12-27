@@ -366,6 +366,8 @@ static void primitive_make(COOK* cook, const ASSET_DOC_PRIMITIVE* source, const 
     if (vertex_skin) footprint->gpu_skinning_bytes += sizeof(SKIN_SOURCE_VERTEX) * (u64)vertex_count;
     const char* material = source->material != ASSET_DOC_NONE ? cook->materials[source->material] : "default";
     out->material = bytes_add(bytes, material, strlen(material) + 1);
+    const char* slot = source->material != ASSET_DOC_NONE ? cook->model->doc->materials[source->material].key : "";
+    out->slot = bytes_add(bytes, slot, strlen(slot) + 1);
     if (vertices) yfree(vertices);
     if (vertex_skin) yfree(vertex_skin);
     if (skin) yfree(skin);

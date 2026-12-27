@@ -26,12 +26,12 @@
 
 //START Errors
 // What the engine writes to the log is the best reason there is.
-static void error_begin(EDITOR* editor) {
+void editor_error_begin(EDITOR* editor) {
     editor->scene_io.error[0] = 0;
     editor->console.first_error[0] = 0;
 }
 
-static b8 error_end(EDITOR* editor, const char* what) {
+b8 editor_error_end(EDITOR* editor, const char* what) {
     const char* reason = editor->console.first_error[0] ? editor->console.first_error : "The console may say why.";
     snprintf(editor->scene_io.error, sizeof(editor->scene_io.error), "%s %.380s", what, reason);
     ui_toast(UI_TOAST_ERROR, editor->scene_io.error, 10.0f);
@@ -78,7 +78,7 @@ static void file_add(const char* path, void* user) {
 }
 
 // Adds what is new. What isn't used anymore stays until another scene is opened.
-static void files_update(EDITOR* editor) {
+void editor_scene_files_update(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (editor->is_embedded) return;
     if (io->path[0]) file_add(io->path, io);
@@ -194,6 +194,14 @@ char* editor_scene_text(EDITOR* editor, u64* out_length) {
     return editor->scene_tree && entity_handle_is_valid(editor->scene_root) ? scene_file_write(editor->scene_tree, editor->scene_root, out_length) : 0;
 }
 
+b8 editor_scene_can_be_saved(EDITOR* editor) {
+    if (!editor->owns_scene) return true;
+    u64 length = 0;
+    char* text = editor_scene_text(editor, &length);
+    if (text) yfree(text);
+    return text != 0;
+}
+
 void editor_scene_io_destroy(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     files_clear(io);
@@ -291,33 +299,33 @@ static void scene_became(EDITOR* editor, const char* path, b8 is_touched) {
     io->is_asking = io->is_asking_disk = io->saves_after_disk = false;
     io->hash = file_hash(io->path);
     files_clear(io);
-    files_update(editor);
+    editor_scene_files_update(editor);
     editor_title_update(editor);
 }
 
 b8 editor_scene_open(EDITOR* editor, const char* path) {
-    error_begin(editor);
+    editor_error_begin(editor);
     char name[VFS_PATH_MAX];
     snprintf(name, sizeof(name), "%s", path);  // it can be scene_io.path
     if (!scene_replace(editor, KIND_FILE, name, 0, 0, false)) {
         char what[VFS_PATH_MAX + 64];
         snprintf(what, sizeof(what), "The scene '%s' couldn't be opened.", file_name(name));
-        return error_end(editor, what);
+        return editor_error_end(editor, what);
     }
     scene_became(editor, name, false);
     return true;
 }
 
 b8 editor_scene_new(EDITOR* editor) {
-    error_begin(editor);
-    if (!scene_replace(editor, KIND_EMPTY, 0, 0, 0, false)) return error_end(editor, "A new scene couldn't be made.");
+    editor_error_begin(editor);
+    if (!scene_replace(editor, KIND_EMPTY, 0, 0, 0, false)) return editor_error_end(editor, "A new scene couldn't be made.");
     scene_became(editor, "", false);
     return true;
 }
 
 b8 editor_scene_inherit(EDITOR* editor, const char* path) {
-    error_begin(editor);
-    if (!scene_replace(editor, KIND_INHERITED, path, 0, 0, false)) return error_end(editor, "The scene can't be the base of a new one.");
+    editor_error_begin(editor);
+    if (!scene_replace(editor, KIND_INHERITED, path, 0, 0, false)) return editor_error_end(editor, "The scene can't be the base of a new one.");
     scene_became(editor, "", true);
     return true;
 }
@@ -326,17 +334,17 @@ b8 editor_scene_reload(EDITOR* editor, b8 from_file) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (!editor->scene_tree || !editor->owns_scene) return false;
     editor_edits_finish(editor);
-    error_begin(editor);
+    editor_error_begin(editor);
     from_file = from_file && io->path[0];
     // Also gives new entities the IDs that they are found by.
     u64 length = 0;
     char* text = editor_scene_text(editor, &length);
-    if (!text) return error_end(editor, "The scene couldn't be loaded again.");
+    if (!text) return editor_error_end(editor, "The scene couldn't be loaded again.");
     const b8 is_unsaved = !from_file && editor_scene_is_unsaved(editor);
     const u64 hash = io->hash;
     const b8 ok = scene_replace(editor, from_file ? KIND_FILE : KIND_TEXT, io->path, text, length, true);
     yfree(text);
-    if (!ok) return error_end(editor, "The scene couldn't be loaded again.");
+    if (!ok) return editor_error_end(editor, "The scene couldn't be loaded again.");
     scene_became(editor, io->path, is_unsaved);
     // Whether the file on disk is still the one that this scene is from is another question.
     if (!from_file) io->hash = hash;
@@ -353,7 +361,7 @@ b8 editor_scene_save_as(EDITOR* editor, const char* wanted_path) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (editor->is_embedded || !editor->owns_scene || !editor->scene_tree) return false;
     editor_edits_finish(editor);
-    error_begin(editor);
+    editor_error_begin(editor);
     char path[VFS_PATH_MAX];
     const u64 length = strlen(wanted_path), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
     const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDITOR_SCENE_ENDING) == 0;
@@ -372,14 +380,14 @@ b8 editor_scene_save_as(EDITOR* editor, const char* wanted_path) {
         if (is_elsewhere) scene_file_id_set(tree, editor->scene_root, id);
         char what[VFS_PATH_MAX + 64];
         snprintf(what, sizeof(what), "'%s' wasn't saved, and the file is as it was.", file_name(path));
-        return error_end(editor, what);
+        return editor_error_end(editor, what);
     }
     snprintf(io->path, sizeof(io->path), "%s", path);
     io->is_touched = false;
     io->hash = file_hash(path);
     yundo_saved_set(editor->undo_journal);
     registry_update(editor, path);
-    files_update(editor);
+    editor_scene_files_update(editor);
     file_accept(editor, path);
     editor_title_update(editor);
     PRINT_INFO("Saved '%s'.", path);
@@ -403,20 +411,14 @@ b8 editor_scene_add(EDITOR* editor, const char* path, ENTITY_HANDLE parent) {
 b8 editor_scene_add_at(EDITOR* editor, const char* path, ENTITY_HANDLE parent, ENTITY_HANDLE before, const Vector3* position) {
     if (!editor->scene_tree || !editor->scene_undo) return false;
     editor_edits_finish(editor);
-    error_begin(editor);
+    editor_error_begin(editor);
     SCENE_TREE* tree = editor->scene_tree;
     if (!yworld_is_alive(tree->world, parent)) parent = editor->scene_root;
     const ENTITY_HANDLE added = scene_file_load(tree, path, parent);
-    if (!entity_handle_is_valid(added)) return error_end(editor, "The scene couldn't be added.");
-    // Nothing that can't be saved, such as a scene in itself. A game's scene is saved by nobody.
-    if (editor->owns_scene) {
-        u64 length = 0;
-        char* text = editor_scene_text(editor, &length);
-        if (!text) {
-            yworld_despawn(tree->world, added);
-            return error_end(editor, "The scene couldn't be added.");
-        }
-        yfree(text);
+    if (!entity_handle_is_valid(added)) return editor_error_end(editor, "The scene couldn't be added.");
+    if (!editor_scene_can_be_saved(editor)) {
+        yworld_despawn(tree->world, added);
+        return editor_error_end(editor, "The scene couldn't be added.");
     }
     TRANSFORM_COMP* transform = position ? yworld_get(tree->world, added, tree->transform) : 0;
     if (transform) {
@@ -430,7 +432,7 @@ b8 editor_scene_add_at(EDITOR* editor, const char* path, ENTITY_HANDLE parent, E
     if (yworld_is_alive(tree->world, before) && yworld_is_alive(tree->world, parent)) scene_undo_parent_set_before(editor->scene_undo, added, parent, before);
     yundo_group_end(editor->undo_journal);
     editor_selection_set(editor, added);
-    files_update(editor);
+    editor_scene_files_update(editor);
     return true;
 }
 
@@ -439,26 +441,26 @@ b8 editor_scene_branch_save(EDITOR* editor, ENTITY_HANDLE entity, const char* wa
     SCENE_TREE* tree = editor->scene_tree;
     if (!tree || editor->is_embedded || !yworld_is_alive(tree->world, entity) || entity_handle_equals(entity, editor->scene_root)) return false;
     editor_edits_finish(editor);
-    error_begin(editor);
+    editor_error_begin(editor);
     char path[VFS_PATH_MAX];
     const u64 length = strlen(wanted_path), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
     const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDITOR_SCENE_ENDING) == 0;
     snprintf(path, sizeof(path), "%s%s", wanted_path, has_ending ? "" : EDITOR_SCENE_ENDING);
     if (strings_equal(path, io->path)) {
         PRINT_ERROR("'%s' is the scene that is open.", path);
-        return error_end(editor, "The entity wasn't saved.");
+        return editor_error_end(editor, "The entity wasn't saved.");
     }
     if (asset_id_is_valid(scene_file_id_get(tree, entity))) {
         PRINT_ERROR("The entity comes from a scene of its own already. Open that one to save it under another name.");
-        return error_end(editor, "The entity wasn't saved.");
+        return editor_error_end(editor, "The entity wasn't saved.");
     }
     ASSET_INFO info;
     if (resource_system_registry() && asset_registry_find(resource_system_registry(), path, "", &info)) scene_file_id_set(tree, entity, info.id);
-    if (!scene_file_save(tree, entity, path, 0)) return error_end(editor, "The entity wasn't saved.");
+    if (!scene_file_save(tree, entity, path, 0)) return editor_error_end(editor, "The entity wasn't saved.");
     // The other scene stays a file, whatever is undone.
     io->is_touched = true;
     registry_update(editor, path);
-    files_update(editor);
+    editor_scene_files_update(editor);
     ui_toast(UI_TOAST_SUCCESS, "The entity is a scene now. Save this one too, so that it refers to it.", 0.0f);
     return true;
 }

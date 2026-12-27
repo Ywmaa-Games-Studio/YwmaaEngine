@@ -19,6 +19,7 @@ typedef struct MOCK_INSTANCE {
     b8 is_hidden;
     char resource[32];
     char material[32];
+    char slots[64];  // "<slot>=<material>;" of each.
     char name[32];
     Matrice4 matrix;
 } MOCK_INSTANCE;

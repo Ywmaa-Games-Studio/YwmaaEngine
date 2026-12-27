@@ -27,7 +27,7 @@ typedef struct ASSET_SCAN ASSET_SCAN;
 /** @brief A file, or a part of a model. The texts and dependencies stay valid until asset_registry_old_free(), also after another scan. */
 typedef struct ASSET_INFO {
     ASSET_ID id;
-    /** @brief For a part, the ID of the file it is in. */
+    /** @brief For a part, the ID of the file it is in. ASSET_ID_NONE for a file. */
     ASSET_ID file_id;
     E_ASSET_TYPE type;
     /** @brief "res://models/fox.glb", also for its parts. */

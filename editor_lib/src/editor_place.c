@@ -134,7 +134,7 @@ static Vector3 vertex_get(const GEOMETRY_CONFIG* geometry, u32 index) {
 }
 
 // Both in the space of the model.
-static f32 triangles_hit(const PLACE_MODEL* model, const RAY* ray, f32 nearest, Vector3 out_triangle[3]) {
+static f32 triangles_hit(const PLACE_MODEL* model, const RAY* ray, f32 nearest, Vector3 out_triangle[3], yname* out_slot) {
     f32 found = -1.0f;
     for (u32 g = 0; model->geometries && g < darray_length(model->geometries); ++g) {
         const GEOMETRY_CONFIG* geometry = &model->geometries[g];
@@ -152,6 +152,7 @@ static f32 triangles_hit(const PLACE_MODEL* model, const RAY* ray, f32 nearest, 
             out_triangle[0] = a;
             out_triangle[1] = b;
             out_triangle[2] = c;
+            *out_slot = geometry->material_slot;
         }
     }
     return found;
@@ -180,6 +181,7 @@ EDITOR_PLACE editor_place_find(EDITOR* editor, const EDITOR_VIEW* view, Vector2 
             f32 hit = box_hit(&inside, &model->box, &side);
             if (!(hit >= 0.0f && hit < nearest)) continue;  // also what has no size
             Vector3 normal;
+            yname slot = YNAME_NONE;
             if (asset_id_equal(model->id, SCENE_BOX_MESH)) {
                 if (hit == 0.0f) continue;  // the camera is in it
                 // As a plane, so that it is right for boxes that are longer than wide.
@@ -188,7 +190,7 @@ EDITOR_PLACE editor_place_find(EDITOR* editor, const EDITOR_VIEW* view, Vector2 
             } else {
                 Vector3 triangle[3];
                 triangles_load(model);
-                hit = triangles_hit(model, &inside, nearest, triangle);
+                hit = triangles_hit(model, &inside, nearest, triangle, &slot);
                 if (hit <= 0.0f) continue;
                 for (u32 corner = 0; corner < 3; ++corner) triangle[corner] = Vector3_transform(triangle[corner], worlds[i].matrix);
                 normal = Vector3_cross(Vector3_sub(triangle[1], triangle[0]), Vector3_sub(triangle[2], triangle[0]));
@@ -199,6 +201,7 @@ EDITOR_PLACE editor_place_find(EDITOR* editor, const EDITOR_VIEW* view, Vector2 
             nearest = hit;
             place.normal = normal;
             place.entity = query.entities[i];
+            place.slot = slot;
         }
     }
     if (nearest == INFINITY) {

@@ -72,6 +72,7 @@ static void* model_finish(ASSET_LOAD* load, void* old_value) {
             model->box.max.elements[axis] = i ? YMAX(model->box.max.elements[axis], high) : high;
         }
         part->material = material_acquire(part->config.material_name);
+        part->material_slot = part->config.material_slot;
         if (part->config.skin_vertices && model->skeleton) continue;
         if (has_gpu) {
             part->geometry = geometry_system_create(&part->config);

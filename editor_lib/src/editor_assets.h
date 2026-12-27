@@ -20,6 +20,7 @@ typedef struct EDITOR_PLACE {
     Vector3 normal;
     ENTITY_HANDLE entity;  // whose mesh it is, or none: the ground, or somewhere in front of the camera
     f32 room;              // from the camera to it
+    yname slot;            // the material of the model that this part of it has, "mat:Fur", or YNAME_NONE
 } EDITOR_PLACE;
 
 typedef struct EDITOR_ASSETS {
@@ -41,6 +42,7 @@ typedef struct EDITOR_ASSETS {
     // Shown in the Viewport in this frame.
     b8 has_place;
     EDITOR_PLACE place;
+    Vector3 sideways;  // see editor_assets_drop
 } EDITOR_ASSETS;
 
 void editor_assets_init(struct EDITOR* editor);
@@ -80,10 +82,14 @@ b8 editor_assets_dragged_fits_scene(const struct EDITOR* editor);
  * @brief Puts what was dragged into the scene, as one step for undo.
  * @param parent Of scenes and models. The one that gets a material.
  * @param before The sibling after them, or none.
- * @param place Can be 0: then they are where their parent is. Materials go to its entity.
+ * @param place Can be 0: then they are where their parent is. Materials go to its entity, and only for its slot if that has one.
  * @param sideways The direction in which several of them are next to each other.
  */
 b8 editor_assets_drop(struct EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before, const EDITOR_PLACE* place, Vector3 sideways);
+/** @brief Scenes and models have a place in the scene, other assets don't. */
+b8 editor_assets_is_placed(E_ASSET_TYPE type);
+/** @brief Where the next one of the dragged ones is, in the world. @param way How far aside, 0 before the first one. */
+Vector3 editor_assets_place_next(struct EDITOR* editor, const ASSET_INFO* asset, const EDITOR_PLACE* place, Vector3 sideways, f32* way);
 //END Dragging
 
 //START Places

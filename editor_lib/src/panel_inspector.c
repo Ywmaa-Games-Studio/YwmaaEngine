@@ -720,7 +720,8 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
         case YPROPERTY_TYPE_ASSET_ID: {
             ASSET_ID id = *(const ASSET_ID*)first_val;
             const ASSET_SLOT slot = {
-                .key = "##asset_slot", .label = label, .type = (E_ASSET_TYPE)prop->asset_type, .has_box = prop->asset_type == 0 || prop->asset_type == ASSET_TYPE_MODEL, .none = "(None)", .is_mixed = is_mixed, .is_readonly = readonly};
+                .key = "##asset_slot", .label = label, .type = (E_ASSET_TYPE)prop->asset_type, .has_box = prop->asset_type == 0 || prop->asset_type == ASSET_TYPE_MODEL, .none = "(None)", .is_mixed = is_mixed, .is_readonly = readonly,
+                .shown_on = path->comp_id == editor->scene_tree->mesh_instance && editor->selection.count == 1 ? editor->selection.entities[0] : ENTITY_HANDLE_INVALID};
             if (editor_asset_slot_build(editor, &slot, &id)) apply_subvalue(editor, path, prop, &id, sizeof(ASSET_ID), label, false);
         } break;
 
@@ -1034,6 +1035,92 @@ static void unknown_name_add(const char* component, const char* field, void* use
     snprintf(names->text + length, sizeof(names->text) - length, "%s%s%s%s", names->count++ ? ", " : "", component, field ? "." : "", field ? field : "");
 }
 
+// Whether the Inspector shows a type with this one, and not by itself.
+static b8 is_with_mesh(const EDITOR* editor, COMPONENT_ID component) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    if (component != tree->mesh_materials) return false;
+    for (u32 i = 0; i < editor->selection.count; ++i) if (!yworld_has(tree->world, editor->selection.entities[i], tree->mesh_instance)) return false;
+    return true;
+}
+
+static void material_row_build(EDITOR* editor, yname slot, const char* name, b8 is_missing) {
+    const EDITOR_SELECTION* selection = &editor->selection;
+    ASSET_ID material = editor_materials_get(editor, selection->entities[0], slot);
+    b8 is_mixed = false;
+    for (u32 i = 1; i < selection->count; ++i) is_mixed = is_mixed || !asset_id_equal(editor_materials_get(editor, selection->entities[i], slot), material);
+    ui_push_id_u64(slot);
+    UI_BOX* row = ui_row_begin("##material_row");
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    row->layout.gap = 6.0f;
+    UI_BOX* label = ui_label(name);
+    label->size[UI_AXIS_X] = UI_FIXED(96.0f);
+    label->style.font_size = 13.0f;
+    label->style.text_max_lines = 1;
+    if (is_missing) label->style.text_color = ui_theme_get()->text_muted;
+    ui_tooltip(is_missing ? "The model has no material with this name anymore" : name);
+    const ASSET_SLOT field = {.key = "##material", .label = name, .type = ASSET_TYPE_MATERIAL, .none = "(As in the Model)", .is_mixed = is_mixed,
+                              .shown_on = selection->count == 1 ? selection->entities[0] : ENTITY_HANDLE_INVALID, .shown_slot = slot};
+    if (editor_asset_slot_build(editor, &field, &material)) {
+        yundo_group_begin(editor->undo_journal, "Material");
+        for (u32 i = 0; i < selection->count; ++i) editor_materials_set(editor, selection->entities[i], slot, material);
+        yundo_group_end(editor->undo_journal);
+    }
+    ui_row_end();
+    ui_pop_id();
+}
+
+// One for each material that the model has. True if all of them have to go back to those of the scene that the entity comes from.
+static b8 materials_build(EDITOR* editor) {
+    SCENE_TREE* tree = editor->scene_tree;
+    const EDITOR_SELECTION* selection = &editor->selection;
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, selection->entities[0], tree->mesh_instance);
+    const EDITOR_MATERIAL_SLOT* slots;
+    const u32 count = editor_materials_slots(editor, mesh->mesh, &slots);
+    b8 has_other = false, reverts = false;
+    E_SCENE_OVERRIDE override = SCENE_OVERRIDE_NONE;
+    for (u32 i = 0; i < selection->count; ++i) {
+        const MESH_INSTANCE_COMP* other = yworld_get(tree->world, selection->entities[i], tree->mesh_instance);
+        has_other = has_other || yworld_has(tree->world, selection->entities[i], tree->mesh_materials);
+        if (!asset_id_equal(other->mesh, mesh->mesh)) return false;  // their parts are different ones
+        if (!editor->owns_scene || override != SCENE_OVERRIDE_NONE) continue;
+        override = scene_component_override_get(tree, editor->scene_root, selection->entities[i], tree->mesh_materials, 0);
+    }
+    // With a single one, the field above is for it.
+    if (count < 2 && !has_other) return false;
+    b8* open = fold_open_ptr(&editor->inspector_panel, hash_combine_u64(0xC1000000ULL, tree->mesh_materials), count <= 8);
+    char header[64];
+    snprintf(header, sizeof(header), "Materials of its Parts [%u]", count);
+    UI_BOX* whole = ui_row_begin("##materials");
+    whole->size[UI_AXIS_X] = UI_GROW(1);
+    UI_BOX* content = ui_column_begin("##materials_list");
+    content->size[UI_AXIS_X] = UI_GROW(1);
+    if (ui_collapsible_begin_key("##material_slots", header, open)) {
+        const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, selection->entities[0], tree->mesh_materials);
+        MESH_MATERIALS_COMP before = {0};  // a field can change them
+        if (materials) before = *materials;
+        for (u32 i = 0; i < count; ++i) material_row_build(editor, slots[i].slot, slots[i].name, false);
+        // Those of another version of the model.
+        for (u32 i = 0; i < before.slots.count; ++i) {
+            const yname slot = before.slots.items[i].slot;
+            b8 is_there = slot == YNAME_NONE;
+            for (u32 k = 0; k < count && !is_there; ++k) is_there = slots[k].slot == slot;
+            const char* name = yname_string(slot);
+            if (!is_there) material_row_build(editor, slot, strncmp(name, "mat:", 4) == 0 ? name + 4 : name, true);
+        }
+        ui_collapsible_end();
+    }
+    ui_column_end();
+    if (override != SCENE_OVERRIDE_NONE) {
+        reverts = ui_button(UI_ICON_ROTATE_CCW "##materials_revert");
+        ui_last_box()->style.text_color = ui_theme_get()->accent;
+        ui_tooltip("Revert the materials of its parts");
+        ui_accessible_name("Revert the materials of its parts");
+    }
+    ui_row_end();
+    return reverts;
+}
+
 void panel_inspector_build(EDITOR* editor) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
     SCENE_TREE* tree = editor->scene_tree;
@@ -1122,7 +1209,7 @@ void panel_inspector_build(EDITOR* editor) {
 
     for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
         const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
-        if (!is_inspectable_component(desc)) continue;
+        if (!is_inspectable_component(desc) || is_with_mesh(editor, cid)) continue;
 
         b8 all_have = true;
         for (u32 i = 0; i < editor->selection.count; ++i) {
@@ -1225,6 +1312,7 @@ void panel_inspector_build(EDITOR* editor) {
                     draw_property_recursive(editor, &path, prop, prop_label(prop), reset);
                     ui_pop_id();
                 }
+                if (cid == tree->mesh_instance && materials_build(editor)) pending_revert = tree->mesh_materials;
             }
             ui_column_end();
         }
@@ -1258,7 +1346,7 @@ void panel_inspector_build(EDITOR* editor) {
         } else {
             for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
                 const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
-                if (!is_inspectable_component(desc)) continue;
+                if (!is_inspectable_component(desc) || is_with_mesh(editor, cid)) continue;
                 b8 all_have = true;
                 for (u32 i = 0; i < editor->selection.count; ++i) {
                     if (!yworld_has(world, editor->selection.entities[i], cid)) {
@@ -1284,7 +1372,9 @@ void panel_inspector_build(EDITOR* editor) {
         string_format(label, "Remove %s", desc ? desc->name : "Component");
         yundo_group_begin(editor->undo_journal, label);
         for (u32 i = 0; i < editor->selection.count; ++i) {
-            scene_undo_component_remove(editor->scene_undo, editor->selection.entities[i], pending_remove);
+            const ENTITY_HANDLE entity = editor->selection.entities[i];
+            scene_undo_component_remove(editor->scene_undo, entity, pending_remove);
+            if (pending_remove == tree->mesh_instance && yworld_has(world, entity, tree->mesh_materials)) scene_undo_component_remove(editor->scene_undo, entity, tree->mesh_materials);
         }
         yundo_group_end(editor->undo_journal);
         state->euler_valid = false;

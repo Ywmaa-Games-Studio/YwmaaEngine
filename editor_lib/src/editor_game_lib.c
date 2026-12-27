@@ -366,6 +366,7 @@ static void exchange(EDITOR* editor, LOADED* loaded) {
         UNKNOWNS unknowns = {.world = world};
         scene_file_unknown_visit(tree, ENTITY_HANDLE_INVALID, unknown_add, &unknowns);
         // Everything with functions of the old library goes while they are there.
+        editor_preview_close(editor);
         b8 ok = true;
         for (u32 i = tree->engine_component_count + 1; i <= yworld_component_count(world); ++i) ok &= yworld_component_detach(world, (COMPONENT_ID)i);
         ok = ok && editor_game_lib_types_register(editor, tree);

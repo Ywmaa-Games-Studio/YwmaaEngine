@@ -4,7 +4,7 @@
 #include "defines.h"
 
 /**
- * Changes the files of assets from inside a program, for editors: moving, renaming and deleting them.
+ * Changes the files of assets from inside a program, for editors: moving, renaming, copying and deleting them.
  *
  * An asset is known by its ID, so it stays the same one wherever its file is. These functions take care of what belongs to it:
  * - Its .import file goes along, and with a model its .bin or .mtl file.
@@ -54,6 +54,17 @@ YAPI u32 asset_files_move_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* mov
  * @returns False, and all is where it was, if one of them can't be moved.
  */
 YAPI b8 asset_files_move(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, const ASSET_MOVE_EVENTS* events, char* out_reason);
+
+/**
+ * @brief Copies files and folders. Each copy is an asset of its own right away, with a new ID also for the parts of a model.
+ * @param copies The paths of the copies are new ones. The files can also be in engine://.
+ * What a copy refers to stays the same: a scene that is copied together with its material still has the first one.
+ * @returns False, and there are no copies, if one of them can't be made.
+ */
+YAPI b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, char* out_reason);
+
+/** @brief As asset_files_move_breaks(), for the models that are copied. */
+YAPI u32 asset_files_copy_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, PFN_asset_files_use function, void* user);
 
 /**
  * @brief Calls a function for each file that needs one of these files, or a part of it, or something in these folders, and isn't

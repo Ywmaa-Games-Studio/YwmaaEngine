@@ -4,6 +4,7 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <scene/scene_copy.h>
 #include <scene/scene_inherit.h>
 #include <scene/scene_undo.h>
 #include <scene/yworld_internal.h>
@@ -682,7 +683,102 @@ static u8 anything(void) {
     return true;
 }
 
+static u32 times_in(const char* text, const char* part) {
+    u32 count = 0;
+    for (const char* at = text; (at = strstr(at, part)); at += strlen(part)) ++count;
+    return count;
+}
+
+// A scene with copies in it is the same after saving and loading it.
+static b8 can_be_saved(SCENE* scene) {
+    char* text = scene_file_write(scene->tree, scene->level, 0);
+    SCENE_TREE* other = tree_create();
+    const ENTITY_HANDLE level = scene_file_read(other, text, strlen(text), "saved", NONE);
+    const b8 ok = entity_handle_is_valid(level) && is_written_as(other, level, text);
+    scene_tree_destroy(other);
+    yfree(text);
+    return ok;
+}
+
+static u8 copies(void) {
+    expect_to_be_true(yname_system_init());  // Unless it runs already.
+    SCENE scene = scene_begin();
+    SCENE_TREE* tree = scene.tree;
+    const COMPONENT_ID follow = type(tree, "FOLLOW");
+    const ENTITY_HANDLE guard = E("Guard"), house = E("House"), lamp = E("Lamp"), wood = E("Tree");
+    ENTITY_HANDLE pasted[3];
+
+    // Two that refer to each other. The door comes with its house, and the order is that of the scene.
+    SCENE_COPY* copy = scene_copy_create(tree, scene.level, (ENTITY_HANDLE[]){E("Door"), house, guard}, 3);
+    expect_should_be(2, scene_copy_count(copy));
+    expect_to_be_true(is_written_as(tree, scene.level, level_text));
+    for (u32 round = 0; round < 2; ++round) {
+        yundo_group_begin(scene.journal, "Paste");
+        expect_to_be_true(scene_copy_paste(copy, tree, scene.level, wood, pasted));
+        expect_to_be_true(scene_undo_spawned(scene.undo, pasted[0]) && scene_undo_spawned(scene.undo, pasted[1]));
+        yundo_group_end(scene.journal);
+        const FOLLOW* follows = yworld_get(tree->world, pasted[1], follow);
+        expect_to_be_true(entity_handle_equals(follows->target, pasted[0]) && follows->friends.count == 2);
+        expect_to_be_true(!entity_handle_equals(follows->friends.items[0], lamp) && range_of(tree, follows->friends.items[0]) == 5.0f);
+        expect_to_be_true(entity_handle_equals(((const HIERARCHY_COMP*)yworld_get(tree->world, pasted[1], tree->hierarchy))->next_sibling, wood));
+    }
+    char* text = scene_file_write(tree, scene.level, 0);
+    // The other scene is still that, with what is different, and what nobody knows is there.
+    expect_should_be(3, times_in(text, "instance=@ext(1)"));
+    expect_should_be(3, times_in(text, "Plugin = { power = 3 }"));
+    expect_should_be(3, times_in(text, "strange = 1"));
+    // Also what it has for an entity that the other scene lost: "2/9", with the ID of each copy.
+    expect_should_be(1, times_in(text, "id=\"2/9\""));
+    expect_should_be(3, times_in(text, "/9\"]"));
+    yfree(text);
+    expect_to_be_true(can_be_saved(&scene));
+    expect_to_be_true(yundo_undo(scene.journal) && goes_back(&scene, level_text));
+    scene_copy_destroy(copy);
+
+    // Only one of them: what it refers to stays, also after it was gone for a while.
+    copy = scene_copy_create(tree, scene.level, &house, 1);
+    expect_to_be_true(scene_undo_despawn(scene.undo, guard) && yundo_undo(scene.journal));
+    expect_to_be_true(scene_copy_paste(copy, tree, scene.level, NONE, pasted));
+    const FOLLOW* follows = yworld_get(tree->world, pasted[0], follow);
+    expect_to_be_true(entity_handle_equals(follows->target, E("Guard")) && entity_handle_equals(follows->friends.items[0], E("Lamp")));
+    expect_to_be_true(!entity_handle_equals(follows->friends.items[1], E("Door")) && yworld_is_alive(tree->world, follows->friends.items[1]));
+    expect_to_be_true(can_be_saved(&scene));
+    yworld_despawn(tree->world, pasted[0]);
+
+    // A part of an instance is an entity of its own then.
+    const ENTITY_HANDLE enemy_lamp = E("Lamp");
+    SCENE_COPY* part = scene_copy_create(tree, scene.level, &enemy_lamp, 1);
+    expect_to_be_true(is_written_as(tree, scene.level, level_text));
+    expect_to_be_true(scene_copy_paste(part, tree, E("Door"), NONE, pasted) && range_of(tree, pasted[0]) == 5.0f);
+    expect_to_be_true(can_be_saved(&scene));
+    yworld_despawn(tree->world, pasted[0]);
+    // All of the scene in itself.
+    SCENE_COPY* all = scene_copy_create(tree, scene.level, &scene.level, 1);
+    expect_to_be_true(scene_copy_paste(all, tree, E("Tree"), NONE, pasted) && can_be_saved(&scene));
+    scene_copy_destroy(all);
+    expect_to_be_true(!scene_copy_create(tree, scene.level, (ENTITY_HANDLE[]){NONE}, 1) && !scene_copy_create(tree, scene.level, 0, 0));
+
+    // Into another tree, when this one is gone.
+    scene_copy_tree_forget(copy);
+    scene_copy_tree_forget(part);
+    scene_end(&scene);
+    put(ENEMY, enemy);
+    SCENE other = {.tree = tree_create()};
+    other.level = yworld_spawn(other.tree->world, 0, 0);
+    expect_to_be_true(scene_copy_paste(copy, other.tree, other.level, NONE, pasted) && scene_copy_paste(part, other.tree, other.level, pasted[0], pasted + 1));
+    follows = yworld_get(other.tree->world, pasted[0], type(other.tree, "FOLLOW"));
+    expect_to_be_true(!entity_handle_is_valid(follows->target) && yworld_is_alive(other.tree->world, follows->friends.items[1]));
+    expect_to_be_true(can_be_saved(&other));
+    scene_copy_destroy(copy);
+    scene_copy_destroy(part);
+    scene_copy_destroy(0);
+    scene_tree_destroy(other.tree);
+    clean();
+    return true;
+}
+
 void scene_undo_register_tests(void) {
+    test_manager_register_test(copies, "Scene copies: pasting, references, other scenes and trees");
     test_manager_register_test(changes, "Scene undo: every kind of change");
     test_manager_register_test(removing, "Scene undo: removed entities come back");
     test_manager_register_test(other_scene, "Scene undo: things go to another scene and come back");

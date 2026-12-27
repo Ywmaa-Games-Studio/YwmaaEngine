@@ -18,6 +18,7 @@
 typedef struct RENDER_MESH_INSTANCE_COMP {
     RENDER_INSTANCE_HANDLE instance;  // Invalid if it couldn't be shown. Tried again when the MeshInstance has another mesh.
     MESH_INSTANCE_COMP shown;
+    u64 shown_materials;  // A hash of its MeshMaterials. 0: none.
 } RENDER_MESH_INSTANCE_COMP;
 
 typedef struct RENDER_POINT_LIGHT_COMP {
@@ -75,10 +76,52 @@ static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* user, co
     return resource_name_from_asset(folder, (YTEXT_ASSET){info.id, info.path}, out_name, RESOURCE_NAME_SIZE);
 }
 
+static void material_name_get(ASSET_ID material, char out_name[RESOURCE_NAME_SIZE]) {
+    if (!asset_id_is_valid(material) || !resource_name_get(material, ASSET_TYPE_MATERIAL, "MeshInstance", "material", "materials", out_name)) out_name[0] = 0;
+}
+
 static void material_show(const SCENE_SYNC* sync, RENDER_INSTANCE_HANDLE instance, ASSET_ID material) {
-    char name[RESOURCE_NAME_SIZE] = "";
-    if (asset_id_is_valid(material) && !resource_name_get(material, ASSET_TYPE_MATERIAL, "MeshInstance", "material", "materials", name)) name[0] = 0;
+    char name[RESOURCE_NAME_SIZE];
+    material_name_get(material, name);
     render_scene_instance_material_override_set(sync->render_scene, instance, name);
+}
+
+// FNV-1a over what counts of it, so that a change to anything else of the entity costs no look at the materials.
+static u64 materials_hash(const MESH_MATERIALS_COMP* materials) {
+    if (!materials || !materials->slots.count) return 0;
+    u64 hash = 0xCBF29CE484222325ULL;
+    for (u32 i = 0; i < materials->slots.count; ++i) {
+        const MESH_MATERIAL_SLOT* slot = &materials->slots.items[i];
+        const u64 parts[] = {slot->slot, slot->material.hi, slot->material.lo};
+        for (u32 k = 0; k < 3; ++k) hash = (hash ^ parts[k]) * 0x100000001B3ULL;
+    }
+    return hash ? hash : 1;
+}
+
+// `other`: one more that goes before those with the same slot, or 0.
+static void materials_show(const SCENE_SYNC* sync, RENDER_INSTANCE_HANDLE instance, const MESH_MATERIALS_COMP* materials, const MESH_MATERIAL_SLOT* other) {
+    RENDER_MATERIAL_SLOT slots[MESH_MATERIALS_MAX + 1];
+    char names[MESH_MATERIALS_MAX + 1][RESOURCE_NAME_SIZE];
+    u32 count = 0;
+    for (u32 i = 0; i < (materials ? materials->slots.count : 0) + (other ? 1U : 0U); ++i) {
+        const MESH_MATERIAL_SLOT* slot = materials && i < materials->slots.count ? &materials->slots.items[i] : other;
+        material_name_get(slot->material, names[count]);
+        if (!names[count][0]) continue;
+        slots[count] = (RENDER_MATERIAL_SLOT){slot->slot, names[count]};
+        ++count;
+    }
+    render_scene_instance_materials_set(sync->render_scene, instance, slots, count);
+}
+
+void scene_sync_material_preview(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, yname slot, ASSET_ID material) {
+    const RENDER_INSTANCE_HANDLE instance = scene_sync_instance_get(sync, tree, entity);
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, entity, tree->mesh_instance);
+    if (!mesh || !render_instance_handle_is_valid(instance)) return;
+    const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, entity, tree->mesh_materials);
+    const b8 is_on = asset_id_is_valid(material), is_whole = is_on && slot == YNAME_NONE;
+    material_show(sync, instance, is_whole ? material : mesh->material_override);
+    const MESH_MATERIAL_SLOT other = {slot, material};
+    materials_show(sync, instance, is_whole ? 0 : materials, is_on && !is_whole ? &other : 0);
 }
 
 static RENDER_MESH_INSTANCE_COMP mesh_show(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const MESH_INSTANCE_COMP* mesh, const Matrice4* matrix) {
@@ -89,6 +132,9 @@ static RENDER_MESH_INSTANCE_COMP mesh_show(const SCENE_SYNC* sync, const SCENE_T
     result.instance = render_scene_instance_add(sync->render_scene, entity_name(tree, entity), name, 0, transform_from_matrix(matrix));
     if (!render_instance_handle_is_valid(result.instance)) return result;
     if (asset_id_is_valid(mesh->material_override)) material_show(sync, result.instance, mesh->material_override);
+    const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, entity, tree->mesh_materials);
+    result.shown_materials = materials_hash(materials);
+    if (result.shown_materials) materials_show(sync, result.instance, materials, 0);
     if (mesh->is_hidden) render_scene_instance_visible_set(sync->render_scene, result.instance, false);
     return result;
 }
@@ -102,6 +148,10 @@ static void mesh_change(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_H
     }
     if (!render_instance_handle_is_valid(render->instance)) return;
     if (!asset_id_equal(mesh->material_override, render->shown.material_override)) material_show(sync, render->instance, mesh->material_override);
+    const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, entity, tree->mesh_materials);
+    const u64 hash = materials_hash(materials);
+    if (hash != render->shown_materials) materials_show(sync, render->instance, materials, 0);
+    render->shown_materials = hash;
     if (mesh->is_hidden != render->shown.is_hidden) render_scene_instance_visible_set(scene, render->instance, !mesh->is_hidden);
     render->shown = *mesh;
     render_scene_instance_matrix_set(scene, render->instance, matrix);
@@ -111,6 +161,16 @@ static void meshes_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     YWORLD* world = tree->world;
     remove_where(world, sync->render_mesh_instance, tree->mesh_instance);
     remove_where(world, sync->render_mesh_instance, tree->world_transform);
+
+    // Adding a component to an entity that is there doesn't make it dirty.
+    remove_where(world, sync->render_materials, tree->mesh_materials);
+    YQUERY added = yquery_begin(world, &(YQUERY_DESC){.with = {tree->mesh_materials, sync->render_mesh_instance}, .without = {sync->render_materials}});
+    while (yquery_next(&added)) {
+        for (u32 i = 0; i < added.count; ++i) {
+            yworld_add(world, added.entities[i], tree->dirty, 0);
+            yworld_add(world, added.entities[i], sync->render_materials, 0);
+        }
+    }
 
     // The new ones come last: they are dirty too, but are already right.
     YQUERY query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->dirty, tree->mesh_instance, tree->world_transform, sync->render_mesh_instance}});
@@ -322,7 +382,8 @@ b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree) {
     sync->render_point_light = yworld_component_register(tree->world, &(COMPONENT_DESC){
         .name = "RenderPointLight", .size = sizeof(RENDER_POINT_LIGHT_COMP), .alignment = _Alignof(RENDER_POINT_LIGHT_COMP),
         .drop = render_point_light_drop, .user_data = sync});
-    if (!sync->render_mesh_instance || !sync->render_point_light) return false;
+    sync->render_materials = yworld_component_register(tree->world, &(COMPONENT_DESC){.name = "RenderMaterials", .flags = COMP_FLAG_SPARSE_TAG});
+    if (!sync->render_mesh_instance || !sync->render_point_light || !sync->render_materials) return false;
     render_scene_world_loaded_set(sync->render_scene);
     return true;
 }

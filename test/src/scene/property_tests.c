@@ -31,6 +31,7 @@ static u8 builtin_tables(void) {
     const NAME_COMP name = {0};
     const MESH_INSTANCE_COMP mesh = {0};
     // The fields are what scene files have: changing one needs an .old_name.
+    static const MESH_MATERIALS_COMP materials = {0};
     const struct {
         COMPONENT_ID component;
         const void* normal;
@@ -44,6 +45,7 @@ static u8 builtin_tables(void) {
         {tree->point_light, &light, "PointLight", {"color", "range", "falloff_constant", "falloff_linear", "falloff_quadratic"}},
         {tree->camera, &camera, "Camera", {"fov_degrees", "near_clip", "far_clip", "is_active"}},
         {tree->sky, &(SKY_COMP){0}, "Sky", {"sky"}},
+        {tree->mesh_materials, &materials, "MeshMaterials", {"slots"}},
     };
     const ENTITY_HANDLE entity = yworld_spawn(world, 0, 0);
     for (u32 i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
@@ -67,7 +69,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(7, with_properties);
+    expect_should_be(8, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

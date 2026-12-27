@@ -3,6 +3,8 @@
 #ifdef YUI_YWMAA
 #include "editor_internal.h"
 
+#include <data_structures/darray.h>
+
 #include <core/ymemory.h>
 #include <core/ystring.h>
 #include <input/input.h>
@@ -598,8 +600,31 @@ static Color color_lerp(Color a, Color b, f32 t) {
     }}};
 }
 
+typedef enum E_TREE_EDIT { TREE_EDIT_NONE = 0, TREE_EDIT_CUT, TREE_EDIT_COPY, TREE_EDIT_PASTE, TREE_EDIT_PASTE_BELOW, TREE_EDIT_DUPLICATE } E_TREE_EDIT;
+
+static void copy_menu_build(EDITOR* editor, ENTITY_HANDLE entity) {
+    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+    const b8 can_paste = editor_can_paste(editor) && darray_length(editor->clipboard.entities);
+    u32 edit = TREE_EDIT_NONE;
+    if (ui_menu_item_ex("Cut", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SCISSORS, .shortcut = "Ctrl+X", .is_disabled = !editor_can_cut(editor)})) edit = TREE_EDIT_CUT;
+    if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) edit = TREE_EDIT_COPY;
+    if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste})) edit = TREE_EDIT_PASTE;
+    if (ui_menu_item_ex("Paste as Child", &(UI_MENU_ITEM_CONFIG){.is_disabled = !can_paste})) edit = TREE_EDIT_PASTE_BELOW;
+    if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) edit = TREE_EDIT_DUPLICATE;
+    if (edit == TREE_EDIT_NONE) return;
+    state->pending_edit = edit;
+    state->pending_edit_entity = entity;
+}
+
 static void execute_pending_actions(EDITOR* editor) {
     PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+    const E_TREE_EDIT edit = (E_TREE_EDIT)state->pending_edit;
+    state->pending_edit = TREE_EDIT_NONE;
+    if (edit == TREE_EDIT_CUT) editor_cut(editor);
+    else if (edit == TREE_EDIT_COPY) editor_copy(editor);
+    else if (edit == TREE_EDIT_PASTE) editor_paste(editor);
+    else if (edit == TREE_EDIT_PASTE_BELOW) editor_paste_below(editor, state->pending_edit_entity);
+    else if (edit == TREE_EDIT_DUPLICATE) editor_duplicate(editor);
     if (state->pending_spawn) {
         state->pending_spawn = false;
         panel_scene_tree_spawn_preset(editor, state->pending_preset, state->pending_spawn_parent);
@@ -833,8 +858,9 @@ void panel_scene_tree_build(EDITOR* editor) {
                     } else {
                         editor_selection_set(editor, row.entity);
                     }
-                } else if (sig.right_clicked && !is_selected) {
-                    editor_selection_set(editor, row.entity);
+                } else if (sig.right_clicked) {
+                    if (!is_selected) editor_selection_set(editor, row.entity);
+                    editor->assets.is_active = false;  // the menu is for entities
                 }
             }
 
@@ -860,6 +886,9 @@ void panel_scene_tree_build(EDITOR* editor) {
                 }
             }
 
+            ASSET_INFO over;
+            if (ui_drop_target_is_over(row_box, EDITOR_DRAG_ASSET) && editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &over)) editor_preview_material(editor, row.entity, YNAME_NONE, over.id);
+
             // Scenes and models from the Asset Browser go below an entity or before it, a material on it.
             u64 dropped_asset = 0;
             if (ui_drop_target(row_box, EDITOR_DRAG_ASSET, &dropped_asset)) {
@@ -883,6 +912,7 @@ void panel_scene_tree_build(EDITOR* editor) {
                 if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = editor->selection.count != 1u})) {
                     panel_scene_tree_rename_begin(editor, row.entity);
                 }
+                copy_menu_build(editor, row.entity);
                 const b8 is_top = !entity_handle_is_valid(row.parent) || entity_handle_equals(row.parent, editor->scene_root);
                 if (ui_menu_item_ex("Unparent", &(UI_MENU_ITEM_CONFIG){.is_disabled = is_top || entity_handle_equals(row.entity, editor->scene_root)})) {
                     state->pending_unparent = true;
@@ -924,6 +954,13 @@ void panel_scene_tree_build(EDITOR* editor) {
         if (ui_context_menu_begin("##tree_empty_ctx", empty_drop)) {
             preset_menu_items_build(state, editor->scene_root);
             scene_add_menu_build(editor, editor->scene_root);
+            const b8 can_paste = editor_can_paste(editor) && darray_length(editor->clipboard.entities);
+            ui_separator(0);
+            if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .is_disabled = !can_paste})) {
+                // At the end of the scene.
+                state->pending_edit = entity_handle_is_valid(editor->scene_root) ? TREE_EDIT_PASTE_BELOW : TREE_EDIT_PASTE;
+                state->pending_edit_entity = editor->scene_root;
+            }
             ui_menu_end();
         }
     }

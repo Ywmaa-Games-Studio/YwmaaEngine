@@ -2,10 +2,13 @@
 
 #include "editor.h"
 #include "editor_assets.h"
+#include "editor_clipboard.h"
 #include "editor_console.h"
 #include "editor_game_lib.h"
 #include "editor_gizmo.h"
+#include "editor_materials.h"
 #include "editor_memory_overlay.h"
+#include "editor_preview.h"
 #include "editor_scene_io.h"
 #include "editor_settings.h"
 #include "panel_asset_browser.h"
@@ -80,6 +83,9 @@ struct EDITOR {
     EDITOR_SCENE_IO scene_io;
     EDITOR_GAME_LIB game_lib;
     EDITOR_ASSETS assets;
+    EDITOR_MATERIALS materials;
+    EDITOR_PREVIEW preview;
+    EDITOR_CLIPBOARD clipboard;
     char title[VFS_PATH_MAX];  // the window's, as it is shown
 
     UI_DOCK_SPACE dock;

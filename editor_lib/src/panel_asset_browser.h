@@ -76,6 +76,8 @@ b8 panel_asset_browser_is_asking(const PANEL_ASSET_BROWSER_STATE* state);
 
 /** @brief Selects a file and shows where it is. */
 void panel_asset_browser_show(struct EDITOR* editor, const char* path);
+/** @brief Shows where the last selected one is, but keeps a search that finds it. */
+void panel_asset_browser_seen(struct EDITOR* editor);
 void panel_asset_browser_folder_open(struct EDITOR* editor, const char* folder);
 /** @brief A file or folder has another path now. */
 void panel_asset_browser_moved(struct EDITOR* editor, const char* from, const char* to);

@@ -29,7 +29,7 @@ struct GEOMETRY_CONFIG;
 #define ASSET_COOKED_EXTENSION ".y_model"
 #define ASSET_COOKED_TEXTURE_EXTENSION ".y_texture"
 /** @brief Raise it when the form of the file, or what the cooker does with a document, changes. Files are then made again. */
-#define ASSET_COOKED_VERSION 3
+#define ASSET_COOKED_VERSION 4
 
 /** @brief What the files are for. Models are the same for all of them so far. Pictures are BC7 on PCs, ASTC on Android and Quest,
  * and as they are on the web. Without a screen they have no pixels, only their size. */
@@ -185,6 +185,7 @@ typedef struct COOKED_PRIMITIVE {
     u32 skin;      // SKIN_VERTEX, or 0
     u32 indices;   // u32
     u32 material;  // The name that loads it. The place of a text in the chunk.
+    u32 slot;      // What the model calls it, "mat:Fur", or "". The same.
 } COOKED_PRIMITIVE;
 
 // A skeleton is its count (u32) and, from byte 16 on, these. Parents first, as skin vertices count them.

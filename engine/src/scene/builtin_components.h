@@ -5,6 +5,7 @@
 
 #include "core/uuid.h"
 #include "core/yname.h"
+#include "core/yreflect.h"
 #include "math/math_types.h"
 #include "yworld.h"
 
@@ -45,10 +46,25 @@ typedef struct NAME_COMP {
 typedef struct MESH_INSTANCE_COMP {
     /** @brief A model file, or SCENE_BOX_MESH. A part of a model shows the whole file for now. */
     ASSET_ID mesh;
-    /** @brief A .y_material file for the model's first geometry, or ASSET_ID_NONE for the model's own. */
+    /** @brief A .y_material file for all of the model, or ASSET_ID_NONE for the model's own ones. MeshMaterials goes before it. */
     ASSET_ID material_override;
     b8 is_hidden;
 } MESH_INSTANCE_COMP;
+
+/** @brief More than any model should have, as each costs a draw call. */
+#define MESH_MATERIALS_MAX 32
+
+typedef struct MESH_MATERIAL_SLOT {
+    /** @brief What the model calls it: the key of the part, "mat:Fur", as in the .import file. */
+    yname slot;
+    /** @brief A .y_material file. ASSET_ID_NONE: the model's own. */
+    ASSET_ID material;
+} MESH_MATERIAL_SLOT;
+
+/** @brief "MeshMaterials": other materials for single parts of the entity's MeshInstance. Only entities that need it have one. */
+typedef struct MESH_MATERIALS_COMP {
+    YLIST(MESH_MATERIAL_SLOT, MESH_MATERIALS_MAX) slots;
+} MESH_MATERIALS_COMP;
 
 /** @brief A box with sides of length 1, which needs no file. */
 #define SCENE_BOX_MESH ((ASSET_ID){.hi = 0x7e320c0aeb9e479eULL, .lo = 0x833f4b5c6c3ec864ULL})

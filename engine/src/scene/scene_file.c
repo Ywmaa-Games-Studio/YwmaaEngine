@@ -71,6 +71,7 @@ typedef struct WRITER {
     YTEXT* text;
     ASSETS* assets;
     SCENE_SCOPE* scope;  // The file.
+    u32 above;           // For several entities that are copied: the ID of an empty one above them. 0: no copy.
     b8 is_text;          // Nothing is saved, so the scene that this one is in keeps what is its own.
     SCENE_DOCUMENT document;
     PLACE* places_list;
@@ -192,7 +193,7 @@ static YTEXT_VALUE value_write(WRITER* w, const YPROPERTY_DESC* property, const 
                 path_of(w, (u32)place - 1, path);
                 return (YTEXT_VALUE){.type = YTEXT_TYPE_REFERENCE, .reference = {"entity", ytext_keep(w->text, path)}};
             }
-            if (yworld_is_alive(w->tree->world, entity)) write_problem(w, property->name, "refers to an entity outside of the scene, which can't be saved.");
+            if (!w->above && yworld_is_alive(w->tree->world, entity)) write_problem(w, property->name, "refers to an entity outside of the scene, which can't be saved.");
             return text_value(w, "");
         }
         case YPROPERTY_TYPE_ENUM: {
@@ -334,15 +335,26 @@ static void kept_write(WRITER* w, YTEXT* kept, YTEXT_SECTION* section) {
 }
 
 // Entities that aren't there because the scene that they are in can't be read, or has changed.
-static void lost_write(WRITER* w, YTEXT* kept) {
+// Their paths begin with the ID that `place` had when they were read. In another file, or as a copy, it has another one.
+static void lost_write(WRITER* w, u32 place, YTEXT* kept) {
+    char id[SCENE_PATH_SIZE + 16];
+    id_to_text(w->places_list[place].id, id);
+    const b8 is_first = entity_handle_equals(w->places_list[place].entity, w->scope->root);  // Has also those that belong to nobody.
     for (const YTEXT_SECTION* lost = ytext_sections(kept); lost; lost = lost->next) {
         if (strcmp(lost->name, "lost") != 0) continue;
         YTEXT_SECTION* section = ytext_section_add(w->text, "entity");
         table_copy(w->text, kept, w->assets, &lost->attributes, &section->attributes);
         table_copy(w->text, kept, w->assets, &lost->values, &section->values);
         const char* const paths[] = {"id", "parent", "before"};
+        const char* old = ytext_get_string(&lost->attributes, "id", "");
+        const u64 old_length = strcspn(old, "/");
         for (u32 i = 0; i < 3; ++i) {
             const char* path = ytext_get_string(&section->attributes, paths[i], 0);
+            char now[SCENE_PATH_SIZE + 16];
+            if (path && !is_first && strncmp(path, old, old_length) == 0 && (path[old_length] == '/' || !path[old_length])) {
+                snprintf(now, sizeof(now), "%s%s", id, path + old_length);
+                path = now;
+            }
             if (path) ytext_set_string(w->text, &section->attributes, paths[i], assets_path(w->assets, w->text, path));
         }
     }
@@ -438,6 +450,10 @@ static void entity_write(WRITER* w, u32 place) {
     const char* lost_parent = unknown ? ytext_get_string(&unknown->attributes, "parent", 0) : 0;
     if (at->kind == KIND_INNER && !at->is_moved) {
         if (lost_parent) ytext_set_string(w->text, &section.attributes, "parent", assets_path(w->assets, w->text, lost_parent));
+    } else if (at->parent == NO_PLACE && w->above) {
+        char parent[SCENE_PATH_SIZE + 16];
+        id_to_text(w->above, parent);
+        ytext_set_string(w->text, &section.attributes, "parent", parent);
     } else if (place) {
         char parent[SCENE_PATH_SIZE + 16];
         path_of(w, at->parent, parent);
@@ -465,7 +481,7 @@ static void entity_write(WRITER* w, u32 place) {
         added->values = section.values;
     }
     if (kept) {
-        lost_write(w, kept);
+        lost_write(w, place, kept);
         ytext_destroy(kept);
     }
 }
@@ -616,7 +632,9 @@ static b8 places_find(WRITER* w) {
         if (place.instance) {
             const u32 proto = scene_proto_find(place.instance->source, scene_key_of_entity(scene_entity, at->entity, place.instance));
             const b8 is_root = entity_handle_equals(place.instance->root, at->entity);
-            if (is_root || (proto != NO_PLACE && proto)) {
+            // Without the first entity of the other scene, the rest of it isn't an instance, but has all of its values.
+            const b8 is_below = proto != NO_PLACE && proto && (!w->above || (place.instance->instance && w->instances[place.instance->instance - 1].root != NO_PLACE));
+            if (is_root || is_below) {
                 const u32 instance = instance_of(w, place.instance);
                 u32* there = &w->instances[instance].places[is_root ? 0 : proto];
                 if (!*there) {
@@ -643,6 +661,7 @@ static b8 places_find(WRITER* w) {
             if (entity_handle_equals(scope->root, at->entity)) own_id_put(w, scope->parent, scope->id_in_parent, at->id);
         }
     }
+    if (w->above) w->above = id_make(&state, &used);
     map_destroy(&used);
     return ok;
 }
@@ -765,7 +784,8 @@ static void values_allocate(WRITER* w) {
 }
 
 // `path` can be 0: then the entity can also be a part of a scene that stays one.
-static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* path) {
+// `copied`: instead of all of the scene, only these and what is below them, with an empty entity above. None is below another one.
+static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* path, const ENTITY_HANDLE* copied, u32 copied_count) {
     if (!yworld_is_alive(tree->world, root)) {
         PRINT_ERROR("A scene can't be saved, because its first entity is gone.");
         return 0;
@@ -775,8 +795,8 @@ static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* p
         return 0;
     }
     ++tree->scene_sources->load;
-    WRITER w = {.tree = tree, .scope = scene_scope_of_root(tree, root), .is_text = !path};
-    b8 is_part = false;
+    WRITER w = {.tree = tree, .scope = scene_scope_of_root(tree, root), .is_text = !path, .above = copied ? 1 : 0};
+    b8 is_part = copied != 0;
     if (!w.scope && !path) {
         const SCENE_ENTITY_COMP* scene_entity = yworld_get(tree->world, root, tree->scene_entity);
         SCENE_SCOPE* scope = scene_entity ? scene_entity->scope : 0;
@@ -786,11 +806,15 @@ static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* p
     if (!w.scope) w.scope = scene_scope_of_root_ensure(tree, root);
     b8 ok = w.scope != 0;
     if (ok) {
-        for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) ++w.count;
+        const ENTITY_HANDLE* tops = copied ? copied : &root;
+        const u32 top_count = copied ? copied_count : 1;
+        for (u32 t = 0; t < top_count; ++t) {
+            for (ENTITY_HANDLE entity = tops[t]; entity_handle_is_valid(entity); entity = scene_tree_next(tree, tops[t], entity)) ++w.count;
+        }
         w.places_list = yallocate_aligned(sizeof(PLACE) * w.count, 8, MEMORY_TAG_SCENE);
         u32 i = 0;
-        for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
-            const HIERARCHY_COMP* links = i ? yworld_get(tree->world, entity, tree->hierarchy) : 0;
+        for (u32 t = 0; t < top_count; ++t) for (ENTITY_HANDLE entity = tops[t]; entity_handle_is_valid(entity); entity = scene_tree_next(tree, tops[t], entity)) {
+            const HIERARCHY_COMP* links = !entity_handle_equals(entity, tops[t]) ? yworld_get(tree->world, entity, tree->hierarchy) : 0;
             w.places_list[i++] = (PLACE){.entity = entity, .before = NO_PLACE, .parent = links ? (u32)map_get(&w.places, (u64)links->parent.index + 1) - 1 : NO_PLACE};
             map_put(&w.places, (u64)entity.index + 1, i);
         }
@@ -807,6 +831,11 @@ static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* p
     }
     if (ok && !is_circle) {
         orders_find(&w);
+        if (w.above) {
+            char id[SCENE_PATH_SIZE + 16];
+            id_to_text(w.above, id);
+            ytext_set_string(w.text, &ytext_section_add(w.text, "entity")->attributes, "id", id);
+        }
         for (u32 i = 0; i < w.count; ++i) {
             if (w.places_list[i].kind == KIND_INNER) continue;
             entity_write(&w, i);
@@ -831,7 +860,15 @@ static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* p
 }
 
 char* scene_file_write(SCENE_TREE* tree, ENTITY_HANDLE root, u64* out_length) {
-    YTEXT* text = scene_document(tree, root, 0);
+    YTEXT* text = scene_document(tree, root, 0, 0, 0);
+    if (!text) return 0;
+    char* written = ytext_write(text, out_length);
+    ytext_destroy(text);
+    return written;
+}
+
+char* scene_entities_write(SCENE_TREE* tree, ENTITY_HANDLE root, const ENTITY_HANDLE* entities, u32 count, u64* out_length) {
+    YTEXT* text = scene_document(tree, root, 0, entities, count);
     if (!text) return 0;
     char* written = ytext_write(text, out_length);
     ytext_destroy(text);
@@ -841,7 +878,7 @@ char* scene_file_write(SCENE_TREE* tree, ENTITY_HANDLE root, u64* out_length) {
 b8 scene_file_save(SCENE_TREE* tree, ENTITY_HANDLE root, const char* path, b8* out_changed) {
     b8 is_changed = false;
     if (out_changed) *out_changed = false;
-    YTEXT* text = scene_document(tree, root, path);
+    YTEXT* text = scene_document(tree, root, path, 0, 0);
     if (!text) return false;
     const b8 ok = ytext_save(text, path, &is_changed);
     ytext_destroy(text);

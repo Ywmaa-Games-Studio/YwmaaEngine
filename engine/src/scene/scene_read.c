@@ -391,7 +391,7 @@ static SCENE_SOURCE* instance_find(READER* r, const YTEXT_VALUE* value, ASSET_ID
     ASSET_REGISTRY* registry = resource_system_registry();
     if (registry && asset_id_is_valid(asset.id) && asset_registry_get(registry, asset.id, &info)) {
         asset.path = info.path;
-        file = info.file_id;
+        file = asset_id_is_valid(info.file_id) ? info.file_id : info.id;  // only parts of a file have the first one
     } else if (registry && asset.path[0] && asset_registry_find(registry, asset.path, "", &info)) {
         // Somebody wrote only the path, or the file has another ID now.
         file = asset.id = info.id;

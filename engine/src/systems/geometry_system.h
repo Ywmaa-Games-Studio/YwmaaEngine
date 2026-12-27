@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/yname.h"
 #include "renderer/renderer_types.inl"
 
 typedef struct GEOMETRY_SYSTEM_CONFIG {
@@ -24,6 +25,8 @@ typedef struct GEOMETRY_CONFIG {
     Vector3 max_extents;
     char name[GEOMETRY_NAME_MAX_LENGTH];
     char material_name[MATERIAL_NAME_MAX_LENGTH];
+    /** @brief What the model that it is from calls its material, "mat:Fur", or YNAME_NONE. */
+    yname material_slot;
     /** @brief Filled by the mesh loader, or by the geometry system for geometry made in code. */
     GEOMETRY_ANALYSIS analysis;
 } GEOMETRY_CONFIG;

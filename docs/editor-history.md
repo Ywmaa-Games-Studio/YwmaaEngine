@@ -227,7 +227,7 @@ Inside a game (**F7**) picking and the gizmos work in the game's own view, witho
 
 - Code that loads a file by its name isn't known. The question before deleting says so. Other files that name one only by its path in a way of their own, such as the pictures of a `.fnt` font, aren't corrected.
 - Import settings that wait for Reimport are lost when the editor closes.
-- `material_override` only replaces the material of a model's first part, so a material on Sponza may change nothing that can be seen.
+- `material_override` only replaced the material of a model's first part. Since [later on the same day](#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27) it is that of the whole model.
 
 **Checked:**
 
@@ -236,3 +236,60 @@ Inside a game (**F7**) picking and the gizmos work in the game's own view, witho
 - **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
 - **Not tried:** running on Windows, and the trash on Windows. The code for macOS wasn't compiled. No phone or Quest, as the renderer didn't change.
+
+## Copying, showing what is dragged, and materials of parts (2026-12-27)
+
+**Copy, cut, paste and duplicate** are in the Edit menu and the context menus:
+
+| Do this | Entities | Files in the Asset Browser |
+|---|---|---|
+| **Ctrl+C**, **Ctrl+V** | Pasted behind what is selected, also into another scene | Pasted into the folder that is open |
+| **Ctrl+X** | Cut | Not for files: drag them to a folder, or **F2** |
+| **Ctrl+D** | Each copy goes right behind its original | The copy is in the same folder |
+| Paste as Child, in the context menu | Below the entity that was clicked | |
+
+- Copies get the next free name: "Crate 2" for entities, "fox 2.glb" for files.
+- What is below an entity is copied with it. Entities that refer to each other do so in the copies too.
+- A copied file has its own ID right away, and its `.import` settings. The `.bin` and `.mtl` files of a model come along. What a file refers to stays the same.
+- There is one clipboard: what was copied last counts. It isn't the system's, so nothing can be pasted into another program.
+- Everything that happens to the scene is one step to undo. Copied files have no Ctrl+Z, like all changes to files.
+- A scene can't be pasted into itself. The editor says so, and nothing changes.
+
+**What is dragged can be seen before it is dropped:**
+
+- A model or scene stands under the pointer with its real materials, and as a grey box while it loads.
+- A material is shown on what is under the pointer, also over the rows of the Scene Tree and the slots of the Inspector.
+- **Escape** or leaving the Viewport takes it away again. The scene only changes when it is dropped.
+- The dragged model is in a scene tree of its own ([editor_preview.h](../editor_lib/src/editor_preview.h)), so it can't be saved, selected or undone by mistake.
+
+**A material for each part of a model:**
+
+- A material dropped on a model in the Viewport goes only on the part under the pointer. With **Shift** it goes on the whole model.
+- The Inspector lists the parts in the card MeshInstance, under Materials of its Parts.
+- In the scene file it is a component of its own, `MeshMaterials`, that only entities with such a material have. A part is known by its name in the model, as in the `.import` file, so it stays right when the model is exported again.
+- **Changed:** `material_override` is now the material of the whole model. Before, it replaced only that of the first part.
+
+The other engines: Unity and Godot also have a list of materials for each object, but by number, so they can get mixed up when a model changes. In Unreal the slots of a model have names, which it uses to find them again when the model is imported again.
+
+### New in the engine
+
+- [scene_copy.h](../engine/src/scene/scene_copy.h): copies of entities, for any program that needs many of something.
+- `asset_files_copy` in [asset_files.h](../engine/src/assets/asset_files.h): all files or none.
+- `render_scene_instance_materials_set`, and `scene_tree_material_preview` to show another material without changing the entity.
+- Cooked models have the names of their materials (version 4), so all models are cooked again once.
+
+**Found on the way:** a model that was dropped into a scene was gone from the picture after saving and opening the scene again. It stayed in the file, so with this version it is there again. The registry has the ID of a file in another place than that of a part, which `scene_read.c` didn't know. The tests' own registry was different there, and now behaves like the real one.
+
+**Known limits:**
+
+- A scene without anything to see, such as only a sun, shows just the mark on the ground while it is dragged.
+- At most 32 parts of an entity can have another material.
+
+**Checked:**
+
+- **Linux, on virtual X11 screens,** by script and screenshots: dragging models, scenes and materials, Escape, dropping, one part and the whole model, duplicating entities and files, pasting into another folder, and undo. Materials on parts also on WebGPU, and models, scenes and duplicating in the testbed with F7. About 2% of a core while nothing happens.
+- **Tests:** new ones for copies of entities and files, materials of parts, the preview, and a dropped model after opening the scene again. 613 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
+- **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
+- **Phone and Quest:** only built, not run. The check comes with [step 6](roadmap-editor.md), because the renderer changed: materials of single parts, and `material_override` for the whole model.
+- **Not tried:** running on Windows. The code for macOS wasn't compiled.

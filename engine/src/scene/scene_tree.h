@@ -47,6 +47,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID point_light;
     COMPONENT_ID camera;
     COMPONENT_ID sky;
+    COMPONENT_ID mesh_materials;
     /** @brief A sparse tag for entities whose components changed since the last update. */
     COMPONENT_ID dirty;
     // For scene_file.h.
@@ -94,5 +95,12 @@ YAPI ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, E
 
 /** @brief The instance that shows the entity's MeshInstance, for playing animations. Invalid before the next update, and if nothing is drawn. */
 YAPI RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);
+/**
+ * @brief Shows an entity with another material, such as while one is dragged over it. The entity itself doesn't change, so
+ * nothing of it is saved. It ends with the next call for the entity, or when its materials change.
+ * @param slot Only for this material of the model (MESH_MATERIAL_SLOT). YNAME_NONE: for all of it.
+ * @param material ASSET_ID_NONE: ends it.
+ */
+YAPI void scene_tree_material_preview(SCENE_TREE* tree, ENTITY_HANDLE entity, yname slot, ASSET_ID material);
 /** @brief The other way round, such as for what was clicked. ENTITY_HANDLE_INVALID if the tree has no such instance. */
 YAPI ENTITY_HANDLE scene_tree_entity_from_instance(const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance);

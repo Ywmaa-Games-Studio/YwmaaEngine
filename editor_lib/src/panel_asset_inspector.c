@@ -352,6 +352,7 @@ b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id)
         if (!slot->is_readonly && ui_drop_target_is_over(box, EDITOR_DRAG_ASSET) && editor_assets_dragged_find(editor, slot->type, &info)) {
             box->style.border_color = theme->accent;
             box->style.border_width = 2.0f;
+            if (entity_handle_is_valid(slot->shown_on)) editor_preview_material(editor, slot->shown_on, slot->shown_slot, info.id);
         }
         u64 dropped;
         if (!slot->is_readonly && ui_drop_target(box, EDITOR_DRAG_ASSET, &dropped)) {

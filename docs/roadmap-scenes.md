@@ -42,6 +42,7 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [scene_inherit.h](../engine/src/scene/scene_inherit.h) | Scenes that refer to other scenes or models: making one, asking what is different, and going back to the other scene's values. How it is used is at the top of the file |
 | [yundo.h](../engine/src/core/yundo.h) | Undo and redo for anything, up to a limit of memory. How it is used is at the top of the file |
 | [scene_undo.h](../engine/src/scene/scene_undo.h) | Undo and redo for the entities of a scene tree. How it is used is at the top of the file |
+| [scene_copy.h](../engine/src/scene/scene_copy.h) | Copies of entities with everything below them, also into another tree. How it is used is at the top of the file |
 | [scene_source.h](../engine/src/scene/scene_source.h) | What a tree keeps of each scene file that it read, ready to be copied, and which entity comes from where. Only for `scene_*.c` |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |

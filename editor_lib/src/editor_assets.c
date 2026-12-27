@@ -113,6 +113,8 @@ void editor_assets_project_opened(EDITOR* editor) {
 void editor_assets_update(EDITOR* editor) {
     EDITOR_ASSETS* assets = &editor->assets;
     assets->has_place = false;
+    editor->preview.wanted = (PREVIEW_MATERIAL){.entity = ENTITY_HANDLE_INVALID};
+    if (assets->is_dragging && input_is_key_just_pressed(KEY_ESCAPE)) ui_pointer_cancel();
     if (!ui_drag_active() && assets->is_dragging) {
         assets->is_dragging = false;
         editor_place_models_free(editor);
@@ -195,6 +197,7 @@ static void on_moved(const char* from, const char* to, void* user) {
     char path[VFS_PATH_MAX];
     if (editor->scene_tree) scene_file_moved(editor->scene_tree, from, to);
     editor_scene_files_moved(editor, from, to);
+    editor_clipboard_moved(editor, from, to);
     panel_asset_browser_moved(editor, from, to);
     if (path_follow(editor->project.entry_scene_path, from, to, path)) snprintf(editor->project.entry_scene_path, sizeof(editor->project.entry_scene_path), "%s", path);
     char** selected = editor->assets.selected;
@@ -268,6 +271,7 @@ void editor_assets_drag_source(EDITOR* editor, UI_BOX* box, const char* path) {
     else snprintf(label, sizeof(label), "%s", editor_assets_name(path));
     if (!ui_drag_source(box, EDITOR_DRAG_ASSET, 1, label) || assets->is_dragging) return;
     assets->is_dragging = true;
+    editor_preview_close(editor);  // of the last one
     paths_clear(assets->dragged);
     for (u32 i = 0; takes_all && i < count; ++i) assets->dragged = paths_add(assets->dragged, assets->selected[i]);
     if (!takes_all) assets->dragged = paths_add(assets->dragged, path);
@@ -289,27 +293,26 @@ b8 editor_assets_dragged_find(const EDITOR* editor, E_ASSET_TYPE type, ASSET_INF
     return false;
 }
 
-static b8 is_scene_or_model(E_ASSET_TYPE type) {
+b8 editor_assets_is_placed(E_ASSET_TYPE type) {
     return type == ASSET_TYPE_SCENE || type == ASSET_TYPE_PREFAB || type == ASSET_TYPE_MODEL;
 }
 
 b8 editor_assets_dragged_fits_scene(const EDITOR* editor) {
     for (u32 i = 0; i < darray_length(editor->assets.dragged); ++i) {
         const E_ASSET_TYPE type = editor_assets_type(editor->assets.dragged[i]);
-        if (is_scene_or_model(type) || type == ASSET_TYPE_MATERIAL) return true;
+        if (editor_assets_is_placed(type) || type == ASSET_TYPE_MATERIAL) return true;
     }
     return false;
 }
 
-static b8 material_set(EDITOR* editor, ENTITY_HANDLE entity, ASSET_ID material) {
-    SCENE_TREE* tree = editor->scene_tree;
-    if (!yworld_is_alive(tree->world, entity) || !yworld_has(tree->world, entity, tree->mesh_instance)) {
-        ui_toast(UI_TOAST_INFO, "A material can be dropped on an entity with a mesh.", 0.0f);
-        return false;
-    }
-    const b8 ok = scene_undo_property_set(editor->scene_undo, entity, tree->mesh_instance, yname_hash("material_override"), &material);
-    if (ok) editor_selection_set(editor, entity);
-    return ok;
+Vector3 editor_assets_place_next(EDITOR* editor, const ASSET_INFO* asset, const EDITOR_PLACE* place, Vector3 sideways, f32* way) {
+    Extents3D box = {0};
+    const b8 has_box = asset->type == ASSET_TYPE_MODEL && editor_place_box_get(editor, asset->id, &box);
+    const f32 half = has_box ? YMAX(box.max.x - box.min.x, box.max.z - box.min.z) * 0.5f : 0.5f;
+    if (*way > 0.0f) *way += half;
+    const Vector3 position = Vector3_add(has_box ? editor_place_stand(place, &box) : place->position, Vector3_multiply_scalar(sideways, *way));
+    *way += half * 1.1f;
+    return position;
 }
 
 b8 editor_assets_drop(EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before, const EDITOR_PLACE* place, Vector3 sideways) {
@@ -330,19 +333,14 @@ b8 editor_assets_drop(EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before
         ASSET_INFO info;
         if (!asset_registry_find(registry, editor->assets.dragged[i], "", &info)) continue;
         if (info.type == ASSET_TYPE_MATERIAL) {
-            has_any |= material_set(editor, place ? place->entity : parent, info.id);
+            const ENTITY_HANDLE entity = place ? place->entity : parent;
+            if (!editor_materials_set(editor, entity, place ? place->slot : YNAME_NONE, info.id)) continue;
+            editor_selection_set(editor, entity);
+            has_any = true;
             continue;
         }
-        if (!is_scene_or_model(info.type)) continue;
-        Vector3 position = {0};
-        if (place) {
-            Extents3D box = {0};
-            const b8 has_box = info.type == ASSET_TYPE_MODEL && editor_place_box_get(editor, info.id, &box);
-            const f32 half = has_box ? YMAX(box.max.x - box.min.x, box.max.z - box.min.z) * 0.5f : 0.5f;
-            if (way > 0.0f) way += half;
-            position = Vector3_add(has_box ? editor_place_stand(place, &box) : place->position, Vector3_multiply_scalar(sideways, way));
-            way += half * 1.1f;
-        }
+        if (!editor_assets_is_placed(info.type)) continue;
+        const Vector3 position = place ? editor_assets_place_next(editor, &info, place, sideways, &way) : Vector3_zero();
         char path[VFS_PATH_MAX];
         snprintf(path, sizeof(path), "%s", info.path);
         has_any |= editor_scene_add_at(editor, path, parent, before, place ? &position : 0);

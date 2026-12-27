@@ -100,6 +100,14 @@ void editor_scene_io_build(struct EDITOR* editor);
 
 /** @brief The open scene's text. Free it with yfree. */
 char* editor_scene_text(struct EDITOR* editor, u64* out_length);
+/** @brief False, with the reason for editor_error_end, if there is something in it that no file can have, such as a scene in itself. A game's scene is saved by nobody. */
+b8 editor_scene_can_be_saved(struct EDITOR* editor);
+/** @brief After something was added: watches the files that the scene uses. */
+void editor_scene_files_update(struct EDITOR* editor);
+/** @brief Around something that can fail: the first error that the engine writes to the log in between is the reason that is shown. */
+void editor_error_begin(struct EDITOR* editor);
+/** @returns false */
+b8 editor_error_end(struct EDITOR* editor, const char* what);
 /** @brief Ends what is being dragged or typed. */
 void editor_edits_finish(struct EDITOR* editor);
 /** @brief "res://..." for a file in the project's assets. False if it is somewhere else. */

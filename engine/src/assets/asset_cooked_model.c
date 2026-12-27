@@ -146,12 +146,19 @@ static void geometry_move(GEOMETRY_CONFIG* geometry, const Matrice4* world) {
     }
 }
 
+// 0 if there is none that ends in the chunk.
+static const char* text_at(const CHUNK* chunk, u32 place) {
+    return place < chunk->size && memchr(chunk->bytes + place, 0, chunk->size - place) ? (const char*)chunk->bytes + place : 0;
+}
+
 static b8 primitive_read(const CHUNK* chunk, const COOKED_PRIMITIVE* source, u32 number, u32 joint_count, GEOMETRY_CONFIG* out) {
     const void* vertices = items(chunk, source->vertices, source->vertex_count, sizeof(Vertex3D));
     const u32* indices = items(chunk, source->indices, source->index_count, sizeof(u32));
     const SKIN_VERTEX* skin = source->skin ? items(chunk, source->skin, source->vertex_count, sizeof(SKIN_VERTEX)) : 0;
     if (!vertices || !indices || !source->vertex_count || !source->index_count || (source->skin && !skin)) return false;
-    if (source->material >= chunk->size || !memchr(chunk->bytes + source->material, 0, chunk->size - source->material)) return false;
+    const char* material = text_at(chunk, source->material);
+    const char* slot = text_at(chunk, source->slot);
+    if (!material || !slot) return false;
     for (u32 i = 0; i < source->index_count; ++i) {
         if (indices[i] >= source->vertex_count) return false;
     }
@@ -177,7 +184,8 @@ static b8 primitive_read(const CHUNK* chunk, const COOKED_PRIMITIVE* source, u32
     } else {
         snprintf(out->name, sizeof(out->name), "%s", chunk->name);
     }
-    snprintf(out->material_name, sizeof(out->material_name), "%s", (const char*)chunk->bytes + source->material);
+    snprintf(out->material_name, sizeof(out->material_name), "%s", material);
+    out->material_slot = slot[0] ? yname_create(slot) : YNAME_NONE;
     return true;
 }
 

@@ -79,6 +79,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **3D viewport, picking, and gizmos** ([editor-history.md](editor-history.md#3d-viewport-picking-and-gizmos-2026-12-26)): the pane (`panel_viewport.{h,c}`) with a camera of its own, saved per project, and move, rotate and scale (`editor_gizmo.{h,c}`), which also work in a game's own view. For previews of assets: a `CAMERA_TEXTURE` each. For the place under the pointer: `editor_view_*` in `editor_gizmo.h` and `render_view_pick_request`.
 - **Saving, scenes in scenes, and `game_lib`** ([editor-history.md](editor-history.md#saving-scenes-in-scenes-and-the-games-library-2026-12-26)): `editor_scene_io.{h,c}` (everything that could lose changes goes through `editor_request`, which asks first), `editor_game_lib.{h,c}`, overrides in the Inspector. From the engine: `io/file_watch.h` and `platform/platform_process.h`.
 - **Asset Browser and import settings** ([editor-history.md](editor-history.md#asset-browser-and-import-settings-2026-12-27)): the pane (`panel_asset_browser.{h,c}`), assets in the Inspector (`panel_asset_inspector.{h,c}`), and dragging into the scene (`editor_assets.{h,c}`, `editor_place.c` for the place that was hit). A slot for an asset in any panel: `editor_asset_slot_build`. From the engine: `assets/asset_files.h` moves, renames and deletes, `platform/platform_trash.h`.
+- **Copying and previews** ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)): copy, cut, paste and duplicate (`editor_clipboard.{h,c}`), what is dragged is shown in the scene (`editor_preview.{h,c}`), and materials for single parts of a model (`editor_materials.{h,c}`).
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
@@ -92,6 +93,7 @@ Each step fits roughly one session. Steps 1 to 5 are done: [editor-history.md](e
 - **Files:** `editor_lib/src/editor_play.{h,c}`, `editor/src/main.zig` (`--run` mode). Starting and stopping a program with its output is done: `engine/src/platform/platform_process.h`, used for building in `editor_game_lib.c`.
 - **Watch out:** A crash in the Play child process must report exit code/crash log in the Console without crashing or dirtying the Editor.
 - **Done when:** Both Play modes work on Linux (and child-process launch builds on Windows) on a zero-compiler `.yscript` project with no `game_lib`, and killing the child process leaves the Editor healthy.
+- **Also check on the phone and the Quest 3S:** materials of single parts ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)) changed the renderer and were only built for them. Same picture and speed as commit `646c0d7`, in turns.
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -114,7 +116,7 @@ Each step fits roughly one session. Steps 1 to 5 are done: [editor-history.md](e
 
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
 - **Animation Timeline & Curve Editor** built on the mockup curve canvas for skeletal clips and keyframed entity properties.
-- **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, warn when an asset is over a budget, and a material for each part of a model on an entity (`material_override` only replaces that of the first part).
+- **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md).

@@ -446,37 +446,33 @@ static void drop_update(EDITOR* editor, const UI_BOX* box, Vector2 point) {
     const EDITOR_VIEW* view = &editor->viewport.view;
     ASSET_INFO info;
     // A material needs what is really there.
-    const b8 snaps = editor->gizmo.is_snapping != control_is_held() && !editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
-    const EDITOR_PLACE place = editor_place_find(editor, view, point, snaps);
+    const b8 is_material = editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
+    const b8 snaps = editor->gizmo.is_snapping != control_is_held() && !is_material;
+    EDITOR_PLACE place = editor_place_find(editor, view, point, snaps);
+    place.slot = shift_is_held() ? YNAME_NONE : editor_materials_slot_at(editor, &place);
+    Vector3 sideways = {{{view->right.x, 0.0f, view->right.z}}};
+    sideways = Vector3_length_squared(sideways) > 1e-6f ? Vector3_normalized(sideways) : (Vector3){{{1.0f, 0.0f, 0.0f}}};
     if (is_dropped) {
-        Vector3 sideways = {{{view->right.x, 0.0f, view->right.z}}};
-        sideways = Vector3_length_squared(sideways) > 1e-6f ? Vector3_normalized(sideways) : (Vector3){{{1.0f, 0.0f, 0.0f}}};
         editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, sideways);
         editor_place_models_free(editor);
         return;
     }
-    assets->has_place = true;
+    if (is_material) editor_preview_material(editor, place.entity, place.slot, info.id);
+    ASSET_INFO other;
+    assets->has_place = !is_material || editor_assets_dragged_find(editor, ASSET_TYPE_MODEL, &other) || editor_assets_dragged_find(editor, ASSET_TYPE_SCENE, &other);
     assets->place = place;
+    assets->sideways = sideways;
 }
 
-static void place_draw(EDITOR* editor) {
-    const EDITOR_ASSETS* assets = &editor->assets;
+// Which way the surface looks. What is dragged stands there already (editor_preview.h).
+static void place_draw(const EDITOR* editor) {
+    const EDITOR_PLACE* place = &editor->assets.place;
     const PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (!assets->has_place) return;
+    if (!editor->assets.has_place) return;
     const DEBUG_LINE_STYLE style = {.color = selected_color, .width = 2.0f * state->ui_scale, .overlay = true};
-    Extents3D box;
-    Matrice4 transform;
-    ASSET_INFO info;
-    if (editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info)) {
-        if (mesh_box_get(editor, assets->place.entity, &box, &transform)) debug_box(box, &transform, &style);
-        return;
-    }
-    const f32 size = editor_view_length(&state->view, assets->place.position, 14.0f * state->ui_scale);
-    debug_circle(assets->place.position, assets->place.normal, size, &style);
-    debug_line(assets->place.position, Vector3_add(assets->place.position, Vector3_multiply_scalar(assets->place.normal, size * 1.6f)), &style);
-    if (!editor_assets_dragged_find(editor, ASSET_TYPE_MODEL, &info) || !editor_place_box_get(editor, info.id, &box)) return;
-    transform = Matrice4_translation(editor_place_stand(&assets->place, &box));
-    debug_box(box, &transform, &style);
+    const f32 size = editor_view_length(&state->view, place->position, 14.0f * state->ui_scale);
+    debug_circle(place->position, place->normal, size, &style);
+    debug_line(place->position, Vector3_add(place->position, Vector3_multiply_scalar(place->normal, size * 1.6f)), &style);
 }
 
 void panel_viewport_game_drop_update(EDITOR* editor) {

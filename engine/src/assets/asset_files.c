@@ -175,19 +175,20 @@ b8 asset_files_name_check(const char* name, char* out_reason) {
     return true;
 }
 
-b8 asset_files_move_check(const ASSET_MOVE* moves, u32 count, char* out_reason) {
+static b8 paths_check(const ASSET_MOVE* moves, u32 count, b8 is_copy, char* out_reason) {
+    const char* done = is_copy ? "copied" : "moved";
     for (u32 i = 0; i < count; ++i) {
         const char *from = moves[i].from, *to = moves[i].to;
         char normal[VFS_PATH_MAX], folder[VFS_PATH_MAX], import_path[VFS_PATH_MAX];
-        if (strncmp(from, ROOT, sizeof(ROOT) - 1) != 0 || strncmp(to, ROOT, sizeof(ROOT) - 1) != 0) return reason_set(out_reason, "Only files of the project can be moved.");
-        if (!from[sizeof(ROOT) - 1]) return reason_set(out_reason, "The folder of the project itself can't be moved.");
+        if ((!is_copy && strncmp(from, ROOT, sizeof(ROOT) - 1) != 0) || strncmp(to, ROOT, sizeof(ROOT) - 1) != 0) return reason_set(out_reason, "Only files of the project can be %s.", done);
+        if (!name_of(from)[0]) return reason_set(out_reason, "The folder of the project itself can't be %s.", done);
         if (!vfs_path_normalize(to, normal, sizeof(normal)) || strcmp(normal, to) != 0) return reason_set(out_reason, "The path '%s' isn't possible.", to);
         if (strlen(to) + sizeof(ASSET_IMPORT_EXTENSION) > VFS_PATH_MAX) return reason_set(out_reason, "The path '%s' is too long.", to);
         if (!asset_files_name_check(name_of(to), out_reason)) return false;
         if (!filesystem_exists(from)) return reason_set(out_reason, "'%s' isn't there any more.", from);
         if (strcmp(from, to) == 0) return reason_set(out_reason, "'%s' is there already.", to);
         const b8 is_a_folder = is_folder(from);
-        if (is_a_folder && is_in(to, from)) return reason_set(out_reason, "'%s' can't be moved into itself.", from);
+        if (is_a_folder && is_in(to, from)) return reason_set(out_reason, "'%s' can't be %s into itself.", from, done);
         if (filesystem_exists(to)) return reason_set(out_reason, "'%s' exists already.", to);
         snprintf(folder, sizeof(folder), "%.*s", (int)folder_length(to), to);
         if (!filesystem_exists(folder)) return reason_set(out_reason, "There is no folder '%s'.", folder);
@@ -199,6 +200,10 @@ b8 asset_files_move_check(const ASSET_MOVE* moves, u32 count, char* out_reason) 
         }
     }
     return true;
+}
+
+b8 asset_files_move_check(const ASSET_MOVE* moves, u32 count, char* out_reason) {
+    return paths_check(moves, count, false, out_reason);
 }
 //END Checks
 
@@ -445,6 +450,7 @@ b8 asset_files_move(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count
 
 typedef struct BREAKS {
     const MOVER* mover;
+    b8 is_copy;  // everything is also where it was
     const char* model;
     PFN_asset_files_use function;
     void* user;
@@ -474,9 +480,11 @@ static void break_look(const char* path, void* user) {
     const b8 is_moved = path_map(breaks->mover->all, count, path, new_path);
     const b8 is_model_moved = path_map(breaks->mover->all, count, breaks->model, new_model);
     if (!is_moved && !is_model_moved) return;
+    if (breaks->is_copy && !is_model_moved) return;
     if (!is_moved) snprintf(new_path, sizeof(new_path), "%s", path);
     if (!is_model_moved) snprintf(new_model, sizeof(new_model), "%s", breaks->model);
-    if (way_follow(breaks->model, path, new_model, wanted) && strcmp(wanted, new_path) == 0) return;
+    const b8 is_way = way_follow(breaks->model, path, new_model, wanted);
+    if (is_way && (strcmp(wanted, new_path) == 0 || (breaks->is_copy && filesystem_exists(wanted)))) return;
     // Pictures are also looked for there, by their names without the extension.
     const char *name = name_of(path), *new_name = name_of(new_path);
     const u64 stem = strcspn(name, ".");
@@ -486,10 +494,10 @@ static void break_look(const char* path, void* user) {
     if (breaks->function) breaks->function(breaks->model, path, breaks->user);
 }
 
-u32 asset_files_move_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, PFN_asset_files_use function, void* user) {
+static u32 breaks_find(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, b8 is_copy, PFN_asset_files_use function, void* user) {
     MOVER mover;
     mover_create(&mover, registry, moves, count);
-    BREAKS breaks = {.mover = &mover, .function = function, .user = user};
+    BREAKS breaks = {.mover = &mover, .is_copy = is_copy, .function = function, .user = user};
     const u32 asset_count = asset_registry_count(registry);
     for (u32 i = 0; i < asset_count; ++i) {
         ASSET_INFO info;
@@ -499,6 +507,14 @@ u32 asset_files_move_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u
     }
     mover_destroy(&mover);
     return breaks.count;
+}
+
+u32 asset_files_move_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 count, PFN_asset_files_use function, void* user) {
+    return breaks_find(registry, moves, count, false, function, user);
+}
+
+u32 asset_files_copy_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, PFN_asset_files_use function, void* user) {
+    return breaks_find(registry, copies, count, true, function, user);
 }
 //END Moving
 
@@ -608,6 +624,67 @@ b8 asset_files_remove(ASSET_REGISTRY* registry, const char* const* paths, u32 co
     return result;
 }
 //END Deleting
+
+//START Copying
+static b8 file_copy(const char* from, const char* to) {
+    u64 size = 0;
+    void* bytes = filesystem_read_file(from, &size);
+    const b8 result = bytes && filesystem_write_file(to, bytes, size);
+    if (bytes) yfree(bytes);
+    return result;
+}
+
+// Adds the copied files to `out_files`, a darray.
+static b8 path_copy(LINEAR_ALLOCATOR* arena, const char* from, const char* to, const char*** out_files) {
+    if (!is_folder(from)) {
+        const char* kept = text_keep(arena, to);
+        darray_push(*out_files, kept);
+        return file_copy(from, to);
+    }
+    FOLDER_CONTENT content = {.arena = arena, .folder = from, .folders = darray_create(const char*), .files = darray_create(const char*)};
+    b8 result = filesystem_visit(from, content_entry, &content) && filesystem_folder_create(to);
+    for (u32 kind = 0; kind < 2; ++kind) {
+        const char** entries = kind ? content.folders : content.files;
+        for (u32 i = 0; result && i < darray_length(entries); ++i) {
+            char inner[VFS_PATH_MAX];
+            result = snprintf(inner, sizeof(inner), "%s/%s", to, name_of(entries[i])) < (int)sizeof(inner) && path_copy(arena, entries[i], inner, out_files);
+        }
+    }
+    darray_destroy(content.files);
+    darray_destroy(content.folders);
+    return result;
+}
+
+b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, char* out_reason) {
+    if (!paths_check(copies, count, true, out_reason)) return false;
+    MOVER mover;
+    mover_create(&mover, registry, copies, count);
+    const char** files = darray_create(const char*);
+    const u32 all = (u32)darray_length(mover.all);
+    b8 result = true;
+    u32 done = 0;
+    for (; result && done < all; ++done) {
+        result = path_copy(&mover.arena, mover.all[done].from, mover.all[done].to, &files);
+        if (!result) reason_set(out_reason, "'%s' can't be copied. Perhaps it can't be written there, or there is no room.", mover.all[done].from);
+    }
+    for (u32 i = 0; result && i < darray_length(files); ++i) {
+        const ASSET_FILE_TYPE* type = asset_file_type(files[i]);
+        char import_path[VFS_PATH_MAX];
+        // Without an .import file, it gets a new one with its ID when the registry looks.
+        if (!type || (type->importer && (!asset_import_path(files[i], import_path) || !filesystem_exists(import_path)))) continue;
+        result = asset_id_renew(files[i]);
+        if (!result) reason_set(out_reason, "'%s' has an ID that can't be read, so it can't be copied.", files[i]);
+    }
+    // Not half of them, and none with the ID of another one.
+    while (!result && done-- > 0) {
+        if (filesystem_exists(mover.all[done].to)) path_delete(&mover.arena, mover.all[done].to, false);
+    }
+    darray_destroy(files);
+    mover_destroy(&mover);
+    asset_registry_scan(registry, true, 0);
+    return result;
+}
+//END Copying
 
 b8 asset_files_folder_create(ASSET_REGISTRY* registry, const char* path, char* out_reason) {
     char normal[VFS_PATH_MAX];

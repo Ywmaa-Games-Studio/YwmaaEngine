@@ -262,6 +262,56 @@ static u8 files_found_by_their_place(void) {
     return true;
 }
 
+static b8 copy(TEST* test, const char* from, const char* to) {
+    test->reason[0] = 0;
+    return asset_files_copy(test->registry, &(ASSET_MOVE){from, to}, 1, test->reason);
+}
+
+// The copy is another asset with new IDs, and the first one is as it was.
+static b8 is_copied(TEST* test, const char* from, const char* to) {
+    ASSET_INFO first, second;
+    ASSET_CONFLICT conflict;
+    return asset_registry_find(test->registry, from, "", &first) && asset_registry_find(test->registry, to, "", &second) && !asset_id_equal(first.id, second.id) &&
+           first.type == second.type && !asset_registry_conflict_at(test->registry, 0, &conflict);
+}
+
+static u8 files_are_copied(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test));
+    // Beside it, with what its author wrote.
+    expect_to_be_true(copy(&test, "res://materials/coat.y_material", "res://materials/coat 2.y_material"));
+    expect_to_be_true(is_copied(&test, "res://materials/coat.y_material", "res://materials/coat 2.y_material") && is_at(&test, COAT_ID, "res://materials/coat.y_material"));
+    expect_to_be_true(file_is("res://materials/coat.y_material", coat, "res://textures/fur.tga", ""));
+    ASSET_INFO info;
+    expect_to_be_true(asset_registry_find(test.registry, "res://materials/coat 2.y_material", "", &info) && info.dependency_count == 1);
+    // A model has its parts and settings, and what is only there for it.
+    expect_to_be_true(copy(&test, "res://models/fox.gltf", "res://models/fox 2.gltf") && is_copied(&test, "res://models/fox.gltf", "res://models/fox 2.gltf"));
+    expect_to_be_false(filesystem_exists("res://models/fox 2.bin"));
+    expect_to_be_true(copy(&test, "res://models/fox.gltf", "res://empty/fox.gltf") && is_copied(&test, "res://models/fox.gltf", "res://empty/fox.gltf"));
+    expect_to_be_true(filesystem_exists("res://empty/fox.bin") && filesystem_exists("res://models/fox.bin"));
+    ASSET_INFO part, copied_part;
+    expect_to_be_true(asset_registry_find(test.registry, "res://models/fox.gltf", "mat:Fur", &part) && asset_registry_find(test.registry, "res://empty/fox.gltf", "mat:Fur", &copied_part));
+    expect_to_be_false(asset_id_equal(part.id, copied_part.id));
+    // A folder with everything in it.
+    expect_to_be_true(copy(&test, "res://models", "res://empty/models") && is_copied(&test, "res://models/fox.gltf", "res://empty/models/fox.gltf"));
+    expect_to_be_true(filesystem_exists("res://empty/models/fox.bin"));
+    // Cooked, the pictures that a model finds by their place are known. Those in res://textures are found from everywhere.
+    expect_to_be_true(asset_cook_path(test.cooker, "res://models/fox.gltf", 0));
+    const ASSET_MOVE beside = {"res://models/fox.gltf", "res://models/fox 3.gltf"}, deeper = {"res://models/fox.gltf", "res://empty/a/fox.gltf"}, picture = {"res://textures/fur.tga", "res://hair.tga"};
+    expect_should_be(0, asset_files_copy_breaks(test.registry, &beside, 1, 0, 0) + asset_files_copy_breaks(test.registry, &deeper, 1, 0, 0) + asset_files_copy_breaks(test.registry, &picture, 1, 0, 0));
+    // What isn't possible.
+    expect_to_be_true(!copy(&test, "res://models", "res://models/inside") && test.reason[0] && !filesystem_exists("res://models/inside"));
+    expect_to_be_true(!copy(&test, "res://models/fox.gltf", "res://models/fox.gltf") && !copy(&test, "res://models/fox.gltf", "res://empty/fox.gltf"));
+    expect_to_be_true(!copy(&test, "res://gone.glb", "res://there.glb") && !copy(&test, "res://", "res://all"));
+    // One that can't get an ID: neither it nor what came before it.
+    expect_to_be_true(write_file("res://broken.y_material", "!version = 1\nid = \"none\"\n"));
+    const ASSET_MOVE both[] = {{"res://materials/coat.y_material", "res://coat.y_material"}, {"res://broken.y_material", "res://broken 2.y_material"}};
+    expect_to_be_true(!asset_files_copy(test.registry, both, 2, test.reason) && test.reason[0]);
+    expect_to_be_false(filesystem_exists("res://coat.y_material") || filesystem_exists("res://broken 2.y_material"));
+    test_end(&test);
+    return true;
+}
+
 static u8 files_are_deleted(void) {
     TEST test;
     expect_to_be_true(test_begin(&test) && asset_cook_path(test.cooker, "res://models/fox.gltf", 0));
@@ -432,6 +482,7 @@ void asset_files_register_tests(void) {
     test_manager_register_test(files_take_everything_along, "Moved and renamed assets keep their IDs, and the paths in other files are corrected");
     test_manager_register_test(files_that_cant_move, "Moves that aren't possible change nothing");
     test_manager_register_test(files_found_by_their_place, "Files that are found by their place are named before a move, or corrected");
+    test_manager_register_test(files_are_copied, "Copied files are assets of their own");
     test_manager_register_test(files_are_deleted, "What uses an asset is known before it is deleted, also into the trash");
     test_manager_register_test(scans_read_only_changes, "Scans read only what changed, and tell of files with the same ID");
     test_manager_register_test(imports_name_materials_by_id, "Models get other materials by their ID, and the memory on the Quest is known on a PC");

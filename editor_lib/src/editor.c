@@ -184,6 +184,8 @@ b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root) {
 
 //START Scene lifecycle & undo
 void editor_scene_close(EDITOR* editor) {
+    editor_preview_close(editor);
+    editor_clipboard_scene_forget(editor);
     panel_viewport_scene_close(editor);
     if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
     // Destroy SCENE_UNDO before both its journal and its SCENE_TREE (scene_tree_destroy touches tree->undo).
@@ -260,6 +262,7 @@ void editor_active_set(EDITOR* editor, b8 is_active) {
         editor->shortcut = (E_KEYS)0;
         editor->shortcut_shift = false;
         editor_gizmo_finish(editor);
+        editor_preview_close(editor);
         if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
     }
 }
@@ -672,6 +675,8 @@ void editor_destroy(EDITOR* editor) {
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
+    editor_clipboard_destroy(editor);
+    editor_materials_destroy(&editor->materials);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -749,6 +754,10 @@ static void menus_build(EDITOR* editor) {
         const b8 has_assets = editor->assets.is_active;
         const u32 count = has_assets ? editor_assets_selected_count(editor) : editor->selection.count;
         const b8 is_fixed = has_assets && !editor->assets.can_change;
+        if (ui_menu_item_ex("Cut", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SCISSORS, .shortcut = "Ctrl+X", .is_disabled = !editor_can_cut(editor)})) editor_cut(editor);
+        if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) editor_copy(editor);
+        if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !editor_can_paste(editor)})) editor_paste(editor);
+        if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) editor_duplicate(editor);
         if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = count != 1u || is_fixed})) {
             if (has_assets) panel_asset_browser_rename_begin(editor);
             else editor_selection_rename_begin(editor);
@@ -851,6 +860,13 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_Z && !editor->shortcut_shift) editor_undo(editor);
         else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) editor_redo(editor);
     }
+    // Not while the camera flies: D is a direction then, and Ctrl may be held.
+    if (!is_typing && !editor->viewport.drag && !editor->assets.is_dragging) {
+        if (editor->shortcut == KEY_C) editor_copy(editor);
+        else if (editor->shortcut == KEY_X) editor_cut(editor);
+        else if (editor->shortcut == KEY_V) editor_paste(editor);
+        else if (editor->shortcut == KEY_D) editor_duplicate(editor);
+    }
     if (editor->assets.is_active && !is_typing) {
         if (input_is_key_just_pressed(KEY_F2)) panel_asset_browser_rename_begin(editor);
         if (input_is_key_just_pressed(KEY_DELETE)) panel_asset_browser_delete_ask(editor);
@@ -915,6 +931,7 @@ void editor_build(EDITOR* editor) {
     }
 
     if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
+    editor_preview_update(editor);
     // Loads what is new and removes what is gone. Animations stand still.
     if (!editor->is_embedded && editor->viewport.render_scene) render_scene_update(editor->viewport.render_scene, 0.0f);
     panel_viewport_draw(editor);

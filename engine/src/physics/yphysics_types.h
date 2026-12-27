@@ -6,7 +6,7 @@
 #include "math/math_types.h"
 
 // Changes when YPHYSICS_PLUGIN or a struct it uses does, so that an old library isn't used by mistake.
-#define YPHYSICS_PLUGIN_VERSION 1U
+#define YPHYSICS_PLUGIN_VERSION 2U
 
 // Handles: once the object is gone, its handle stays invalid, also if the index is used again.
 // All zero is never valid.
@@ -28,13 +28,35 @@ typedef struct YPHYS_SHAPE_HANDLE {
 typedef enum E_YPHYS_SHAPE_TYPE {
     YPHYS_SHAPE_TYPE_BOX,
     YPHYS_SHAPE_TYPE_SPHERE,
+    YPHYS_SHAPE_TYPE_CAPSULE,   // a cylinder along Y with half a sphere on both ends
+    YPHYS_SHAPE_TYPE_CYLINDER,  // along Y
+    YPHYS_SHAPE_TYPE_HULL,      // the smallest convex shape around points
+    YPHYS_SHAPE_TYPE_MESH,      // triangles. Not for dynamic bodies, and meshes don't touch each other
+    YPHYS_SHAPE_TYPE_COMPOUND,  // several shapes that move as one
 } E_YPHYS_SHAPE_TYPE;
 
+// One shape in a compound. The compound keeps what it needs: the shape may be destroyed after.
+typedef struct YPHYS_SHAPE_CHILD {
+    YPHYS_SHAPE_HANDLE shape;  // of the same world. Can be a compound, too
+    Vector3 position;
+    Quaternion rotation;  // all zero means not turned
+} YPHYS_SHAPE_CHILD;
+
+// Points, indices and children are copied.
 typedef struct YPHYS_SHAPE_DESC {
     E_YPHYS_SHAPE_TYPE type;
     Vector3 half_extents;  // box, in meters
-    f32 radius;            // sphere, in meters
-    f32 density;           // kg/m³, 0 for 1000 (water)
+    f32 radius;            // sphere, capsule, cylinder, in meters
+    f32 half_height;       // capsule: of the part between the half spheres. Cylinder: of all of it
+    f32 density;           // kg/m³, 0 for 1000 (water). A mesh has none, and a compound those of its children
+
+    const Vector3* points;  // hull and mesh
+    u32 point_count;        // a hull may keep up to 256 of them
+    const u32* indices;     // mesh: three per triangle, counterclockwise seen from the front. Bodies only touch the front
+    u32 index_count;
+
+    const YPHYS_SHAPE_CHILD* children;  // compound
+    u32 child_count;
 } YPHYS_SHAPE_DESC;
 
 typedef enum E_YPHYS_BODY_TYPE {
@@ -52,6 +74,20 @@ typedef struct YPHYS_BODY_DESC {
     Vector3 angular_velocity;  // radians per second
     f32 friction;              // from 0
     f32 restitution;           // 0 doesn't bounce, 1 keeps all its speed
+    f32 mass;                  // kg, 0 for what the shape and its density give
+    f32 linear_damping;        // part of its speed that it loses per second, 0 for none. 0.05 is a good start
+    f32 angular_damping;       // the same for turning
+    b8 has_gravity_factor;     // whether gravity_factor is used. Without, it is 1
+    f32 gravity_factor;        // times the world's gravity: 0 floats, below 0 rises
+
+    // Two bodies collide if each one's mask has a bit of the other's layer.
+    b8 has_layers;  // whether these are used. Without, it is in layer 1 and collides with all
+    u32 layer;      // bits
+    u32 mask;       // bits
+
+    b8 is_continuous;  // for small fast ones such as bullets, so that they don't pass through thin walls. Costs more
+    b8 never_sleeps;
+    b8 starts_asleep;  // until something touches it
     u64 user_data;
 } YPHYS_BODY_DESC;
 
@@ -62,6 +98,38 @@ typedef struct YPHYS_BODY_STATE {
     Vector3 angular_velocity;
     b8 is_awake;
 } YPHYS_BODY_STATE;
+
+// What rays, sweeps and overlaps find. All zero finds everything, but only the front of a mesh's triangles.
+typedef struct YPHYS_QUERY_FILTER {
+    b8 has_mask;  // whether mask is used
+    u32 mask;     // only bodies with one of these bits in their layer
+    b8 skip_static;
+    b8 skip_moving;  // kinematic and dynamic ones
+    b8 hits_back_faces;
+    const YPHYS_BODY_HANDLE* ignored;  // such as the one that shoots
+    u32 ignored_count;
+} YPHYS_QUERY_FILTER;
+
+typedef struct YPHYS_HIT {
+    YPHYS_BODY_HANDLE body;
+    u64 user_data;  // the body's
+    Vector3 position;
+    Vector3 normal;  // of the body's surface, length 1. Inside of a body, the way out, or for a ray where it came from
+    f32 distance;    // from the start, 0 if it started inside
+    f32 fraction;    // the same as part of max_distance, 0 to 1
+    f32 penetration;  // sweeps and overlaps: how deep the shape is inside, in meters, if distance is 0
+    u32 child;        // which one of a compound, otherwise 0
+} YPHYS_HIT;
+
+typedef enum E_YPHYS_LINE_KIND {
+    YPHYS_LINE_KIND_STATIC,
+    YPHYS_LINE_KIND_KINEMATIC,
+    YPHYS_LINE_KIND_AWAKE,
+    YPHYS_LINE_KIND_ASLEEP,
+    YPHYS_LINE_KIND_COUNT,
+} E_YPHYS_LINE_KIND;
+
+typedef void (*PFN_yphysics_line)(void* context, Vector3 from, Vector3 to, E_YPHYS_LINE_KIND kind);
 
 struct YPHYSICS_PLUGIN;
 
@@ -118,4 +186,18 @@ typedef struct YPHYSICS_PLUGIN {
     b8 (*body_transform_set)(void* world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation);
     b8 (*body_velocity_set)(void* world, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular);
     b8 (*body_user_data_get)(void* world, YPHYS_BODY_HANDLE body, u64* out_user_data);
+    b8 (*body_move_to)(void* world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation, f32 dt);
+    b8 (*body_force_add)(void* world, YPHYS_BODY_HANDLE body, Vector3 force, Vector3 torque);
+    b8 (*body_impulse_add)(void* world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 angular_impulse);
+    b8 (*body_impulse_add_at)(void* world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point);
+    b8 (*body_awake_set)(void* world, YPHYS_BODY_HANDLE body, b8 is_awake);
+    b8 (*body_layers_set)(void* world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask);
+
+    // The frontend checks the numbers. direction has length 1, filter is never 0, max_hits is at least 1.
+    u32 (*ray_cast)(void* world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+    u32 (*shape_cast)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+    u32 (*overlap)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+
+    // box: only what is near it, 0 for all.
+    void (*lines_get)(void* world, const Extents3D* box, PFN_yphysics_line line, void* context);
 } YPHYSICS_PLUGIN;

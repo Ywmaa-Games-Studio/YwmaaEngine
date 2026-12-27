@@ -58,7 +58,7 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ### Collision Layers, Masks & Events
 
-- 32-bit collision layer/mask filters mapped onto broadphase layers (static vs. dynamic/moving) and object layers.
+- 32-bit collision layers and masks (done): two bodies collide if each one's mask has a bit of the other's layer. Static and moving bodies are in separate broad-phase layers.
 - Contact and trigger callbacks push into a lock-free/bounded event queue during worker stepping and drain safely on the sim/main thread (`ENTER`, `STAY`, `EXIT`) — so gameplay handlers can mutate `YWORLD` without thread-safety bugs.
 
 ### Cooked Collision Assets & `.import` Integration
@@ -68,17 +68,20 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ### Debug Visualization
 
-- Optional draw hook feeds collider wireframes, contact points/normals, AABBs, raycasts, sweeps, and joint limits directly into the Renderer's debug-lines pass ([roadmap-renderer.md](roadmap-renderer.md)).
+- `yphysics_debug_draw` shows the shapes of all bodies (done). Later also contact points and normals, and joint limits. They go directly into the Renderer's debug-lines pass ([roadmap-renderer.md](roadmap-renderer.md)).
 
 ## Steps
 
-Each step fits roughly one session. Step 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`) is done, see [physics-history.md](physics-history.md).
+Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`) and 2 (all shapes, layers, forces, queries, debug lines) are done, see [physics-history.md](physics-history.md).
 
-### 2. Core Shapes, Rigid Bodies, Layers & Spatial Queries
-- **Scope:** Boxes and spheres, body types, friction and restitution are there since step 1. Add Box, Sphere, Capsule, Cylinder, Convex Hull, Triangle Mesh, and Compound shapes; Static, Kinematic, and Dynamic rigid bodies (mass, friction, restitution, damping, CCD, sleeping, gravity factor); 32-bit collision layers/masks; raycasts, sphere/capsule/box sweeps, and overlap queries; plus debug-line wireframe emission.
-- **Files:** `engine/src/physics/yphysics.h`, `physics_jolt/jolt_backend.cpp`, tests in `test/src/physics/`.
-- **Watch out:** Keep ray/sweep queries lock-safe and allocation-free (caller-provided hit arrays or fixed caps).
-- **Done when:** Unit tests cover all shape types, restitution/friction/CCD/sleep, layer filtering, ray/sweep/overlap hits, and debug wireframe rendering in the testbed.
+**For whoever does step 3:**
+
+- `physics_jolt/src/jolt_world.h` is what the files of the library share. New parts get a file of their own and a `..._register` function, as [jolt_queries.cpp](../physics_jolt/src/jolt_queries.cpp) has, and go into `jolt_plugin_sources` in `build.zig`.
+- A changed struct or function table needs a higher `YPHYSICS_PLUGIN_VERSION`.
+- Friction, damping, gravity factor and mass can only be set when a body is created. Editing them live needs functions for it.
+- Damping of 0 means none, so components should start with 0.05, or balls roll forever.
+- A moved kinematic entity calls `yphysics_body_move_to` before every step, a teleported one `yphysics_body_transform_set`.
+- To show colliders in the editor: `yphysics_debug_draw`, with a box around what is near for large meshes. It needs a world, so either the editor keeps one, or shapes get a function that draws them without one.
 
 ### 3. `YWORLD` ECS Sync, Fixed-Step Interpolation & Trigger Areas
 - **Scope:** Add reflected `RigidBody`, `Collider`, and `TriggerArea` components (`YPROPERTY_DESC`) to `YWORLD`, fixed-step accumulator + `prev → curr` render interpolation, and thread-safe batched `ENTER`/`STAY`/`EXIT` contact and trigger event queues drained on the sim thread.

@@ -1978,10 +1978,18 @@ fn addJoltSources(b: *std.Build, io: std.Io, module: *std.Build.Module, flags: [
     }
 }
 
+const jolt_plugin_sources = [_][]const u8{
+    "physics_jolt/src/jolt_runtime.cpp",
+    "physics_jolt/src/jolt_shapes.cpp",
+    "physics_jolt/src/jolt_queries.cpp",
+    "physics_jolt/src/jolt_lines.cpp",
+    "physics_jolt/src/physics_jolt_plugin_main.cpp",
+};
+
 fn addJoltPluginSources(b: *std.Build, module: *std.Build.Module, flags: []const []const u8) void {
     module.addIncludePath(b.path("engine/src"));
     module.addSystemIncludePath(b.path("physics_jolt/thirdparty/jolt"));
-    for ([_][]const u8{ "physics_jolt/src/jolt_runtime.cpp", "physics_jolt/src/physics_jolt_plugin_main.cpp" }) |path| {
+    for (jolt_plugin_sources) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
 }
@@ -2389,11 +2397,6 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         jolt_ar.addFileArg(obj);
     }
 
-    const jolt_plugin_cpp = [_][]const u8{
-        "physics_jolt/src/jolt_runtime.cpp",
-        "physics_jolt/src/physics_jolt_plugin_main.cpp",
-    };
-
     const physics_tsan_srcs = [_][]const u8{
         "test/physics/main.c",
         "test/jobs/platform.c",
@@ -2415,8 +2418,8 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/systems/job_system.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_cpp, jolt_tsan_archive);
-    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, determinismCSources(false), &.{}, &jolt_plugin_cpp, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, determinismCSources(false), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
 }
 
 fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {

@@ -80,6 +80,8 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
     PICTURE_CHANGE_LINES_SHOWN,
+    // Shapes of the physics as lines, two seconds after they started to fall. Also from here on.
+    PICTURE_CHANGE_PHYSICS_SHOWN,
     PICTURE_CHANGE_RESIZED,
     PICTURE_CHANGE_REBUILT,
     // The camera comes from elsewhere, so some shadows are from before it arrived.
@@ -90,7 +92,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define HOLES_MATERIAL "pictures_holes"
 #define SHADER_MATERIAL "pictures_shader"
@@ -297,6 +299,7 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     switch (change) {
         case PICTURE_CHANGE_SUN_TURNED:
             lines_shown = false;
+            physics_demo_stop(&state->physics_demo);
             sun_turn(state, 100.0f);
             return false;
         case PICTURE_CHANGE_BOX_ADDED:
@@ -349,6 +352,10 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             return false;
         case PICTURE_CHANGE_LINES_SHOWN:
             lines_shown = true;
+            return false;
+        case PICTURE_CHANGE_PHYSICS_SHOWN:
+            physics_demo_start(&state->physics_demo, (Vector3){{{-88.0f, 62.0f, 60.0f}}}, false);
+            physics_demo_steps_run(&state->physics_demo, 120);
             return false;
         case PICTURE_CHANGE_RESIZED:
             // The same size, but everything that depends on it is created again.

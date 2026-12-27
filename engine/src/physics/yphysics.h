@@ -3,8 +3,9 @@
 // Jolt in the library physics_jolt, which is loaded when the first world is created.
 //
 // Worlds are independent of each other: there can be hundreds, and different threads may use different worlds at
-// the same time. One world is used by one thread at a time. While it steps, it spreads its work over the job
-// system by itself.
+// the same time. One world is used by one thread at a time, except for queries (rays, sweeps, overlaps): any number
+// of threads can make them at once, while nobody steps or changes the world. While it steps, it spreads its work
+// over the job system by itself.
 //
 // Built with -Dphysics=none, these functions exist but do nothing: no world can be created.
 
@@ -45,3 +46,29 @@ YAPI b8 yphysics_body_transform_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body
 // False for a static body.
 YAPI b8 yphysics_body_velocity_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular);
 YAPI b8 yphysics_body_user_data_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u64* out_user_data);
+// Gives a kinematic body the velocity that brings it there in the next step of dt seconds, so that it pushes others and
+// carries what stands on it. Call it before every step: the velocity stays. False for other bodies.
+YAPI b8 yphysics_body_move_to(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation, f32 dt);
+// These three wake a dynamic body up, and are false for others. Forces (N, Nm) last for the next step only.
+YAPI b8 yphysics_body_force_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 force, Vector3 torque);
+// Changes its velocity at once (kg m/s).
+YAPI b8 yphysics_body_impulse_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 angular_impulse);
+// At a point in the world, which can also turn it.
+YAPI b8 yphysics_body_impulse_add_at(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point);
+// False for a static body.
+YAPI b8 yphysics_body_awake_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_awake);
+// See YPHYS_BODY_DESC. Exactly these bits, so with a mask of 0 it collides with nothing.
+YAPI b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask);
+
+// Queries. They write up to max_hits hits, the nearest first and one per body, and return how many. If there are more,
+// the farthest are left out, so 1 asks for the first hit, and is the fastest. They allocate nothing.
+// filter can be 0. direction can have any length above 0; max_distance is in meters.
+YAPI u32 yphysics_ray_cast(YPHYSICS_WORLD world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+// Moves a shape along a line. Any shape without a mesh in it.
+YAPI u32 yphysics_shape_cast(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+// What a shape touches, the deepest first. Any shape without a mesh in it.
+YAPI u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+
+// The shapes of all bodies as lines, to see them: yphysics_debug.h draws them. box can be 0 for all of the world,
+// otherwise only what is near it.
+YAPI void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context);

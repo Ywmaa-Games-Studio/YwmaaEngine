@@ -1,101 +1,37 @@
-#include "jolt_runtime.h"
+#include "jolt_world.h"
 
-#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
-#include <Jolt/Physics/PhysicsSystem.h>
 
 #include <new>
 
 #include "physics_jolt_plugin_main.h"
-extern "C" {
-#include "core/logger.h"
-#include "physics/yphysics_types.h"
-}
 
-// For now there are two layers: what never moves, and the rest.
-namespace {
-
-constexpr JPH::ObjectLayer LAYER_STATIC = 0;
-constexpr JPH::ObjectLayer LAYER_MOVING = 1;
-constexpr JPH::uint LAYER_COUNT = 2;
-
-class BroadPhaseLayers final : public JPH::BroadPhaseLayerInterface {
-public:
-    JPH::uint GetNumBroadPhaseLayers() const override { return LAYER_COUNT; }
-    JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer inLayer) const override { return JPH::BroadPhaseLayer((JPH::BroadPhaseLayer::Type)inLayer); }
-};
-
-class BroadPhaseFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
-public:
-    bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override {
-        return inLayer1 == LAYER_MOVING || inLayer2 == JPH::BroadPhaseLayer((JPH::BroadPhaseLayer::Type)LAYER_MOVING);
+bool LayerTable::Acquire(u32 inLayer, u32 inMask, bool inIsMoving, JPH::ObjectLayer& outLayer) {
+    u32 place = (u32)mPairs.size();
+    for (u32 i = 0; i < (u32)mPairs.size(); ++i) {
+        if (mPairs[i].body_count && mPairs[i].layer == inLayer && mPairs[i].mask == inMask) {
+            place = i;
+            break;
+        }
+        if (!mPairs[i].body_count && place == mPairs.size()) place = i;
     }
-};
-
-class LayerFilter final : public JPH::ObjectLayerPairFilter {
-public:
-    bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::ObjectLayer inLayer2) const override { return inLayer1 == LAYER_MOVING || inLayer2 == LAYER_MOVING; }
-};
-
-// The generation is odd while the object exists.
-struct BodySlot {
-    JPH::BodyID id;
-    u32 generation = 0;
-};
-
-struct ShapeSlot {
-    JPH::ShapeRefC shape;
-    u32 generation = 0;
-    u32 next_free = INVALID_ID;
-};
-
-struct World {
-    // Jolt keeps references to these, so they come before the system.
-    BroadPhaseLayers layers;
-    BroadPhaseFilter broad_phase_filter;
-    LayerFilter layer_filter;
-
-    YTempAllocator scratch;
-    // One of the two. The engine's jobs only if there are threads for them.
-    JPH::JobSystemSingleThreaded single_threaded_jobs;
-    YJobSystem* jobs = nullptr;
-
-    JPH::Array<BodySlot> bodies;  // by the index in Jolt's own ID
-    JPH::Array<ShapeSlot> shapes;
-    u32 first_free_shape = INVALID_ID;
-    u32 shape_count = 0;
-
-    JPH::PhysicsSystem system;
-
-    explicit World(u64 scratch_size) : scratch(scratch_size) {}
-    ~World() { delete jobs; }
-};
-
-JPH::Vec3 to_jolt(Vector3 v) { return JPH::Vec3(v.x, v.y, v.z); }
-JPH::Quat to_jolt(Quaternion q) {
-    const JPH::Quat quat(q.x, q.y, q.z, q.w);
-    return quat.LengthSq() > 1.0e-12f ? quat.Normalized() : JPH::Quat::sIdentity();
+    if (place == mPairs.size()) {
+        if (place >= cMaxPairs) return false;
+        mPairs.push_back({ 0, 0, 0 });
+    }
+    Pair& pair = mPairs[place];
+    pair.layer = inLayer;
+    pair.mask = inMask;
+    ++pair.body_count;
+    outLayer = (JPH::ObjectLayer)(place << 1 | (inIsMoving ? 1U : 0U));
+    return true;
 }
 
-Vector3 from_jolt(JPH::Vec3Arg v) {
-    Vector3 result = {};
-    result.x = v.GetX();
-    result.y = v.GetY();
-    result.z = v.GetZ();
-    return result;
-}
-
-Quaternion from_jolt(JPH::QuatArg q) {
-    Quaternion result = {};
-    result.x = q.GetX();
-    result.y = q.GetY();
-    result.z = q.GetZ();
-    result.w = q.GetW();
-    return result;
+void LayerTable::Release(JPH::ObjectLayer inLayer) {
+    JPH_ASSERT(mPairs[inLayer >> 1].body_count > 0);
+    --mPairs[inLayer >> 1].body_count;
 }
 
 BodySlot* body_find(World* world, YPHYS_BODY_HANDLE body) {
@@ -104,19 +40,11 @@ BodySlot* body_find(World* world, YPHYS_BODY_HANDLE body) {
     return slot.generation == body.generation ? &slot : nullptr;
 }
 
-ShapeSlot* shape_find(World* world, YPHYS_SHAPE_HANDLE shape) {
-    if (shape.index >= world->shapes.size() || !(shape.generation & 1U)) return nullptr;
-    ShapeSlot& slot = world->shapes[shape.index];
-    return slot.generation == shape.generation ? &slot : nullptr;
-}
-
 // Contacts take by far the most. About twice what 512 boxes in a pile used.
-u64 scratch_size_get(const YPHYSICS_WORLD_CONFIG* config) {
+static u64 scratch_size_get(const YPHYSICS_WORLD_CONFIG* config) {
     if (config->scratch_size) return config->scratch_size;
     return KIBIBYTES(256) + (u64)config->max_contact_constraints * 1024U + (u64)config->max_body_pairs * 16U + (u64)config->max_bodies * 64U;
 }
-
-}  // namespace
 
 static void* world_create(const YPHYSICS_WORLD_CONFIG* config) {
     if (config->max_bodies > JPH::PhysicsSystem::cMaxBodiesLimit || config->max_body_pairs > JPH::PhysicsSystem::cMaxBodyPairsLimit ||
@@ -189,73 +117,6 @@ static void world_stats(void* memory, YPHYSICS_WORLD_STATS* out_stats) {
     out_stats->scratch_overflow_count = world->scratch.GetOverflowCount();
 }
 
-static b8 shape_create(void* memory, const YPHYS_SHAPE_DESC* desc, YPHYS_SHAPE_HANDLE* out_shape) {
-    World* world = static_cast<World*>(memory);
-    if (world->first_free_shape == INVALID_ID) {
-        PRINT_ERROR("Can't create a shape: the world has %u already.", world->shape_count);
-        return false;
-    }
-    const f32 density = desc->density > 0.0f ? desc->density : 1000.0f;
-    JPH::ShapeSettings::ShapeResult result;
-    switch (desc->type) {
-        case YPHYS_SHAPE_TYPE_BOX: {
-            const Vector3 half = desc->half_extents;
-            if (!(half.x > 0.0f) || !(half.y > 0.0f) || !(half.z > 0.0f)) {
-                PRINT_ERROR("A box needs half extents above 0, not (%f, %f, %f).", half.x, half.y, half.z);
-                return false;
-            }
-            // Jolt rounds the edges a little, which has to fit into a thin box.
-            const f32 smallest = JPH::min(half.x, JPH::min(half.y, half.z));
-            JPH::BoxShapeSettings settings(to_jolt(half), JPH::min(JPH::cDefaultConvexRadius, smallest * 0.5f));
-            settings.SetEmbedded();
-            settings.SetDensity(density);
-            result = settings.Create();
-            break;
-        }
-        case YPHYS_SHAPE_TYPE_SPHERE: {
-            if (!(desc->radius > 0.0f)) {
-                PRINT_ERROR("A sphere needs a radius above 0, not %f.", desc->radius);
-                return false;
-            }
-            JPH::SphereShapeSettings settings(desc->radius);
-            settings.SetEmbedded();
-            settings.SetDensity(density);
-            result = settings.Create();
-            break;
-        }
-        default:
-            PRINT_ERROR("Unknown shape type %u.", (u32)desc->type);
-            return false;
-    }
-    if (result.HasError()) {
-        PRINT_ERROR("Can't create a shape: %s", result.GetError().c_str());
-        return false;
-    }
-
-    const u32 index = world->first_free_shape;
-    ShapeSlot& slot = world->shapes[index];
-    world->first_free_shape = slot.next_free;
-    slot.next_free = INVALID_ID;
-    slot.shape = result.Get();
-    ++slot.generation;
-    ++world->shape_count;
-    out_shape->index = index;
-    out_shape->generation = slot.generation;
-    return true;
-}
-
-static b8 shape_destroy(void* memory, YPHYS_SHAPE_HANDLE shape) {
-    World* world = static_cast<World*>(memory);
-    ShapeSlot* slot = shape_find(world, shape);
-    if (!slot) return false;
-    slot->shape = nullptr;  // bodies that have it keep it alive
-    ++slot->generation;
-    slot->next_free = world->first_free_shape;
-    world->first_free_shape = shape.index;
-    --world->shape_count;
-    return true;
-}
-
 static b8 body_create(void* memory, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HANDLE* out_body) {
     World* world = static_cast<World*>(memory);
     const ShapeSlot* shape = shape_find(world, desc->shape);
@@ -271,21 +132,46 @@ static b8 body_create(void* memory, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HAND
         default: PRINT_ERROR("Unknown body type %u.", (u32)desc->type); return false;
     }
     const bool is_static = motion == JPH::EMotionType::Static;
-    JPH::BodyCreationSettings settings(shape->shape, JPH::RVec3(to_jolt(desc->position)), to_jolt(desc->rotation), motion, is_static ? LAYER_STATIC : LAYER_MOVING);
+    const bool has_mesh = shape->shape->MustBeStatic();
+    if (has_mesh && motion == JPH::EMotionType::Dynamic) {
+        PRINT_ERROR("Can't create a dynamic body from a mesh. Use a hull, or several in a compound.");
+        return false;
+    }
+    JPH::ObjectLayer layer;
+    if (!world->layer_table.Acquire(desc->has_layers ? desc->layer : 1U, desc->has_layers ? desc->mask : ~0U, !is_static, layer)) {
+        PRINT_ERROR("Can't create a body: the world has %u different pairs of layer and mask already.", LayerTable::cMaxPairs);
+        return false;
+    }
+    JPH::BodyCreationSettings settings(shape->shape, JPH::RVec3(to_jolt(desc->position)), to_jolt(desc->rotation), motion, layer);
     settings.mFriction = desc->friction;
     settings.mRestitution = desc->restitution;
     settings.mUserData = desc->user_data;
     if (!is_static) {
         settings.mLinearVelocity = to_jolt(desc->linear_velocity);
         settings.mAngularVelocity = to_jolt(desc->angular_velocity);
+        settings.mLinearDamping = JPH::max(desc->linear_damping, 0.0f);
+        settings.mAngularDamping = JPH::max(desc->angular_damping, 0.0f);
+        settings.mGravityFactor = desc->has_gravity_factor ? desc->gravity_factor : 1.0f;
+        settings.mAllowSleeping = !desc->never_sleeps;
+        if (desc->is_continuous) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        if (has_mesh) {
+            // A mesh has no volume to get a mass from. Kinematic bodies don't use it, but Jolt wants one.
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
+            settings.mMassPropertiesOverride.SetMassAndInertiaOfSolidBox(JPH::Vec3::sOne(), 1000.0f);
+        } else if (desc->mass > 0.0f) {
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            settings.mMassPropertiesOverride.mMass = desc->mass;
+        }
     }
-    const JPH::BodyID id = world->system.GetBodyInterface().CreateAndAddBody(settings, is_static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+    const JPH::BodyID id = world->system.GetBodyInterface().CreateAndAddBody(settings, is_static || desc->starts_asleep ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
     if (id.IsInvalid()) {
+        world->layer_table.Release(layer);
         PRINT_ERROR("Can't create a body: the world has %u already.", world->system.GetNumBodies());
         return false;
     }
     BodySlot& slot = world->bodies[id.GetIndex()];
     slot.id = id;
+    slot.layer = layer;
     ++slot.generation;
     out_body->index = id.GetIndex();
     out_body->generation = slot.generation;
@@ -299,6 +185,7 @@ static b8 body_destroy(void* memory, YPHYS_BODY_HANDLE body) {
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
     bodies.RemoveBody(slot->id);
     bodies.DestroyBody(slot->id);
+    world->layer_table.Release(slot->layer);
     slot->id = JPH::BodyID();
     ++slot->generation;
     return true;
@@ -350,6 +237,76 @@ static b8 body_user_data_get(void* memory, YPHYS_BODY_HANDLE body, u64* out_user
     return true;
 }
 
+// Null if there is none, or it is of another type.
+static const BodySlot* body_find_of_type(World* world, YPHYS_BODY_HANDLE body, JPH::EMotionType type) {
+    const BodySlot* slot = body_find(world, body);
+    return slot && world->system.GetBodyInterface().GetMotionType(slot->id) == type ? slot : nullptr;
+}
+
+static b8 body_move_to(void* memory, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation, f32 dt) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find_of_type(world, body, JPH::EMotionType::Kinematic);
+    if (!slot) return false;
+    world->system.GetBodyInterface().MoveKinematic(slot->id, JPH::RVec3(to_jolt(position)), to_jolt(rotation), dt);
+    return true;
+}
+
+static b8 body_force_add(void* memory, YPHYS_BODY_HANDLE body, Vector3 force, Vector3 torque) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find_of_type(world, body, JPH::EMotionType::Dynamic);
+    if (!slot) return false;
+    world->system.GetBodyInterface().AddForceAndTorque(slot->id, to_jolt(force), to_jolt(torque));
+    return true;
+}
+
+static b8 body_impulse_add(void* memory, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 angular_impulse) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find_of_type(world, body, JPH::EMotionType::Dynamic);
+    if (!slot) return false;
+    JPH::BodyInterface& bodies = world->system.GetBodyInterface();
+    bodies.AddImpulse(slot->id, to_jolt(impulse));
+    bodies.AddAngularImpulse(slot->id, to_jolt(angular_impulse));
+    return true;
+}
+
+static b8 body_impulse_add_at(void* memory, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find_of_type(world, body, JPH::EMotionType::Dynamic);
+    if (!slot) return false;
+    world->system.GetBodyInterface().AddImpulse(slot->id, to_jolt(impulse), JPH::RVec3(to_jolt(point)));
+    return true;
+}
+
+static b8 body_awake_set(void* memory, YPHYS_BODY_HANDLE body, b8 is_awake) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find(world, body);
+    if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
+    JPH::BodyInterface& bodies = world->system.GetBodyInterface();
+    if (is_awake) {
+        bodies.ActivateBody(slot->id);
+    } else {
+        bodies.DeactivateBody(slot->id);
+    }
+    return true;
+}
+
+static b8 body_layers_set(void* memory, YPHYS_BODY_HANDLE body, u32 layer, u32 mask) {
+    World* world = static_cast<World*>(memory);
+    BodySlot* slot = body_find(world, body);
+    if (!slot) return false;
+    const bool is_moving = LayerTable::sIsMoving(slot->layer);
+    JPH::ObjectLayer jolt_layer;
+    if (!world->layer_table.Acquire(layer, mask, is_moving, jolt_layer)) return false;
+    JPH::BodyInterface& bodies = world->system.GetBodyInterface();
+    // What sleeps on it has to notice that it may fall now.
+    bodies.ActivateBodiesInAABox(bodies.GetTransformedShape(slot->id).GetWorldSpaceBounds(), {}, {});
+    bodies.SetObjectLayer(slot->id, jolt_layer);
+    world->layer_table.Release(slot->layer);
+    slot->layer = jolt_layer;
+    if (is_moving) bodies.ActivateBody(slot->id);
+    return true;
+}
+
 b8 physics_jolt_create(void* out_interface) {
     YPHYSICS_PLUGIN* plugin = static_cast<YPHYSICS_PLUGIN*>(out_interface);
     if (!plugin) return false;
@@ -360,8 +317,6 @@ b8 physics_jolt_create(void* out_interface) {
     plugin->world_step = world_step;
     plugin->world_gravity_set = world_gravity_set;
     plugin->world_stats = world_stats;
-    plugin->shape_create = shape_create;
-    plugin->shape_destroy = shape_destroy;
     plugin->body_create = body_create;
     plugin->body_destroy = body_destroy;
     plugin->body_is_valid = body_is_valid;
@@ -369,5 +324,14 @@ b8 physics_jolt_create(void* out_interface) {
     plugin->body_transform_set = body_transform_set;
     plugin->body_velocity_set = body_velocity_set;
     plugin->body_user_data_get = body_user_data_get;
+    plugin->body_move_to = body_move_to;
+    plugin->body_force_add = body_force_add;
+    plugin->body_impulse_add = body_impulse_add;
+    plugin->body_impulse_add_at = body_impulse_add_at;
+    plugin->body_awake_set = body_awake_set;
+    plugin->body_layers_set = body_layers_set;
+    shapes_register(plugin);
+    queries_register(plugin);
+    lines_register(plugin);
     return true;
 }

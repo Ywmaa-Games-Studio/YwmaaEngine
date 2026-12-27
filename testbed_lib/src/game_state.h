@@ -12,6 +12,7 @@
 
 #include "debug_console.h"
 #ifdef YUI_YWMAA
+#include "physics_demo.h"
 #include "game_editor_mockup.h"
 #endif
 #include "game_touch_controls.h"
@@ -92,6 +93,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_PANELS_STATE panels;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;
     PANEL_PROFILER_STATE profiler_overlay;
+    PHYSICS_DEMO physics_demo;
 #ifdef YEDITOR
     struct EDITOR* editor;  // game_editor.c
     KEYMAP editor_keymap;

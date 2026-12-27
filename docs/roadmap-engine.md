@@ -2,7 +2,16 @@
 
 What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [threading](roadmap-threading.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [plugins](roadmap-plugins.md), [scripting](roadmap-scripting.md), [terrain](roadmap-terrain.md), [water](roadmap-water.md), [destruction](roadmap-destruction.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
 
-**Suggested order:** assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Physics and audio depend on scenes least, so they can start at any time.
+**Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
+
+1. [Physics](roadmap-physics.md) step 3: bodies, colliders and areas in scenes. Then step 4, the character controller
+2. [Audio](roadmap-audio.md): only sources and a listener in scenes, from step 6, without waiting for steps 3 to 5
+3. [Animation](roadmap-animation.md) steps 1 to 3
+4. A small, complete game made only in the editor, to see what is missing
+5. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
+6. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
+
+YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come right after the character controller.
 
 ## Backlog
 
@@ -16,7 +25,7 @@ Planned in [roadmap-threading.md](roadmap-threading.md) (zero-alloc work-stealin
 
 ### Physics
 
-Started: Jolt runs behind the C interface (step 1). Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jolt Physics 3D + Box2D v3 2D, `YHEAP`/`job_system` integration, fixed-step interpolation, deterministic snapshot/restore for rollback/lockstep/robotics, cooked BVH shapes, `-Dphysics=none` / `-Dphysics2d=none` opt-outs).
+Started: Jolt runs behind the C interface, with all shapes, layers, rays, sweeps and overlaps ([physics-history.md](physics-history.md)). Not yet part of scenes. Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jolt Physics 3D + Box2D v3 2D, `YHEAP`/`job_system` integration, fixed-step interpolation, deterministic snapshot/restore for rollback/lockstep/robotics, cooked BVH shapes, `-Dphysics=none` / `-Dphysics2d=none` opt-outs).
 
 - Rigid bodies, joints, character movement and vehicles **(G)**; soft bodies and ragdolls **(G)**, which need skeletal animation
 - Collision shapes: box, sphere, capsule and shapes made from meshes **(G)**; rays, and areas that notice what enters them **(G)**

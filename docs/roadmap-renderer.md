@@ -306,4 +306,5 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 ## Known Bugs
 
 - `vkQueueSubmit` failed once while loading on the phone. An experiment that removed an upload barrier was on. Not seen again in about 50 runs; failed calls now print their error code.
+- When the testbed closes after the picture tests, validation says that one or two pipelines are destroyed while a command buffer still uses them (`VUID-vkDestroyPipeline-pipeline-00765`). Seen on 2026-12-27 in all Vulkan modes and in VR; nothing visible comes of it.
 - One of six RTX 3070 runs took 4.5 instead of 1.4–1.7 ms per frame. The cause is unknown.

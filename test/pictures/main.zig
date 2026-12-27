@@ -54,6 +54,7 @@ const changes = [_]Change{
     .{ .name = "shadows-off" },
     .{ .name = "shadows-on" },
     .{ .name = "lines-shown" },
+    .{ .name = "physics-shown" },
     .{ .name = "resized", .visible = false },
     .{ .name = "rebuilt", .visible = false },
     .{ .name = "camera-moved", .visible = false },

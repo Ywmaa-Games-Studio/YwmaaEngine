@@ -51,11 +51,48 @@ b8 yphysics_body_user_data_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u64
     if (out_user_data) *out_user_data = 0;
     return false;
 }
+b8 yphysics_body_move_to(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation, f32 dt) {
+    (void)world; (void)body; (void)position; (void)rotation; (void)dt;
+    return false;
+}
+b8 yphysics_body_force_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 force, Vector3 torque) {
+    (void)world; (void)body; (void)force; (void)torque;
+    return false;
+}
+b8 yphysics_body_impulse_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 angular_impulse) {
+    (void)world; (void)body; (void)impulse; (void)angular_impulse;
+    return false;
+}
+b8 yphysics_body_impulse_add_at(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point) {
+    (void)world; (void)body; (void)impulse; (void)point;
+    return false;
+}
+b8 yphysics_body_awake_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_awake) { (void)world; (void)body; (void)is_awake; return false; }
+b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask) {
+    (void)world; (void)body; (void)layer; (void)mask;
+    return false;
+}
+u32 yphysics_ray_cast(YPHYSICS_WORLD world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    (void)world; (void)origin; (void)direction; (void)max_distance; (void)filter; (void)out_hits; (void)max_hits;
+    return 0;
+}
+u32 yphysics_shape_cast(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    (void)world; (void)shape; (void)position; (void)rotation; (void)direction; (void)max_distance; (void)filter; (void)out_hits; (void)max_hits;
+    return 0;
+}
+u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    (void)world; (void)shape; (void)position; (void)rotation; (void)filter; (void)out_hits; (void)max_hits;
+    return 0;
+}
+void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {
+    (void)world; (void)box; (void)line; (void)context;
+}
 
 #else
 
 #include "core/logger.h"
 #include "core/plugin_loader.h"
+#include "math/ymath.h"
 
 #include <stdatomic.h>
 
@@ -226,6 +263,75 @@ b8 yphysics_body_user_data_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u64
     *out_user_data = 0;
     WORLD_SLOT* slot = slot_find(world);
     return slot && slot->plugin->body_user_data_get(slot->world, body, out_user_data);
+}
+
+b8 yphysics_body_move_to(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation, f32 dt) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && dt > 0.0f && slot->plugin->body_move_to(slot->world, body, position, rotation, dt);
+}
+
+b8 yphysics_body_force_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 force, Vector3 torque) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_force_add(slot->world, body, force, torque);
+}
+
+b8 yphysics_body_impulse_add(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 angular_impulse) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_impulse_add(slot->world, body, impulse, angular_impulse);
+}
+
+b8 yphysics_body_impulse_add_at(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_impulse_add_at(slot->world, body, impulse, point);
+}
+
+b8 yphysics_body_awake_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_awake) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_awake_set(slot->world, body, is_awake);
+}
+
+b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_layers_set(slot->world, body, layer, mask);
+}
+
+static const YPHYS_QUERY_FILTER filter_all;
+
+// Also false for what isn't a number, or endless.
+static b8 vector_is_usable(Vector3 v) {
+    const f32 limit = 1.0e15f;
+    return yabs(v.x) < limit && yabs(v.y) < limit && yabs(v.z) < limit;
+}
+
+static b8 cast_check(Vector3 start, Vector3* direction, f32 max_distance) {
+    if (!vector_is_usable(start) || !vector_is_usable(*direction) || !(max_distance > 0.0f) || !(max_distance < 1.0e15f)) return false;
+    const f32 length = Vector3_length(*direction);
+    if (!(length > 0.0f)) return false;
+    *direction = Vector3_multiply_scalar(*direction, 1.0f / length);
+    return true;
+}
+
+u32 yphysics_ray_cast(YPHYSICS_WORLD world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !out_hits || !max_hits || !cast_check(origin, &direction, max_distance)) return 0;
+    return slot->plugin->ray_cast(slot->world, origin, direction, max_distance, filter ? filter : &filter_all, out_hits, max_hits);
+}
+
+u32 yphysics_shape_cast(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !out_hits || !max_hits || !cast_check(position, &direction, max_distance)) return 0;
+    return slot->plugin->shape_cast(slot->world, shape, position, rotation, direction, max_distance, filter ? filter : &filter_all, out_hits, max_hits);
+}
+
+u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !out_hits || !max_hits || !vector_is_usable(position)) return 0;
+    return slot->plugin->overlap(slot->world, shape, position, rotation, filter ? filter : &filter_all, out_hits, max_hits);
+}
+
+void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (slot && line) slot->plugin->lines_get(slot->world, box, line, context);
 }
 
 #endif

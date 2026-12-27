@@ -1,0 +1,138 @@
+#pragma once
+// What the files of this library share: a physics world, and how the engine's types become Jolt's.
+
+#include "jolt_runtime.h"
+
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+
+extern "C" {
+#include "core/logger.h"
+#include "physics/yphysics_types.h"
+}
+
+constexpr JPH::BroadPhaseLayer::Type BROAD_PHASE_STATIC = 0;
+constexpr JPH::BroadPhaseLayer::Type BROAD_PHASE_MOVING = 1;
+constexpr JPH::uint BROAD_PHASE_COUNT = 2;
+
+// Jolt has 16 bits per body for its layer, but ours have a layer and a mask of 32 bits each. So these 16 bits are a
+// place in this table of all the pairs in use, usually only a few, and the lowest one tells whether the body can move.
+// The table only changes between steps.
+class LayerTable {
+public:
+    static constexpr u32 cMaxPairs = 0x7FFF;  // the last value of all is Jolt's invalid layer
+
+    // False if there are too many different ones.
+    bool Acquire(u32 inLayer, u32 inMask, bool inIsMoving, JPH::ObjectLayer& outLayer);
+    void Release(JPH::ObjectLayer inLayer);
+
+    static bool sIsMoving(JPH::ObjectLayer inLayer) { return (inLayer & 1U) != 0; }
+    u32 GetLayer(JPH::ObjectLayer inLayer) const { return mPairs[inLayer >> 1].layer; }
+    bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::ObjectLayer inLayer2) const {
+        const Pair& pair1 = mPairs[inLayer1 >> 1];
+        const Pair& pair2 = mPairs[inLayer2 >> 1];
+        return (sIsMoving(inLayer1) || sIsMoving(inLayer2)) && (pair1.layer & pair2.mask) != 0 && (pair2.layer & pair1.mask) != 0;
+    }
+
+private:
+    struct Pair {
+        u32 layer;
+        u32 mask;
+        u32 body_count;  // 0 if the place is free
+    };
+    JPH::Array<Pair> mPairs;
+};
+
+class BroadPhaseLayers final : public JPH::BroadPhaseLayerInterface {
+public:
+    JPH::uint GetNumBroadPhaseLayers() const override { return BROAD_PHASE_COUNT; }
+    JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer inLayer) const override {
+        return JPH::BroadPhaseLayer(LayerTable::sIsMoving(inLayer) ? BROAD_PHASE_MOVING : BROAD_PHASE_STATIC);
+    }
+};
+
+class BroadPhaseFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
+public:
+    bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override {
+        return LayerTable::sIsMoving(inLayer1) || inLayer2 == JPH::BroadPhaseLayer(BROAD_PHASE_MOVING);
+    }
+};
+
+class LayerFilter final : public JPH::ObjectLayerPairFilter {
+public:
+    explicit LayerFilter(const LayerTable& inTable) : mTable(inTable) {}
+    bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::ObjectLayer inLayer2) const override { return mTable.ShouldCollide(inLayer1, inLayer2); }
+
+private:
+    const LayerTable& mTable;
+};
+
+// The generation is odd while the object exists.
+struct BodySlot {
+    JPH::BodyID id;
+    u32 generation = 0;
+    JPH::ObjectLayer layer = 0;
+};
+
+struct ShapeSlot {
+    JPH::ShapeRefC shape;
+    u32 generation = 0;
+    u32 next_free = INVALID_ID;
+};
+
+struct World {
+    // Jolt keeps references to these, so they come before the system.
+    LayerTable layer_table;
+    BroadPhaseLayers layers;
+    BroadPhaseFilter broad_phase_filter;
+    LayerFilter layer_filter { layer_table };
+
+    YTempAllocator scratch;
+    // One of the two. The engine's jobs only if there are threads for them.
+    JPH::JobSystemSingleThreaded single_threaded_jobs;
+    YJobSystem* jobs = nullptr;
+
+    JPH::Array<BodySlot> bodies;  // by the index in Jolt's own ID
+    JPH::Array<ShapeSlot> shapes;
+    u32 first_free_shape = INVALID_ID;
+    u32 shape_count = 0;
+
+    JPH::PhysicsSystem system;
+
+    explicit World(u64 scratch_size) : scratch(scratch_size) {}
+    ~World() { delete jobs; }
+};
+
+inline JPH::Vec3 to_jolt(Vector3 v) { return JPH::Vec3(v.x, v.y, v.z); }
+inline JPH::Quat to_jolt(Quaternion q) {
+    const JPH::Quat quat(q.x, q.y, q.z, q.w);
+    return quat.LengthSq() > 1.0e-12f ? quat.Normalized() : JPH::Quat::sIdentity();
+}
+
+inline Vector3 from_jolt(JPH::Vec3Arg v) {
+    Vector3 result = {};
+    result.x = v.GetX();
+    result.y = v.GetY();
+    result.z = v.GetZ();
+    return result;
+}
+
+inline Quaternion from_jolt(JPH::QuatArg q) {
+    Quaternion result = {};
+    result.x = q.GetX();
+    result.y = q.GetY();
+    result.z = q.GetZ();
+    result.w = q.GetW();
+    return result;
+}
+
+// Null if there is none (anymore).
+BodySlot* body_find(World* world, YPHYS_BODY_HANDLE body);
+ShapeSlot* shape_find(World* world, YPHYS_SHAPE_HANDLE shape);
+
+// Their parts of the plugin's functions.
+void shapes_register(YPHYSICS_PLUGIN* plugin);
+void queries_register(YPHYSICS_PLUGIN* plugin);
+void lines_register(YPHYSICS_PLUGIN* plugin);

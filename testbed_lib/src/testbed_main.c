@@ -267,6 +267,7 @@ b8 application_init(APPLICATION* application_instance) {
 void application_shutdown(APPLICATION* application_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
 
+    physics_demo_stop(&state->physics_demo);
     game_editor_destroy(state);
     game_world_destroy(state);
     if (state->scene) {
@@ -423,6 +424,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     game_pictures_update(application_instance);
     game_world_update(state);
     if (engine_debug_lines_get()) debug_lines_demo();
+    physics_demo_update(&state->physics_demo, game_pictures_active() ? 0.0f : p_frame_data->delta_time);
 
     clock_update(&state->update_clock);
     state->last_update_elapsed = state->update_clock.elapsed;

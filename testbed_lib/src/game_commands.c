@@ -7,6 +7,8 @@
 #include <core/logger.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
+#include <math/ymath.h>
+#include <renderer/camera.h>
 #include <renderer/renderer_frontend.h>
 
 #include <stdint.h>
@@ -123,6 +125,21 @@ static void game_command_profiler(CONSOLE_COMMAND_CONTEXT context) {
     g_cmd_game_state->profiler_overlay.open = !g_cmd_game_state->profiler_overlay.open;
 }
 
+static void game_command_physics_demo(CONSOLE_COMMAND_CONTEXT context) {
+    (void)context;
+    if (!g_cmd_game_state) return;
+    PHYSICS_DEMO* demo = &g_cmd_game_state->physics_demo;
+    if (physics_demo_is_running(demo)) {
+        physics_demo_stop(demo);
+        return;
+    }
+    // In front of the camera, a little below.
+    Camera* camera = g_cmd_game_state->world_camera;
+    Vector3 center = Vector3_add(camera_position_get(camera), Vector3_multiply_scalar(camera_forward(camera), 55.0f));
+    center.y -= 10.0f;
+    if (!physics_demo_start(demo, center, true)) PRINT_ERROR("The physics demo needs a build with physics.");
+}
+
 void game_setup_commands(APPLICATION* game_instance) {
     g_cmd_game_state = game_instance ? (TESTBED_GAME_STATE*)game_instance->state : 0;
     console_command_register("exit", 0, game_command_exit);
@@ -133,6 +150,7 @@ void game_setup_commands(APPLICATION* game_instance) {
     console_command_register("mem_budget", 2, game_command_mem_budget);
     console_command_register("mem_overlay", 0, game_command_mem_overlay);
     console_command_register("profiler", 0, game_command_profiler);
+    console_command_register("physics_demo", 0, game_command_physics_demo);
 }
 
 void game_remove_commands(APPLICATION* game_instance) {
@@ -146,4 +164,5 @@ void game_remove_commands(APPLICATION* game_instance) {
     console_command_unregister("mem_budget");
     console_command_unregister("mem_overlay");
     console_command_unregister("profiler");
+    console_command_unregister("physics_demo");
 }

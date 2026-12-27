@@ -46,6 +46,47 @@ YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
 YPROPERTY_STRUCT(SKY_COMP, ((SKY_COMP){0}),
     YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY, .tooltip = YHELP("A .y_sky file")));
 
+//START Physics
+static const YENUM_VALUE rigid_body_types[] = {YENUM("dynamic", RIGID_BODY_DYNAMIC, .label = "Dynamic"), YENUM("kinematic", RIGID_BODY_KINEMATIC, .label = "Kinematic"), YENUM("static", RIGID_BODY_STATIC, .label = "Static")};
+YPROPERTY_STRUCT(RIGID_BODY_COMP, RIGID_BODY_COMP_DEFAULT,
+    YPROPERTY_ENUM(RIGID_BODY_COMP, type, rigid_body_types, YPROP_ALL, .tooltip = YHELP("Dynamic: falls and is pushed. Kinematic: only moved by the game, and pushes others. Static: stays")),
+    YPROPERTY_F32(RIGID_BODY_COMP, mass, YPROP_ALL, .max = INFINITY, .tooltip = YHELP("In kg. 0: from the size and the density of its colliders")),
+    YPROPERTY_F32(RIGID_BODY_COMP, linear_damping, YPROP_ALL, .max = INFINITY, .step = 0.01, .tooltip = YHELP("The part of its speed that it loses per second. With 0, a ball rolls forever")),
+    YPROPERTY_F32(RIGID_BODY_COMP, angular_damping, YPROP_ALL, .max = INFINITY, .step = 0.01, .tooltip = YHELP("The same for turning")),
+    YPROPERTY_F32(RIGID_BODY_COMP, gravity_factor, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.1, .tooltip = YHELP("Times the gravity. 0: it floats. Below 0: it rises")),
+    YPROPERTY_VEC3(RIGID_BODY_COMP, linear_velocity, YPROP_ALL, .tooltip = YHELP("In m/s. What it begins with, and while the game runs how fast it is. Dynamic only")),
+    YPROPERTY_VEC3(RIGID_BODY_COMP, angular_velocity, YPROP_ALL, .tooltip = YHELP("In radians per second around each axis. The same as above")),
+    YPROPERTY_VEC3(RIGID_BODY_COMP, constant_force, YPROP_ALL, .tooltip = YHELP("In newtons, all the time, such as wind. Dynamic only")),
+    YPROPERTY_BOOL(RIGID_BODY_COMP, is_continuous, YPROP_ALL, .label = "Continuous", .tooltip = YHELP("For small fast things such as bullets, so that they don't go through thin walls. Costs more")),
+    YPROPERTY_BOOL(RIGID_BODY_COMP, never_sleeps, YPROP_ALL, .tooltip = YHELP("Otherwise it costs nothing while it lies still")),
+    YPROPERTY_BOOL(RIGID_BODY_COMP, reports_contacts, YPROP_ALL, .tooltip = YHELP("Tells the game's code what it begins and ends to touch")),
+    YPROPERTY_BOOL(RIGID_BODY_COMP, reports_stay, YPROP_ALL, .tooltip = YHELP("With the one above: also in every step what it still touches")));
+
+static const YENUM_VALUE collider_shapes[] = {YENUM("box", COLLIDER_BOX, .label = "Box"), YENUM("sphere", COLLIDER_SPHERE, .label = "Sphere"), YENUM("capsule", COLLIDER_CAPSULE, .label = "Capsule"), YENUM("cylinder", COLLIDER_CYLINDER, .label = "Cylinder"), YENUM("hull", COLLIDER_HULL, .label = "Hull"), YENUM("mesh", COLLIDER_MESH, .label = "Mesh")};
+static const YENUM_VALUE layers[] = {
+    YENUM("1", 1LL << 0), YENUM("2", 1LL << 1), YENUM("3", 1LL << 2), YENUM("4", 1LL << 3), YENUM("5", 1LL << 4), YENUM("6", 1LL << 5), YENUM("7", 1LL << 6), YENUM("8", 1LL << 7),
+    YENUM("9", 1LL << 8), YENUM("10", 1LL << 9), YENUM("11", 1LL << 10), YENUM("12", 1LL << 11), YENUM("13", 1LL << 12), YENUM("14", 1LL << 13), YENUM("15", 1LL << 14), YENUM("16", 1LL << 15),
+    YENUM("17", 1LL << 16), YENUM("18", 1LL << 17), YENUM("19", 1LL << 18), YENUM("20", 1LL << 19), YENUM("21", 1LL << 20), YENUM("22", 1LL << 21), YENUM("23", 1LL << 22), YENUM("24", 1LL << 23),
+    YENUM("25", 1LL << 24), YENUM("26", 1LL << 25), YENUM("27", 1LL << 26), YENUM("28", 1LL << 27), YENUM("29", 1LL << 28), YENUM("30", 1LL << 29), YENUM("31", 1LL << 30), YENUM("32", 1LL << 31)};
+YPROPERTY_STRUCT(COLLIDER_COMP, COLLIDER_COMP_DEFAULT,
+    YPROPERTY_ENUM(COLLIDER_COMP, shape, collider_shapes, YPROP_ALL, .tooltip = YHELP("Hull: the model's outline without hollows, for things that move. Mesh: every triangle, for things that stay")),
+    YPROPERTY_VEC3(COLLIDER_COMP, center, YPROP_ALL, .tooltip = YHELP("Where its middle is, from the entity")),
+    YPROPERTY_VEC3(COLLIDER_COMP, size, YPROP_ALL, .min = 0.0, .max = INFINITY, .tooltip = YHELP("Box: from side to side, before the entity's scale")),
+    YPROPERTY_F32(COLLIDER_COMP, radius, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("Sphere, capsule and cylinder")),
+    YPROPERTY_F32(COLLIDER_COMP, height, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("Capsule with its round ends, and cylinder. Along Y")),
+    YPROPERTY_ASSET_ID(COLLIDER_COMP, mesh, YPROP_ALL, .asset_type = ASSET_TYPE_MODEL, .tooltip = YHELP("Hull and mesh: the model. Empty: that of the entity's MeshInstance")),
+    YPROPERTY_F32(COLLIDER_COMP, density, YPROP_ALL, .max = INFINITY, .tooltip = YHELP("In kg per cubic meter, for a RigidBody without a mass. Water: 1000. Wood: about 600")),
+    YPROPERTY_F32(COLLIDER_COMP, friction, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("0: like ice. 1: like rubber")),
+    YPROPERTY_F32(COLLIDER_COMP, restitution, YPROP_ALL, .max = 1.0, .step = 0.05, .label = "Bounce", .tooltip = YHELP("0: doesn't bounce. 1: keeps all its speed")),
+    YPROPERTY_FLAGS(COLLIDER_COMP, layer, layers, YPROP_ALL, .tooltip = YHELP("What it is. Usually one of them")),
+    YPROPERTY_FLAGS(COLLIDER_COMP, mask, layers, YPROP_ALL, .tooltip = YHELP("The layers that it collides with. Both sides have to want it")));
+
+YPROPERTY_STRUCT(TRIGGER_AREA_COMP, TRIGGER_AREA_COMP_DEFAULT,
+    YPROPERTY_BOOL(TRIGGER_AREA_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Switched off, everything in it goes out")),
+    YPROPERTY_BOOL(TRIGGER_AREA_COMP, detects_static, YPROP_ALL, .tooltip = YHELP("Also what stands still, such as walls. Costs more")),
+    YPROPERTY_BOOL(TRIGGER_AREA_COMP, reports_stay, YPROP_ALL, .tooltip = YHELP("Also tells in every step who is still inside")));
+//END Physics
+
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),
     .name = YSTRUCT_OF(NAME_COMP),
@@ -55,4 +96,7 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .camera = YSTRUCT_OF(CAMERA_COMP),
     .sky = YSTRUCT_OF(SKY_COMP),
     .mesh_materials = YSTRUCT_OF(MESH_MATERIALS_COMP),
+    .rigid_body = YSTRUCT_OF(RIGID_BODY_COMP),
+    .collider = YSTRUCT_OF(COLLIDER_COMP),
+    .trigger_area = YSTRUCT_OF(TRIGGER_AREA_COMP),
 };

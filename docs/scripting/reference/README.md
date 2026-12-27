@@ -14,6 +14,9 @@ New here? Start with the [guide](../README.md).
 - [Camera](components/Camera.md): What the player sees.
 - [Sky](components/Sky.md): What is behind everything, and the light that comes from it.
 - [MeshMaterials](components/MeshMaterials.md): Other materials for single parts of the entity's MeshInstance.
+- [RigidBody](components/RigidBody.md): Makes the entity fall, push and be pushed while the game runs.
+- [Collider](components/Collider.md): The shape that others bump into.
+- [TriggerArea](components/TriggerArea.md): Tells the game's code which bodies come in and go out, such as at a door or in water.
 
 ## Functions and types
 
@@ -22,6 +25,7 @@ New here? Start with the [guide](../README.md).
 - [Entities and components](world.md): Register component types, make and remove entities, and go through them with queries.
 - [The running scene](scene-tree.md): Parents and children, and the numbers of the engine's components.
 - [Scene files](scene-files.md): Add scenes to the game while it runs, and what is in a `.y_scene` file.
+- [Physics](physics.md): What is in an area, what touches what, pushing bodies, and rays.
 - [The engine's components in code](components-in-code.md): The structs behind Transform, PointLight and the others.
 - [Input](input.md): Keys, mouse, touch, gamepads and headsets.
 - [Input actions](input-actions.md): Names such as "jump" in place of keys, which players can change.

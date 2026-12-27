@@ -43,3 +43,52 @@ How long steps take wasn't measured: other work was running on the PC.
 **Checked:** 10 new tests, 16 in all, in ReleaseSafe and Debug, with and without threads, and with ThreadSanitizer: mass and resting height of each shape on a mesh, bouncing, sliding, bullets against a thin wall, platforms, layers, queries (also 4,096 rays and sweeps on 4 workers), and lines. Queries make no allocations, not even short-lived ones. All 633 unit tests and all suites with both UIs; pictures the same in Release and Debug, also in VR; stress runs; Windows, web, Android and Quest builds, and without physics. Not run on Windows, the web, the phone and the Quest.
 
 **Not measured:** how long steps and queries take, as in step 1.
+
+## Step 3: Physics in scenes (2026-12-27)
+
+In the editor: a floor with a Collider, a box with a Collider and a RigidBody, and Play. How to use it: [the guide's page](scripting/physics.md).
+
+- **Components** ([builtin_components.h](../engine/src/scene/builtin_components.h)): `RigidBody`, `Collider` and `TriggerArea`. A Collider belongs to the nearest RigidBody or TriggerArea on its entity or above it, and all that belong to one form one body. Without one, it stands still. It scales with the entity: a sphere by the largest axis, a capsule and a cylinder by Y and the larger one of X and Z.
+- **[scene_physics.h](../engine/src/scene/scene_physics.h):** an object beside the tree makes the bodies, steps, and writes back. A game has one (`game->physics`), so has the testbed. The editor has none, so nothing falls while editing.
+- **Steps:** 60 per second, or what `[physics]` in `project.yproj` says, at most 8 in one frame. In each step: `fixed_update`, then the systems of `game->fixed_schedule` up to `STAGE_PRE_PHYSICS`, the bodies move, then its other systems.
+- **Smooth drawing:** `Transform` is where a body is after the last step. `WorldTransform` is between the last two steps, so what is drawn is up to one step late, as in Unity and Godot. A hidden component keeps the place in between.
+- **What was changed is found with three tags:** `dirty` (somebody changed it), `moved` (the physics moved it, only for drawing) and `unseen` (changed, and the physics hasn't looked yet). So a body that the physics moved isn't taken for one that the game moved.
+- **Changes reach live bodies:** everything in the Inspector. The interface got functions for friction, bouncing, damping, gravity factor, mass, `is_continuous` and `never_sleeps`. Another shape makes a new body with the same speed. A Transform that was written puts a dynamic body there without giving it speed; a kinematic one goes there in the next step and pushes others.
+- **Events:** worker threads only collect what touches. After the step, the main thread compares it with the step before and makes enter, stay and exit, in the same order for any number of threads. What sleeps in an area is still in it. If something is removed, it goes out in the next step, with a handle that isn't alive anymore.
+- **Hulls and meshes** get their triangles from the model when they are first needed. The same model with the same scale has one shape. Cooking them is step 6.
+- **Without physics** (`-Dphysics=none`), the components exist, load and save, and nothing moves.
+- **Editor:** the colliders of what is selected are green lines, those of an area violet, exactly where they collide ([collider_lines.h](../engine/src/scene/collider_lines.h)). Properties with more than 12 flags, such as the 32 layers, are a grid of small buttons in the Inspector.
+- **Changed:** `YPHYSICS_PLUGIN_VERSION` is 3. `GAME` and `GAME_LIB` have new members at their ends, so libraries of projects still work without building them again.
+
+**Compared before:**
+
+| | Godot | Unity | Unreal | Here |
+|---|---|---|---|---|
+| Shape and body | own nodes below the body | on the object or below it | the root is the body | on the entity or below it |
+| Scale | not supported for shapes | scales | scales | scales |
+| Static | own node type | a collider without a body | a setting | a Collider without a RigidBody |
+| Code per step | `_physics_process` | `FixedUpdate` | substeps, a callback | `fixed_update`, and systems on all cores |
+| Smooth drawing | an option | an option per body | an option | always |
+
+**Measured** (ReleaseFast, Linux, 8 threads, boxes in stacks of 4, another session working on the PC, median of 40 steps):
+
+| | Whole step | Jolt alone |
+|---|---|---|
+| 500 boxes, all awake | 0.20 ms | 0.17 ms |
+| 5,000 boxes, all awake | 2.1 ms | 1.6 to 1.7 ms |
+| 5,000 boxes, all asleep | 0.004 ms per frame | |
+
+Making 5,000 bodies takes 28 ms, with the first step. Writing back runs on one thread; with these numbers, more isn't worth it yet.
+
+**Found on the way:**
+
+- The new functions took NaN, which would have spread through the simulation. They refuse it now.
+- New members in the middle of `SCENE_TREE` would have broken projects' libraries that are already built, without a message. They are at its end, and a library compiled before this step was played to check it.
+- After a stopped build, Zig's cache used an old engine library although a header had changed. The checks were repeated with an empty cache.
+
+**Checked:**
+
+- **Tests:** 18 for the physics of scenes, also with several workers against none, and without a backend; 2 for the new functions of the interface; and for the order in a frame, the project's settings, the collider lines and the guide's example. 648 unit tests and all other suites with both UIs, and ThreadSanitizer.
+- **In the editor,** by script with screenshots on a virtual X11 screen: the guide's steps with mouse and keyboard, the box falls and lands, an area throws balls up and the console counts them, undo, and layer 32 saved.
+- **Pictures** the same in Release and Debug, stress runs, and builds for Windows, web, Android and Quest, without physics, without UI and without importers.
+- **Not run** on Windows, the web, the phone and the Quest.

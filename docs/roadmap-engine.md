@@ -4,7 +4,7 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
-1. [Physics](roadmap-physics.md) step 3: bodies, colliders and areas in scenes. Then step 4, the character controller
+1. [Physics](roadmap-physics.md) step 4: the character controller. Bodies, colliders and areas in scenes are done
 2. [Audio](roadmap-audio.md): only sources and a listener in scenes, from step 6, without waiting for steps 3 to 5
 3. [Animation](roadmap-animation.md) steps 1 to 3
 4. A small, complete game made only in the editor, to see what is missing
@@ -25,7 +25,7 @@ Planned in [roadmap-threading.md](roadmap-threading.md) (zero-alloc work-stealin
 
 ### Physics
 
-Started: Jolt runs behind the C interface, with all shapes, layers, rays, sweeps and overlaps ([physics-history.md](physics-history.md)). Not yet part of scenes. Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jolt Physics 3D + Box2D v3 2D, `YHEAP`/`job_system` integration, fixed-step interpolation, deterministic snapshot/restore for rollback/lockstep/robotics, cooked BVH shapes, `-Dphysics=none` / `-Dphysics2d=none` opt-outs).
+Started: Jolt runs behind the C interface, with all shapes, layers, rays, sweeps and overlaps, and scenes have bodies, colliders and areas ([physics-history.md](physics-history.md)). Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jolt Physics 3D + Box2D v3 2D, `YHEAP`/`job_system` integration, fixed-step interpolation, deterministic snapshot/restore for rollback/lockstep/robotics, cooked BVH shapes, `-Dphysics=none` / `-Dphysics2d=none` opt-outs).
 
 - Rigid bodies, joints, character movement and vehicles **(G)**; soft bodies and ragdolls **(G)**, which need skeletal animation
 - Collision shapes: box, sphere, capsule and shapes made from meshes **(G)**; rays, and areas that notice what enters them **(G)**

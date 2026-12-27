@@ -8,10 +8,10 @@
 
 #include "physics_jolt_plugin_main.h"
 
-bool LayerTable::Acquire(u32 inLayer, u32 inMask, bool inIsMoving, JPH::ObjectLayer& outLayer) {
+bool LayerTable::Acquire(u32 inLayer, u32 inMask, bool inIsMoving, Kind inKind, JPH::ObjectLayer& outLayer) {
     u32 place = (u32)mPairs.size();
     for (u32 i = 0; i < (u32)mPairs.size(); ++i) {
-        if (mPairs[i].body_count && mPairs[i].layer == inLayer && mPairs[i].mask == inMask) {
+        if (mPairs[i].body_count && mPairs[i].layer == inLayer && mPairs[i].mask == inMask && mPairs[i].kind == inKind) {
             place = i;
             break;
         }
@@ -19,11 +19,12 @@ bool LayerTable::Acquire(u32 inLayer, u32 inMask, bool inIsMoving, JPH::ObjectLa
     }
     if (place == mPairs.size()) {
         if (place >= cMaxPairs) return false;
-        mPairs.push_back({ 0, 0, 0 });
+        mPairs.push_back({ 0, 0, cBody, 0 });
     }
     Pair& pair = mPairs[place];
     pair.layer = inLayer;
     pair.mask = inMask;
+    pair.kind = inKind;
     ++pair.body_count;
     outLayer = (JPH::ObjectLayer)(place << 1 | (inIsMoving ? 1U : 0U));
     return true;
@@ -80,6 +81,7 @@ static void* world_create(const YPHYSICS_WORLD_CONFIG* config) {
     }
     world->system.Init(config->max_bodies, 0, config->max_body_pairs, config->max_contact_constraints, world->layers, world->broad_phase_filter, world->layer_filter);
     world->system.SetGravity(to_jolt(config->gravity));
+    world->system.SetContactListener(&world->contacts);
     return world;
 }
 
@@ -93,7 +95,9 @@ static u32 world_step(void* memory, f32 dt, u32 collision_steps) {
     World* world = static_cast<World*>(memory);
     JPH::JobSystem* jobs = &world->single_threaded_jobs;
     if (world->jobs) jobs = world->jobs;
+    world->contacts.Begin();
     const JPH::EPhysicsUpdateError error = world->system.Update(dt, (int)collision_steps, &world->scratch, jobs);
+    world->contacts.Finish();
     if (world->jobs) world->jobs->Clear();
     u32 flags = YPHYSICS_STEP_OK;
     if ((error & JPH::EPhysicsUpdateError::BodyPairCacheFull) != JPH::EPhysicsUpdateError::None) flags |= YPHYSICS_STEP_PAIRS_FULL;
@@ -137,8 +141,10 @@ static b8 body_create(void* memory, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HAND
         PRINT_ERROR("Can't create a dynamic body from a mesh. Use a hull, or several in a compound.");
         return false;
     }
+    LayerTable::Kind kind = LayerTable::cBody;
+    if (desc->is_sensor) kind = desc->detects_static ? LayerTable::cSensorWithStatic : LayerTable::cSensor;
     JPH::ObjectLayer layer;
-    if (!world->layer_table.Acquire(desc->has_layers ? desc->layer : 1U, desc->has_layers ? desc->mask : ~0U, !is_static, layer)) {
+    if (!world->layer_table.Acquire(desc->has_layers ? desc->layer : 1U, desc->has_layers ? desc->mask : ~0U, !is_static, kind, layer)) {
         PRINT_ERROR("Can't create a body: the world has %u different pairs of layer and mask already.", LayerTable::cMaxPairs);
         return false;
     }
@@ -146,13 +152,15 @@ static b8 body_create(void* memory, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HAND
     settings.mFriction = desc->friction;
     settings.mRestitution = desc->restitution;
     settings.mUserData = desc->user_data;
+    settings.mIsSensor = desc->is_sensor;
+    settings.mCollideKinematicVsNonDynamic = desc->is_sensor && desc->detects_static;
     if (!is_static) {
         settings.mLinearVelocity = to_jolt(desc->linear_velocity);
         settings.mAngularVelocity = to_jolt(desc->angular_velocity);
         settings.mLinearDamping = JPH::max(desc->linear_damping, 0.0f);
         settings.mAngularDamping = JPH::max(desc->angular_damping, 0.0f);
         settings.mGravityFactor = desc->has_gravity_factor ? desc->gravity_factor : 1.0f;
-        settings.mAllowSleeping = !desc->never_sleeps;
+        settings.mAllowSleeping = !desc->never_sleeps && !desc->is_sensor;
         if (desc->is_continuous) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
         if (has_mesh) {
             // A mesh has no volume to get a mass from. Kinematic bodies don't use it, but Jolt wants one.
@@ -172,10 +180,18 @@ static b8 body_create(void* memory, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HAND
     BodySlot& slot = world->bodies[id.GetIndex()];
     slot.id = id;
     slot.layer = layer;
+    slot.reports_contacts = desc->reports_contacts || desc->is_sensor;
     ++slot.generation;
     out_body->index = id.GetIndex();
     out_body->generation = slot.generation;
     return true;
+}
+
+// What sleeps on a body has to notice that it goes away or changes, or it would hang in the air.
+static void neighbours_wake(JPH::BodyInterface& bodies, const JPH::BodyID& id) {
+    JPH::AABox bounds = bodies.GetTransformedShape(id).GetWorldSpaceBounds();
+    bounds.ExpandBy(JPH::Vec3::sReplicate(0.05f));
+    bodies.ActivateBodiesInAABox(bounds, {}, {});
 }
 
 static b8 body_destroy(void* memory, YPHYS_BODY_HANDLE body) {
@@ -183,6 +199,7 @@ static b8 body_destroy(void* memory, YPHYS_BODY_HANDLE body) {
     BodySlot* slot = body_find(world, body);
     if (!slot) return false;
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
+    if (world->layer_table.GetKind(slot->layer) == LayerTable::cBody) neighbours_wake(bodies, slot->id);
     bodies.RemoveBody(slot->id);
     bodies.DestroyBody(slot->id);
     world->layer_table.Release(slot->layer);
@@ -214,6 +231,8 @@ static b8 body_transform_set(void* memory, YPHYS_BODY_HANDLE body, Vector3 posit
     World* world = static_cast<World*>(memory);
     const BodySlot* slot = body_find(world, body);
     if (!slot) return false;
+    const bool is_sensor = world->layer_table.GetKind(slot->layer) != LayerTable::cBody;
+    if (!is_sensor) neighbours_wake(world->system.GetBodyInterface(), slot->id);
     // Jolt ignores the wish to wake up a static body.
     world->system.GetBodyInterface().SetPositionAndRotation(slot->id, JPH::RVec3(to_jolt(position)), to_jolt(rotation), JPH::EActivation::Activate);
     return true;
@@ -296,15 +315,78 @@ static b8 body_layers_set(void* memory, YPHYS_BODY_HANDLE body, u32 layer, u32 m
     if (!slot) return false;
     const bool is_moving = LayerTable::sIsMoving(slot->layer);
     JPH::ObjectLayer jolt_layer;
-    if (!world->layer_table.Acquire(layer, mask, is_moving, jolt_layer)) return false;
+    if (!world->layer_table.Acquire(layer, mask, is_moving, world->layer_table.GetKind(slot->layer), jolt_layer)) return false;
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
-    // What sleeps on it has to notice that it may fall now.
-    bodies.ActivateBodiesInAABox(bodies.GetTransformedShape(slot->id).GetWorldSpaceBounds(), {}, {});
+    neighbours_wake(bodies, slot->id);
     bodies.SetObjectLayer(slot->id, jolt_layer);
     world->layer_table.Release(slot->layer);
     slot->layer = jolt_layer;
     if (is_moving) bodies.ActivateBody(slot->id);
     return true;
+}
+
+static b8 body_material_set(void* memory, YPHYS_BODY_HANDLE body, f32 friction, f32 restitution) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find(world, body);
+    if (!slot) return false;
+    JPH::BodyInterface& bodies = world->system.GetBodyInterface();
+    bodies.SetFriction(slot->id, JPH::max(friction, 0.0f));
+    bodies.SetRestitution(slot->id, JPH::max(restitution, 0.0f));
+    neighbours_wake(bodies, slot->id);  // it may slide now
+    return true;
+}
+
+// Calls change(body) with a body that isn't static, and wakes it up. False for others.
+template <class Change>
+static bool moving_body_change(World* world, YPHYS_BODY_HANDLE body, const Change& change) {
+    const BodySlot* slot = body_find(world, body);
+    if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
+    {
+        JPH::BodyLockWrite lock(world->system.GetBodyLockInterface(), slot->id);
+        if (!lock.Succeeded() || !change(lock.GetBody())) return false;
+    }
+    world->system.GetBodyInterface().ActivateBody(slot->id);
+    return true;
+}
+
+static b8 body_damping_set(void* memory, YPHYS_BODY_HANDLE body, f32 linear, f32 angular) {
+    return moving_body_change(static_cast<World*>(memory), body, [&](JPH::Body& jolt_body) {
+        jolt_body.GetMotionProperties()->SetLinearDamping(JPH::max(linear, 0.0f));
+        jolt_body.GetMotionProperties()->SetAngularDamping(JPH::max(angular, 0.0f));
+        return true;
+    });
+}
+
+static b8 body_gravity_factor_set(void* memory, YPHYS_BODY_HANDLE body, f32 factor) {
+    return moving_body_change(static_cast<World*>(memory), body, [&](JPH::Body& jolt_body) {
+        jolt_body.GetMotionProperties()->SetGravityFactor(factor);
+        return true;
+    });
+}
+
+static b8 body_mass_set(void* memory, YPHYS_BODY_HANDLE body, f32 mass) {
+    return moving_body_change(static_cast<World*>(memory), body, [&](JPH::Body& jolt_body) {
+        if (!jolt_body.IsDynamic()) return false;
+        JPH::MassProperties properties = jolt_body.GetShape()->GetMassProperties();
+        if (mass > 0.0f) properties.ScaleToMass(mass);
+        jolt_body.GetMotionProperties()->SetMassProperties(JPH::EAllowedDOFs::All, properties);
+        return true;
+    });
+}
+
+static b8 body_continuous_set(void* memory, YPHYS_BODY_HANDLE body, b8 is_continuous) {
+    World* world = static_cast<World*>(memory);
+    const BodySlot* slot = body_find(world, body);
+    if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
+    world->system.GetBodyInterface().SetMotionQuality(slot->id, is_continuous ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
+    return true;
+}
+
+static b8 body_never_sleeps_set(void* memory, YPHYS_BODY_HANDLE body, b8 never_sleeps) {
+    return moving_body_change(static_cast<World*>(memory), body, [&](JPH::Body& jolt_body) {
+        jolt_body.SetAllowSleeping(!never_sleeps && !jolt_body.IsSensor());
+        return true;
+    });
 }
 
 b8 physics_jolt_create(void* out_interface) {
@@ -330,8 +412,15 @@ b8 physics_jolt_create(void* out_interface) {
     plugin->body_impulse_add_at = body_impulse_add_at;
     plugin->body_awake_set = body_awake_set;
     plugin->body_layers_set = body_layers_set;
+    plugin->body_material_set = body_material_set;
+    plugin->body_damping_set = body_damping_set;
+    plugin->body_gravity_factor_set = body_gravity_factor_set;
+    plugin->body_mass_set = body_mass_set;
+    plugin->body_continuous_set = body_continuous_set;
+    plugin->body_never_sleeps_set = body_never_sleeps_set;
     shapes_register(plugin);
     queries_register(plugin);
+    contacts_register(plugin);
     lines_register(plugin);
     return true;
 }

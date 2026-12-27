@@ -371,7 +371,7 @@ static void layout_save(EDITOR* editor) {
 //START Project
 // Compared by value: what is behind the end of a text can differ.
 static b8 project_is_same(const PROJECT* a, const PROJECT* b) {
-    return asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && strcmp(a->name, b->name) == 0 &&
+    return asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && a->physics_steps_per_second == b->physics_steps_per_second && strcmp(a->name, b->name) == 0 &&
            strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0 && strcmp(a->entry_scene_path, b->entry_scene_path) == 0;
 }
 

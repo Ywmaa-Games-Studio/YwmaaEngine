@@ -10,7 +10,7 @@ How YwmaaEngine handles 3D and 2D physics for games, VR, networked simulations (
 YWORLD Archetype ECS (reflected via YPROPERTY_DESC)
   ├── 3D components: RigidBody, Collider, TriggerArea, CharacterController, Joint
   ├── 2D components: RigidBody2D, Collider2D, TriggerArea2D, Joint2D
-  └── Fixed-timestep accumulator + smooth render interpolation (prev → curr by alpha)
+  └── SCENE_PHYSICS beside the tree: fixed steps + smooth drawing in between (done)
         ▼
 Pure C Frontend & Plugin ABI (zero-global instantiable worlds, generational handles)
   ├── YPHYSICS_WORLD / YPHYSICS_PLUGIN (3D)
@@ -47,7 +47,7 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 ### Fixed-Timestep & Render Interpolation
 
 - Physics steps at a fixed `dt` (e.g., 60 Hz or 120 Hz) with a clamped frame accumulator to prevent spiral-of-death stalls.
-- `YWORLD` keeps `prev_transform` and `curr_transform` for simulated bodies and blends visual `WorldTransform` by the remaining fraction `alpha`, keeping 144 Hz desktop and 72/90 Hz Quest VR smooth.
+- Done: `Transform` is where a body is after the last step, and `WorldTransform` is between the last two steps, so 144 Hz desktop and 72/90 Hz Quest VR stay smooth. The default is 60 steps per second; a project can set it.
 
 ### Two Per-World Modes
 
@@ -59,7 +59,7 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 ### Collision Layers, Masks & Events
 
 - 32-bit collision layers and masks (done): two bodies collide if each one's mask has a bit of the other's layer. Static and moving bodies are in separate broad-phase layers.
-- Contact and trigger callbacks push into a lock-free/bounded event queue during worker stepping and drain safely on the sim/main thread (`ENTER`, `STAY`, `EXIT`) — so gameplay handlers can mutate `YWORLD` without thread-safety bugs.
+- Done: contacts are only collected on the worker threads. After the step, they become `ENTER`, `STAY` and `EXIT` in an order that doesn't depend on the threads, and the game reads them on the main thread.
 
 ### Cooked Collision Assets & `.import` Integration
 
@@ -72,22 +72,23 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`) and 2 (all shapes, layers, forces, queries, debug lines) are done, see [physics-history.md](physics-history.md).
+Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`), 2 (all shapes, layers, forces, queries, debug lines) and 3 (bodies, colliders and areas in scenes, fixed steps, events) are done, see [physics-history.md](physics-history.md).
 
-**For whoever does step 3:**
+**For whoever does step 4:**
 
-- `physics_jolt/src/jolt_world.h` is what the files of the library share. New parts get a file of their own and a `..._register` function, as [jolt_queries.cpp](../physics_jolt/src/jolt_queries.cpp) has, and go into `jolt_plugin_sources` in `build.zig`.
+- [scene_physics.c](../engine/src/scene/scene_physics.c) turns components into bodies. How it notices changes (the tags `dirty`, `moved` and `unseen`) is in [physics-history.md](physics-history.md#step-3-physics-in-scenes-2026-12-27).
+- A character has to move inside the step, after `fixed_update` and before or after the bodies, not once per frame. Its Transform needs the same smoothing (`DrawnTransform`).
+- It should be told what it wants by its component (such as a wish velocity), so that systems on several cores can set it.
+- `physics_jolt/src/jolt_world.h` is what the files of the library share. New parts get a file of their own and a `..._register` function, as [jolt_contacts.cpp](../physics_jolt/src/jolt_contacts.cpp) has, and go into `jolt_plugin_sources` in `build.zig`.
 - A changed struct or function table needs a higher `YPHYSICS_PLUGIN_VERSION`.
-- Friction, damping, gravity factor and mass can only be set when a body is created. Editing them live needs functions for it.
-- Damping of 0 means none, so components should start with 0.05, or balls roll forever.
-- A moved kinematic entity calls `yphysics_body_move_to` before every step, a teleported one `yphysics_body_transform_set`.
-- To show colliders in the editor: `yphysics_debug_draw`, with a box around what is near for large meshes. It needs a world, so either the editor keeps one, or shapes get a function that draws them without one.
+- A new component needs a row in `fields` of [docs_tool.c](../engine/tools/docs_tool.c), then `zig build docs`.
 
-### 3. `YWORLD` ECS Sync, Fixed-Step Interpolation & Trigger Areas
-- **Scope:** Add reflected `RigidBody`, `Collider`, and `TriggerArea` components (`YPROPERTY_DESC`) to `YWORLD`, fixed-step accumulator + `prev → curr` render interpolation, and thread-safe batched `ENTER`/`STAY`/`EXIT` contact and trigger event queues drained on the sim thread.
-- **Files:** `engine/src/physics/physics_components.{h,c}`, `engine/src/physics/physics_sync.{h,c}`, tests in `test/src/physics/`.
-- **Watch out:** Push kinematic/teleported ECS transforms *into* physics without spurious velocity spikes; never mutate ECS archetypes from inside Jolt's worker contact callbacks.
-- **Done when:** Scenes save/load physics bodies cleanly in `.y_scene`, render smoothly at variable refresh rates, trigger volumes fire accurate `ENTER`/`EXIT` events, and Editor Inspector edits live body properties.
+**Small things that are missing since step 3:**
+
+- A button in the Inspector that fits a Collider to the size of the entity's model.
+- Names for the 32 layers, in the project's settings.
+- Friction and bouncing are the average of a body's colliders, not of the one that is touched.
+- A running game can show its bodies only from code, with `yphysics_debug_draw(scene_physics_world_get(physics), 0)`. A command or a switch in the editor would help.
 
 ### 4. Kinematic Character Controller
 - **Scope:** Wrap Jolt's `CharacterVirtual` behind `yphysics_character_*` + a `CharacterController` component: max slope limit, stair stepping, wall sliding, depenetration, moving platform attachment, crouched/standing capsule switching, and ground state/normal queries.
@@ -129,6 +130,9 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 
 ## Decisions
 
+- **Physics of a scene is an object beside its tree** (owner, 2026-12-27): `SCENE_PHYSICS`. A game has one, a server or a simulation can step it without frames, an editor has none.
+- **Colliders on the entity itself and below it, as in Unity** (owner, 2026-12-27): they form one body. Without a RigidBody or a TriggerArea they stand still. They scale with the entity.
+- **`fixed_update` and `game->fixed_schedule` are separate** (owner, 2026-12-27), like `update` and `game->schedule`: one is simple, the other uses all cores.
 - **Pure C plugin seam + Jolt Physics (3D)** (owner, 2026-12-25): `YPHYSICS_PLUGIN` / `YPHYSICS_WORLD` isolating Jolt behind `extern "C"`, wired to `ymemory`/`YHEAP` and `job_system`, with `-Dphysics=none` opt-out.
 - **Separate 2D Physics with Box2D v3** (owner, 2026-12-25): `YPHYSICS2D_WORLD` backed by pure C11 Box2D v3 (`-Dphysics2d=box2d|none`) instead of faking 2D in 3D.
 - **Two per-world determinism modes** (owner, 2026-12-25): fast fixed-step with render interpolation by default, plus cross-platform deterministic + binary snapshot/restore mode for GGPO rollback, RTS lockstep, and RL/robotics resets.

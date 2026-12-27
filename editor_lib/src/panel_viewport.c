@@ -12,6 +12,7 @@
 #include <renderer/debug_lines.h>
 #include <renderer/render_scene.h>
 #include <renderer/views/render_view_pick.h>
+#include <scene/collider_lines.h>
 #include <ui/ui_core.h>
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
@@ -48,6 +49,8 @@ void panel_viewport_init(PANEL_VIEWPORT_STATE* state, struct RENDER_SCENE* rende
 void panel_viewport_destroy(PANEL_VIEWPORT_STATE* state) {
     camera_texture_destroy(state->texture);
     state->texture = 0;
+    collider_lines_destroy(state->collider_lines);
+    state->collider_lines = 0;
 }
 
 static void drag_end(PANEL_VIEWPORT_STATE* state) {
@@ -905,6 +908,29 @@ static void selected_draw(const EDITOR* editor, ENTITY_HANDLE entity) {
     if (camera) camera_lines_draw(&world->matrix, camera, &styles[1]);
 }
 
+// What the selection and everything below it collides with: green, and areas violet.
+static void colliders_draw(EDITOR* editor) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (state->collider_lines) collider_lines_begin(state->collider_lines);
+    u32 left = 500;
+    for (u32 i = 0; i < editor->selection.count && left; ++i) {
+        const ENTITY_HANDLE root = editor->selection.entities[i];
+        for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity) && left; entity = scene_tree_next(tree, root, entity)) {
+            if (!yworld_has(tree->world, entity, tree->collider)) continue;
+            if (!state->collider_lines) state->collider_lines = collider_lines_create();
+            if (!state->collider_lines) return;
+            --left;
+            Vector4 color = collider_lines_is_area(tree, entity) ? (Vector4){{{0.85f, 0.4f, 1.0f, 1.0f}}} : (Vector4){{{0.3f, 0.95f, 0.4f, 1.0f}}};
+            const DEBUG_LINE_STYLE front = {.color = color, .width = 1.5f * state->ui_scale};
+            color.w = 0.3f;
+            const DEBUG_LINE_STYLE behind = {.color = color, .width = 1.5f * state->ui_scale, .overlay = true};
+            collider_lines_draw(state->collider_lines, tree, entity, &behind);
+            collider_lines_draw(state->collider_lines, tree, entity, &front);
+        }
+    }
+}
+
 void panel_viewport_draw(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     const b8 is_shown = state->is_shown;
@@ -914,6 +940,7 @@ void panel_viewport_draw(EDITOR* editor) {
     if (!editor->is_embedded && !state->hides_grid) grid_draw(state);
     // More would only be a tangle, and debug lines have a limit.
     for (u32 i = 0; i < editor->selection.count && i < 200; ++i) selected_draw(editor, editor->selection.entities[i]);
+    colliders_draw(editor);
     editor_gizmo_draw(editor, &state->view, state->ui_scale);
     place_draw(editor);
 }

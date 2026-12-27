@@ -2,6 +2,8 @@
 
 #include "builtin_properties.h"
 #include "core/logger.h"
+#include "math/ymath.h"
+#include "scene_bodies.h"
 #include "scene_source.h"
 #include "scene_sync.h"
 #include "scene_undo.h"
@@ -245,9 +247,10 @@ static inline const ECS_SLOT* columns_find(const SCENE_TREE* tree, const ECS_STO
     const ECS_SLOT* slot = ecs_slot_at(storage, index);
     const ECS_ARCHETYPE* archetype = storage->archetypes[slot->archetype];
     if (archetype != columns->archetype) {
+        const ECS_COLUMN* drawn = ecs_column(archetype, tree->drawn_transform);
         *columns = (COLUMNS){
             .archetype = archetype,
-            .transform = ecs_column(archetype, tree->transform),
+            .transform = drawn ? drawn : ecs_column(archetype, tree->transform),
             .world_transform = ecs_column(archetype, tree->world_transform),
             .hierarchy = ecs_column(archetype, tree->hierarchy),
         };
@@ -406,7 +409,8 @@ typedef struct PARALLEL_TREE_CTX {
 
 static void flat_transforms_chunk(YQUERY_CHUNK* chunk, void* user_data) {
     const SCENE_TREE* tree = user_data;
-    const TRANSFORM_COMP* transforms = yquery_chunk_column_read(chunk, tree->transform);
+    const TRANSFORM_COMP* transforms = yquery_chunk_column_read(chunk, tree->drawn_transform);
+    if (!transforms) transforms = yquery_chunk_column_read(chunk, tree->transform);
     WORLD_TRANSFORM_COMP* matrices = yquery_chunk_column_write(chunk, tree->world_transform);
     for (u32 i = 0; i < chunk->count; ++i) local_matrix(&transforms[i], &matrices[i].matrix);
 }
@@ -474,13 +478,56 @@ static void subtree_transforms_chunk(YQUERY_CHUNK* chunk, void* user_data) {
     }
 }
 
+Matrice4 transform_comp_matrix(const TRANSFORM_COMP* transform) {
+    Matrice4 matrix;
+    local_matrix(transform, &matrix);
+    return matrix;
+}
+
+b8 scene_tree_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, b8 is_drawn, Matrice4* out_matrix) {
+    if (!yworld_is_alive(tree->world, entity)) return false;
+    b8 has_any = false;
+    while (entity_handle_is_valid(entity)) {
+        const TRANSFORM_COMP* transform = is_drawn ? yworld_get(tree->world, entity, tree->drawn_transform) : 0;
+        if (!transform) transform = yworld_get(tree->world, entity, tree->transform);
+        if (transform) {
+            Matrice4 local, below = *out_matrix;
+            local_matrix(transform, has_any ? &local : out_matrix);
+            if (has_any) matrix_multiply(&below, &local, out_matrix);
+            has_any = true;
+        }
+        const HIERARCHY_COMP* links = hierarchy_get(tree, entity);
+        entity = links ? links->parent : ENTITY_HANDLE_INVALID;
+    }
+    if (!has_any) *out_matrix = Matrice4_identity();
+    return true;
+}
+
+b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Matrice4* out_matrix) {
+    return scene_tree_matrix_get(tree, entity, false, out_matrix);
+}
+
+// The physics look at what others changed, and only at that. What they changed themselves is only for drawing.
+static void physics_marks_take(const SCENE_TREE* tree) {
+    ECS_STORAGE* storage = yworld_storage(tree->world);
+    u64* dirty = storage->tags[tree->dirty].bits;
+    u64* unseen = storage->tags[tree->unseen].bits;
+    u64* moved = storage->tags[tree->moved].bits;
+    for (u32 i = 0; i < storage->page_count * ECS_PAGE_WORDS; ++i) {
+        unseen[i] |= dirty[i];
+        dirty[i] |= moved[i];
+        moved[i] = 0;
+    }
+}
+
 static b8 transforms_update(SCENE_TREE* tree) {
     world_transforms_match(tree);
+    if (tree->physics) physics_marks_take(tree);
 
     if (!job_system_is_single_threaded() && job_system_worker_count() > 0U) {
         b8 ok = yworld_query_parallel(tree->world, &(YQUERY_PARALLEL_DESC){
             .query = {.with = {tree->dirty, tree->transform, tree->world_transform}, .without = {tree->hierarchy}},
-            .reads = {tree->transform},
+            .reads = {tree->transform, tree->drawn_transform},
             .writes = {tree->world_transform},
         }, flat_transforms_chunk, tree);
 
@@ -492,7 +539,7 @@ static b8 transforms_update(SCENE_TREE* tree) {
             };
             ok = yworld_query_parallel(tree->world, &(YQUERY_PARALLEL_DESC){
                 .query = {.with = {tree->dirty, tree->hierarchy}},
-                .reads = {tree->transform, tree->hierarchy},
+                .reads = {tree->transform, tree->drawn_transform, tree->hierarchy},
                 .writes = {tree->world_transform},
             }, subtree_transforms_chunk, &ctx);
         }
@@ -502,7 +549,8 @@ static b8 transforms_update(SCENE_TREE* tree) {
     // Entities outside the tree.
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->dirty, tree->transform, tree->world_transform}, .without = {tree->hierarchy}});
     while (yquery_next(&query)) {
-        const TRANSFORM_COMP* transforms = yquery_column(&query, tree->transform);
+        const TRANSFORM_COMP* transforms = yquery_column(&query, tree->drawn_transform);
+        if (!transforms) transforms = yquery_column(&query, tree->transform);
         WORLD_TRANSFORM_COMP* matrices = yquery_column(&query, tree->world_transform);
         for (u32 i = 0; i < query.count; ++i) local_matrix(&transforms[i], &matrices[i].matrix);
     }
@@ -565,7 +613,16 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(camera, "Camera", CAMERA_COMP, .description = YHELP("What the player sees. It looks along the entity's -Z axis. If several are active, only one is used."), .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
     REGISTER(sky, "Sky", SKY_COMP, .description = YHELP("What is behind everything, and the light that comes from it. It needs no Transform. If there are several, only one is used."), .properties = builtin_properties.sky);
     REGISTER(mesh_materials, "MeshMaterials", MESH_MATERIALS_COMP, .description = YHELP("Other materials for single parts of the entity's MeshInstance. The editor adds it when a material is dropped on a part of a model."), .properties = builtin_properties.mesh_materials, .drop = component_changed, .changed = component_changed);
+    REGISTER(rigid_body, "RigidBody", RIGID_BODY_COMP, .description = YHELP("Makes the entity fall, push and be pushed while the game runs. It needs a Transform and a Collider, on the entity or below it."), .properties = builtin_properties.rigid_body, .drop = component_changed, .changed = component_changed);
+    REGISTER(collider, "Collider", COLLIDER_COMP, .description = YHELP("The shape that others bump into. It belongs to the nearest RigidBody or TriggerArea on the entity or above it. Without one, it stands still, such as a floor or a wall."), .properties = builtin_properties.collider, .drop = component_changed, .changed = component_changed);
+    REGISTER(trigger_area, "TriggerArea", TRIGGER_AREA_COMP, .description = YHELP("Tells the game's code which bodies come in and go out, such as at a door or in water. It needs a Collider for its shape, but nothing bumps into it."), .properties = builtin_properties.trigger_area, .drop = component_changed, .changed = component_changed);
+    REGISTER(drawn_transform, "DrawnTransform", TRANSFORM_COMP, .drop = component_changed);
+    REGISTER(physics_body, "PhysicsBody", PHYSICS_LINK_COMP);
+    REGISTER(physics_collider, "PhysicsCollider", PHYSICS_LINK_COMP);
 #undef REGISTER
+    tree->unseen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Unseen));
+    tree->moved = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Moved));
+    if (!tree->unseen || !tree->moved) return false;
     return true;
 }
 
@@ -590,6 +647,10 @@ SCENE_TREE* scene_tree_create(const SCENE_TREE_CONFIG* config) {
 
 void scene_tree_destroy(SCENE_TREE* tree) {
     if (!tree) return;
+    if (tree->physics) {
+        PRINT_ERROR("scene_tree_destroy was called before scene_physics_destroy. The tree stays.");
+        return;
+    }
     SCENE_TREE_STATE* state = tree->state;
     if (tree->undo && !yworld_is_busy(tree->world)) scene_undo_destroy(tree->undo);
     if (tree->world) {

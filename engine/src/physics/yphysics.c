@@ -72,6 +72,43 @@ b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 la
     (void)world; (void)body; (void)layer; (void)mask;
     return false;
 }
+b8 yphysics_body_material_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 friction, f32 restitution) {
+    (void)world; (void)body; (void)friction; (void)restitution;
+    return false;
+}
+b8 yphysics_body_damping_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 linear, f32 angular) {
+    (void)world; (void)body; (void)linear; (void)angular;
+    return false;
+}
+b8 yphysics_body_gravity_factor_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 factor) {
+    (void)world; (void)body; (void)factor;
+    return false;
+}
+b8 yphysics_body_mass_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 mass) {
+    (void)world; (void)body; (void)mass;
+    return false;
+}
+b8 yphysics_body_continuous_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_continuous) {
+    (void)world; (void)body; (void)is_continuous;
+    return false;
+}
+b8 yphysics_body_never_sleeps_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 never_sleeps) {
+    (void)world; (void)body; (void)never_sleeps;
+    return false;
+}
+b8 yphysics_body_reports_contacts_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 reports_contacts) {
+    (void)world; (void)body; (void)reports_contacts;
+    return false;
+}
+u32 yphysics_contacts_get(YPHYSICS_WORLD world, const YPHYS_CONTACT** out_contacts) {
+    (void)world;
+    if (out_contacts) *out_contacts = 0;
+    return 0;
+}
+u32 yphysics_awake_bodies_get(YPHYSICS_WORLD world, u32 first, YPHYS_AWAKE_BODY* out_bodies, u32 max_bodies) {
+    (void)world; (void)first; (void)out_bodies; (void)max_bodies;
+    return 0;
+}
 u32 yphysics_ray_cast(YPHYSICS_WORLD world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits) {
     (void)world; (void)origin; (void)direction; (void)max_distance; (void)filter; (void)out_hits; (void)max_hits;
     return 0;
@@ -87,6 +124,9 @@ u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 pos
 void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {
     (void)world; (void)box; (void)line; (void)context;
 }
+void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context) {
+    (void)world; (void)shape; (void)position; (void)rotation; (void)box; (void)line; (void)context;
+}
 
 #else
 
@@ -94,6 +134,7 @@ void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yp
 #include "core/plugin_loader.h"
 #include "math/ymath.h"
 
+#include <math.h>
 #include <stdatomic.h>
 
 #define DEFAULT_PLUGIN "physics_jolt"
@@ -295,6 +336,53 @@ b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 la
     return slot && slot->plugin->body_layers_set(slot->world, body, layer, mask);
 }
 
+b8 yphysics_body_material_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 friction, f32 restitution) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && isfinite(friction) && isfinite(restitution) && slot->plugin->body_material_set(slot->world, body, friction, restitution);
+}
+
+b8 yphysics_body_damping_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 linear, f32 angular) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && isfinite(linear) && isfinite(angular) && slot->plugin->body_damping_set(slot->world, body, linear, angular);
+}
+
+b8 yphysics_body_gravity_factor_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 factor) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && isfinite(factor) && slot->plugin->body_gravity_factor_set(slot->world, body, factor);
+}
+
+b8 yphysics_body_mass_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 mass) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && isfinite(mass) && slot->plugin->body_mass_set(slot->world, body, mass);
+}
+
+b8 yphysics_body_continuous_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_continuous) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_continuous_set(slot->world, body, is_continuous);
+}
+
+b8 yphysics_body_never_sleeps_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 never_sleeps) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_never_sleeps_set(slot->world, body, never_sleeps);
+}
+
+b8 yphysics_body_reports_contacts_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 reports_contacts) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_reports_contacts_set(slot->world, body, reports_contacts);
+}
+
+u32 yphysics_contacts_get(YPHYSICS_WORLD world, const YPHYS_CONTACT** out_contacts) {
+    if (!out_contacts) return 0;
+    *out_contacts = 0;
+    WORLD_SLOT* slot = slot_find(world);
+    return slot ? slot->plugin->contacts_get(slot->world, out_contacts) : 0;
+}
+
+u32 yphysics_awake_bodies_get(YPHYSICS_WORLD world, u32 first, YPHYS_AWAKE_BODY* out_bodies, u32 max_bodies) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && out_bodies ? slot->plugin->awake_bodies_get(slot->world, first, out_bodies, max_bodies) : 0;
+}
+
 static const YPHYS_QUERY_FILTER filter_all;
 
 // Also false for what isn't a number, or endless.
@@ -332,6 +420,11 @@ u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 pos
 void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {
     WORLD_SLOT* slot = slot_find(world);
     if (slot && line) slot->plugin->lines_get(slot->world, box, line, context);
+}
+
+void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (slot && line) slot->plugin->shape_lines_get(slot->world, shape, position, rotation, box, line, context);
 }
 
 #endif

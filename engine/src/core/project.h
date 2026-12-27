@@ -3,6 +3,7 @@
 #include "core/uuid.h"
 #include "defines.h"
 #include "io/vfs.h"
+#include "math/math_types.h"
 
 /**
  * A project: a folder with a project.yproj, which says what the game is called, where it starts and what it needs.
@@ -28,6 +29,11 @@
  *     [memory]
  *     initial_size_mib = 64
  *
+ *     [physics]
+ *     gravity = [0.0, -9.81, 0.0]
+ *     max_bodies = 20000
+ *     steps_per_second = 120
+ *
  *     [plugins]
  *     game_lib = "my_game_lib"
  */
@@ -51,6 +57,12 @@ typedef struct PROJECT {
     u32 initial_size_mib;
     /** @brief The library with the game's code, without prefix and extension. Empty: there is none. */
     char game_lib[64];
+    /** @brief For the bodies of the game's scenes (scene/scene_physics.h). In m/s². */
+    b8 has_gravity;
+    Vector3 gravity;
+    /** @brief 0: the engine's default, for both. */
+    u32 physics_steps_per_second;
+    u32 physics_max_bodies;
 } PROJECT;
 
 /**

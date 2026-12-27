@@ -76,6 +76,10 @@ static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* user, co
     return resource_name_from_asset(folder, (YTEXT_ASSET){info.id, info.path}, out_name, RESOURCE_NAME_SIZE);
 }
 
+b8 scene_sync_asset_name_get(ASSET_ID id, u32 asset_type, const char* user, const char* use, const char* folder, char* out_name) {
+    return resource_name_get(id, (E_ASSET_TYPE)asset_type, user, use, folder, out_name);
+}
+
 static void material_name_get(ASSET_ID material, char out_name[RESOURCE_NAME_SIZE]) {
     if (!asset_id_is_valid(material) || !resource_name_get(material, ASSET_TYPE_MATERIAL, "MeshInstance", "material", "materials", out_name)) out_name[0] = 0;
 }

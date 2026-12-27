@@ -60,6 +60,7 @@ Every scripting backend implements one compact C vtable registered with the engi
 - `load_module` / `unload_module` / `reload_module` (hot-reload support)
 - `create_instance` / `destroy_instance` (bound to an `ENTITY_HANDLE` inside a `YWORLD`)
 - `call_lifecycle` (`on_create`, `on_fixed_update`, `on_update`, `on_event`, `on_destroy`)
+  - In C and Zig, `fixed_update` and systems in `game->fixed_schedule` are separate, because the engine can't see what C code reads and writes. In YScript and visual scripts it can: they could run on several cores by themselves, without the author saying so. An idea for later.
 - `reflect_properties` (returns `YPROPERTY_DESC` metadata so the Editor Inspector edits C, Zig, Rust/WASM, YScript, and Visual Graph properties identically!)
 - `snapshot_save` / `snapshot_restore` (optional, for savegames, undo, and GGPO rollback)
 

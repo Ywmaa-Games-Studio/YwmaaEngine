@@ -8,6 +8,7 @@
 #include <physics/yphysics.h>
 #include <systems/job_system.h>
 
+#include <math.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -901,6 +902,11 @@ static u8 yphysics_should_show_shapes_as_lines(void) {
         const Vector3 half = cases[i].half;
         expect_to_be_true(is_near(seen.min.x, 100.0f - half.x, 0.01f) && is_near(seen.min.y, 10.0f - half.y, 0.01f) && is_near(seen.min.z, -half.z, 0.01f));
         expect_to_be_true(is_near(seen.max.x, 100.0f + half.x, 0.01f) && is_near(seen.max.y, 10.0f + half.y, 0.01f) && is_near(seen.max.z, half.z, 0.01f));
+        // The same without a body.
+        LINES_SEEN alone = {0};
+        yphysics_shape_lines_get(world, shape, vec(100.0f, 10.0f, 0.0f), (Quaternion){0}, 0, line_see, &alone);
+        expect_should_be(seen.count, alone.count);
+        expect_to_be_true(memcmp(&seen.min, &alone.min, sizeof(seen.min)) == 0 && memcmp(&seen.max, &alone.max, sizeof(seen.max)) == 0);
         // Not near the box that was asked for.
         seen = (LINES_SEEN){0};
         yphysics_world_lines_get(world, &(Extents3D){.min = vec(-5.0f, -5.0f, -5.0f), .max = vec(5.0f, 5.0f, 5.0f)}, line_see, &seen);
@@ -922,6 +928,132 @@ static u8 yphysics_should_show_shapes_as_lines(void) {
     return true;
 }
 
+static b8 steps_make(YPHYSICS_WORLD world, u32 count) {
+    for (u32 i = 0; i < count; ++i) if (yphysics_world_step(world, STEP, 1) != YPHYSICS_STEP_OK) return false;
+    return true;
+}
+
+static f32 height_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body) {
+    YPHYS_BODY_STATE state = {0};
+    yphysics_body_state_get(world, body, &state);
+    return state.position.y;
+}
+
+static u8 yphysics_should_change_living_bodies(void) {
+    YPHYSICS_WORLD world;
+    YPHYS_SHAPE_HANDLE cube;
+    YPHYS_BODY_HANDLE box, wall;
+    YPHYS_BODY_STATE state;
+    expect_to_be_true(yphysics_world_create(0, &world) && floor_add(world) && cube_shape_add(world, &cube));
+    expect_to_be_true(box_add(world, cube, YPHYS_BODY_TYPE_DYNAMIC, 0.0f, 0.5f, 0.0f, &box));
+    expect_to_be_true(box_add(world, cube, YPHYS_BODY_TYPE_STATIC, 20.0f, 0.5f, 0.0f, &wall));
+
+    // Asleep, and then without gravity: it wakes up, and a push up isn't taken back.
+    expect_to_be_true(steps_make(world, 120));
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && !state.is_awake);
+    expect_to_be_true(yphysics_body_gravity_factor_set(world, box, -1.0f));
+    expect_to_be_true(steps_make(world, 60));
+    expect_to_be_true(height_get(world, box) > 4.0f);
+    expect_to_be_true(yphysics_body_gravity_factor_set(world, box, 0.0f));
+
+    // The same impulse for half the mass is twice the speed.
+    for (u32 i = 1; i <= 2; ++i) {
+        expect_to_be_true(yphysics_body_mass_set(world, box, 10.0f / (f32)i));
+        expect_to_be_true(yphysics_body_velocity_set(world, box, (Vector3){0}, (Vector3){0}));
+        expect_to_be_true(yphysics_body_impulse_add(world, box, vec(0.0f, 10.0f, 0.0f), (Vector3){0}));
+        expect_to_be_true(yphysics_body_state_get(world, box, &state) && is_near(state.linear_velocity.y, (f32)i, 0.001f));
+    }
+    // Without damping, it keeps its speed. With a lot, not.
+    expect_to_be_true(yphysics_body_damping_set(world, box, 0.0f, 0.0f) && steps_make(world, 30));
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && is_near(state.linear_velocity.y, 2.0f, 0.001f));
+    expect_to_be_true(yphysics_body_damping_set(world, box, 5.0f, 0.0f) && steps_make(world, 60));
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && state.linear_velocity.y < 0.1f);
+
+    // It doesn't sleep while it may not.
+    expect_to_be_true(yphysics_body_never_sleeps_set(world, box, true) && steps_make(world, 120));
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && state.is_awake);
+    expect_to_be_true(yphysics_body_never_sleeps_set(world, box, false) && steps_make(world, 240));
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && !state.is_awake);
+
+    // Ice, and then rubber.
+    expect_to_be_true(yphysics_body_damping_set(world, box, 0.0f, 0.0f) && yphysics_body_gravity_factor_set(world, box, 1.0f));
+    f32 ways[2];
+    for (u32 i = 0; i < 2; ++i) {
+        expect_to_be_true(yphysics_body_material_set(world, box, i ? 1.0f : 0.0f, 0.0f));
+        expect_to_be_true(yphysics_body_transform_set(world, box, vec(0.0f, 0.5f, 0.0f), (Quaternion){0}));
+        expect_to_be_true(yphysics_body_velocity_set(world, box, vec(0.0f, 0.0f, 3.0f), (Vector3){0}) && steps_make(world, 60));
+        expect_to_be_true(yphysics_body_state_get(world, box, &state));
+        ways[i] = state.position.z;
+    }
+    expect_to_be_true(ways[0] > 2.8f && ways[1] < 1.5f);
+
+    // A bullet passes a thin wall, until it is continuous.
+    YPHYS_SHAPE_HANDLE small;
+    YPHYS_BODY_HANDLE bullet;
+    expect_to_be_true(yphysics_shape_create(world, &(YPHYS_SHAPE_DESC){.type = YPHYS_SHAPE_TYPE_SPHERE, .radius = 0.05f}, &small));
+    expect_to_be_true(box_add(world, small, YPHYS_BODY_TYPE_DYNAMIC, 0.0f, 0.5f, 0.0f, &bullet));
+    for (u32 i = 0; i < 2; ++i) {
+        expect_to_be_true(yphysics_body_continuous_set(world, bullet, i == 1));
+        expect_to_be_true(yphysics_body_transform_set(world, bullet, vec(17.0f, 0.5f, 0.0f), (Quaternion){0}));
+        expect_to_be_true(yphysics_body_velocity_set(world, bullet, vec(300.0f, 0.0f, 0.0f), (Vector3){0}) && steps_make(world, 2));
+        expect_to_be_true(yphysics_body_state_get(world, bullet, &state) && (state.position.x > 21.0f) == (i == 0));
+    }
+
+    // What can't be.
+    const f32 bad = NAN;
+    expect_to_be_false(yphysics_body_damping_set(world, wall, 0.1f, 0.1f) || yphysics_body_gravity_factor_set(world, wall, 1.0f) || yphysics_body_mass_set(world, wall, 1.0f));
+    expect_to_be_false(yphysics_body_mass_set(world, box, bad) || yphysics_body_damping_set(world, box, bad, 0.0f) || yphysics_body_gravity_factor_set(world, box, bad) || yphysics_body_material_set(world, box, bad, 0.0f));
+    expect_to_be_true(yphysics_body_material_set(world, wall, 0.2f, 0.2f) && yphysics_body_destroy(world, box));
+    expect_to_be_false(yphysics_body_material_set(world, box, 0.2f, 0.2f) || yphysics_body_never_sleeps_set(world, box, true) || yphysics_body_reports_contacts_set(world, box, true) || yphysics_body_continuous_set(world, box, true));
+    yphysics_world_destroy(world);
+    return true;
+}
+
+static u8 yphysics_should_tell_what_touches(void) {
+    YPHYSICS_WORLD world;
+    YPHYS_SHAPE_HANDLE cube;
+    YPHYS_BODY_HANDLE box, sensor;
+    const YPHYS_CONTACT* contacts = 0;
+    expect_to_be_true(yphysics_world_create(0, &world) && floor_add(world) && cube_shape_add(world, &cube));
+    YPHYS_BODY_DESC desc = {.type = YPHYS_BODY_TYPE_DYNAMIC, .shape = cube, .position = vec(0.0f, 4.0f, 0.0f), .friction = 0.5f, .user_data = 7};
+    expect_to_be_true(yphysics_body_create(world, &desc, &box));
+    desc = (YPHYS_BODY_DESC){.type = YPHYS_BODY_TYPE_KINEMATIC, .shape = cube, .position = vec(0.0f, 0.5f, 0.0f), .is_sensor = true, .user_data = 8};
+    expect_to_be_true(yphysics_body_create(world, &desc, &sensor));
+
+    // Nobody asked for the floor, and a sensor doesn't see what is static.
+    expect_to_be_true(steps_make(world, 10));
+    expect_should_be(0U, yphysics_contacts_get(world, &contacts));
+    // The box falls into the sensor, which doesn't hold it, and sleeps there. It is still found.
+    expect_to_be_true(steps_make(world, 290));
+    expect_to_be_true(is_near(height_get(world, box), 0.5f, 0.03f));
+    YPHYS_BODY_STATE state;
+    expect_to_be_true(yphysics_body_state_get(world, box, &state) && !state.is_awake);
+    expect_should_be(1U, yphysics_contacts_get(world, &contacts));
+    expect_to_be_true(contacts[0].user_data_a + contacts[0].user_data_b == 15 && contacts[0].a.index < contacts[0].b.index);
+    YPHYS_AWAKE_BODY awake[4];
+    expect_should_be(0U, yphysics_awake_bodies_get(world, 0, awake, 4));
+
+    // Rays pass sensors, unless they ask for them.
+    YPHYS_HIT hit;
+    expect_should_be(1U, yphysics_ray_cast(world, vec(0.0f, 5.0f, 0.0f), vec(0.0f, -1.0f, 0.0f), 10.0f, 0, &hit, 1));
+    expect_should_be(7U, hit.user_data);
+    expect_to_be_true(yphysics_body_transform_set(world, box, vec(5.0f, 3.0f, 0.0f), (Quaternion){0}));
+    expect_to_be_true(yphysics_ray_cast(world, vec(0.0f, 5.0f, 0.0f), vec(0.0f, -1.0f, 0.0f), 10.0f, &(YPHYS_QUERY_FILTER){.hits_sensors = true}, &hit, 1) == 1 && hit.user_data == 8);
+
+    // It left, and is awake. Then it tells about the floor.
+    expect_to_be_true(yphysics_body_reports_contacts_set(world, box, true) && steps_make(world, 1));
+    expect_should_be(0U, yphysics_contacts_get(world, &contacts));
+    expect_should_be(1U, yphysics_awake_bodies_get(world, 0, awake, 4));
+    expect_to_be_true(awake[0].user_data == 7 && awake[0].body.index == box.index && is_near(awake[0].state.position.x, 5.0f, 0.001f));
+    expect_should_be(0U, yphysics_awake_bodies_get(world, 1, awake, 4));
+    expect_to_be_true(steps_make(world, 60));
+    expect_should_be(1U, yphysics_contacts_get(world, &contacts));
+    // From a to b, and the floor was made first.
+    expect_to_be_true(is_near(contacts[0].normal.y, 1.0f, 0.01f) && is_near(contacts[0].position.y, 0.0f, 0.03f) && contacts[0].user_data_b == 7);
+    yphysics_world_destroy(world);
+    return true;
+}
+
 void yphysics_register_tests(void) {
     plugin_builtin_register("physics_jolt", physics_jolt_create);
     test_manager_register_test(yphysics_should_let_a_box_fall_and_rest, "Physics: a box falls, rests and sleeps, and steps keep no memory");
@@ -939,6 +1071,8 @@ void yphysics_register_tests(void) {
     test_manager_register_test(yphysics_should_find_bodies_with_rays, "Physics: rays, their order and their filters, without allocations");
     test_manager_register_test(yphysics_should_find_bodies_with_shapes, "Physics: sweeps and overlaps");
     test_manager_register_test(yphysics_should_answer_many_threads_at_once, "Physics: queries from many threads at once");
+    test_manager_register_test(yphysics_should_change_living_bodies, "Physics: what a body is made of can change while it lives");
+    test_manager_register_test(yphysics_should_tell_what_touches, "Physics: contacts, sensors and what is awake");
     test_manager_register_test(yphysics_should_show_shapes_as_lines, "Physics: all shapes as lines");
 }
 

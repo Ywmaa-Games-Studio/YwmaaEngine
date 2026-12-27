@@ -8,10 +8,15 @@
 //         game_run_stop(&run);
 //     }
 //
-// A frame: the library's `update`, the systems up to STAGE_TRANSFORM, everything that moved is brought to where it is drawn,
-// and then the systems of the last stages.
+// A frame:
+// 1. The library's `update`, and the systems of STAGE_INPUT and STAGE_PRE_PHYSICS.
+// 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the systems of
+//    game->fixed_schedule for these two stages, the bodies move, and then its other systems.
+// 3. The systems up to STAGE_TRANSFORM. Everything that moved is brought to where it is drawn.
+// 4. The systems of the last stages.
 
 #include "core/game_lib.h"
+#include "scene/scene_physics.h"
 
 typedef struct GAME_RUN_CONFIG {
     /** @brief The scene to start with. */
@@ -21,6 +26,8 @@ typedef struct GAME_RUN_CONFIG {
     /** @brief Where it is drawn, and by which camera. Both can be 0. */
     struct RENDER_SCENE* render_scene;
     struct Camera* camera;
+    /** @brief Optional: gravity, steps_per_second, max_bodies and single_threaded. The rest is filled in. */
+    SCENE_PHYSICS_CONFIG physics;
 } GAME_RUN_CONFIG;
 
 typedef struct GAME_RUN {
@@ -28,10 +35,12 @@ typedef struct GAME_RUN {
     const GAME_LIB* library;
 } GAME_RUN;
 
-/** @brief False, with the reason in the log and nothing left behind, if the scene can't be loaded or the game doesn't want to start. */
+/** @brief `run` has to stay where it is until game_run_stop. False, with the reason in the log and nothing left behind, if the scene can't be loaded or the game doesn't want to start. */
 YAPI b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config);
 /** @brief One frame. run->game.quits tells whether the game wants to go on. */
 YAPI void game_run_update(GAME_RUN* run, f32 delta_time);
+/** @brief Exactly one step, without `update` and without drawing: for a server that has its own clock, or for learning. */
+YAPI void game_run_step(GAME_RUN* run);
 /** @brief Can be called twice. */
 YAPI void game_run_stop(GAME_RUN* run);
 /** @brief Whether one of the scene's cameras is active. If not, whoever shows the game has to move its camera. */

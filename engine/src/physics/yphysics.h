@@ -59,6 +59,24 @@ YAPI b8 yphysics_body_impulse_add_at(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE bod
 YAPI b8 yphysics_body_awake_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_awake);
 // See YPHYS_BODY_DESC. Exactly these bits, so with a mask of 0 it collides with nothing.
 YAPI b8 yphysics_body_layers_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask);
+// The rest of YPHYS_BODY_DESC that can change while a body exists. They mean the same as there. All but the first and the last
+// are false for a static body, and wake others up if it makes a difference.
+YAPI b8 yphysics_body_material_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 friction, f32 restitution);
+YAPI b8 yphysics_body_damping_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 linear, f32 angular);
+YAPI b8 yphysics_body_gravity_factor_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 factor);
+// Only for a dynamic body.
+YAPI b8 yphysics_body_mass_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, f32 mass);
+YAPI b8 yphysics_body_continuous_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 is_continuous);
+YAPI b8 yphysics_body_never_sleeps_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 never_sleeps);
+YAPI b8 yphysics_body_reports_contacts_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, b8 reports_contacts);
+
+// What touched in the last step, if one of the two is a sensor or has reports_contacts. One per pair, ordered by a and then b,
+// so the same with any number of threads. Valid until the next step. Bodies that both sleep (or are static) aren't in it,
+// though they still touch: only sensors never sleep.
+YAPI u32 yphysics_contacts_get(YPHYSICS_WORLD world, const YPHYS_CONTACT** out_contacts);
+// The bodies that didn't sleep after the last step, without sensors, in no particular order. For many: ask again with another
+// `first` until there are less than max_bodies.
+YAPI u32 yphysics_awake_bodies_get(YPHYSICS_WORLD world, u32 first, YPHYS_AWAKE_BODY* out_bodies, u32 max_bodies);
 
 // Queries. They write up to max_hits hits, the nearest first and one per body, and return how many. If there are more,
 // the farthest are left out, so 1 asks for the first hit, and is the fastest. They allocate nothing.
@@ -72,3 +90,5 @@ YAPI u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector
 // The shapes of all bodies as lines, to see them: yphysics_debug.h draws them. box can be 0 for all of the world,
 // otherwise only what is near it.
 YAPI void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context);
+// The same for a shape that no body needs to have. Its lines are those of a static body.
+YAPI void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context);

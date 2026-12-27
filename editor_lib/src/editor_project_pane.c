@@ -103,6 +103,11 @@ void editor_project_pane_build(EDITOR* editor) {
     if (ui_number_input_i32("##memory", &size, 0, 65536)) project->initial_size_mib = (u32)size;
     ui_accessible_name("Start memory in MiB");
 
+    name_build("Physics steps per second", "How often bodies move. More is more exact, and costs more. 0: the engine's default, 60. Gravity can be set in project.yproj");
+    i32 steps = (i32)project->physics_steps_per_second;
+    if (ui_number_input_i32("##physics_steps", &steps, 0, 1000)) project->physics_steps_per_second = (u32)steps;
+    ui_accessible_name("Physics steps per second");
+
     name_build("Game library", "The library with the game's C or Zig code, without lib and .so. Empty: there is none");
     ui_text_input("##library", project->game_lib, sizeof(project->game_lib));
     ui_accessible_name("Game library");

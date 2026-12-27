@@ -23,6 +23,7 @@ typedef struct PANEL_VIEWPORT_STATE {
     Camera* game_camera;  // inside a game, 0 otherwise
 
     struct CAMERA_TEXTURE* texture;
+    struct COLLIDER_LINES* collider_lines;  // 0 until something with a Collider is selected
     Camera camera;
     f32 distance;   // to the point that the camera turns around
     f32 fly_speed;  // units per second

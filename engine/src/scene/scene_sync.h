@@ -26,4 +26,6 @@ void scene_sync_destroy(SCENE_SYNC* sync);
 void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree);
 void scene_sync_material_preview(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, yname slot, ASSET_ID material);
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity);
+// What an asset is loaded by. `user` and `use` are for messages: "A <user> can't use ... as its <use>". out_name has 256 bytes.
+b8 scene_sync_asset_name_get(ASSET_ID id, u32 asset_type, const char* user, const char* use, const char* folder, char* out_name);
 ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance);

@@ -16,8 +16,9 @@ Read it in this order the first time. Each page has a whole program that you can
 3. [Start, update and stop](start-update-stop.md): when your code runs, and what the engine gives it.
 4. [Input](input.md): keys, mouse and gamepads.
 5. [Scenes and entities](scenes.md): find, make and remove entities while the game runs.
-6. [Systems on several cores](systems.md): for games with thousands of things.
-7. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
+6. [Physics](physics.md): things that fall and bump into each other, and areas.
+7. [Systems on several cores](systems.md): for games with thousands of things.
+8. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
 
 [The same in Zig](zig.md): everything above works in Zig too.
 

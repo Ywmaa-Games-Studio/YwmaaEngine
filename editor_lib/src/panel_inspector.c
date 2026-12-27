@@ -803,10 +803,14 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
 
         case YPROPERTY_TYPE_FLAGS: {
             if (!prop->value_count || !prop->values) break;
-            UI_BOX* wrap = ui_row_begin("##flags");
+            // Many, such as 32 layers, are small numbers in rows of 8.
+            const b8 is_grid = prop->value_count > 12;
+            UI_SIZE columns[8];
+            for (u32 i = 0; i < 8; ++i) columns[i] = UI_GROW(1);
+            UI_BOX* wrap = is_grid ? ui_grid_begin("##flags", columns, 8) : ui_row_begin("##flags");
             wrap->size[UI_AXIS_X] = UI_GROW(1);
-            wrap->layout.wrap = true;
-            wrap->layout.gap = 6.0f;
+            wrap->layout.wrap = !is_grid;
+            wrap->layout.gap = is_grid ? 2.0f : 6.0f;
             for (u32 i = 0; i < prop->value_count; ++i) {
                 const i64 bit = prop->values[i].value;
                 const b8 first_set = (yproperty_number_get(prop, first_val) & bit) != 0;
@@ -821,13 +825,31 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 b8 val = first_set;
                 ui_push_id_u64(i);
                 const char* text = enum_label(&prop->values[i]);
-                b8 changed = ui_checkbox_key("##bit", bit_mixed ? "—" : text, &val);
+                b8 changed = false;
+                if (is_grid) {
+                    changed = ui_button_key("##bit", bit_mixed ? "—" : text);
+                    val = changed ? !first_set : first_set;
+                    UI_BOX* cell = ui_last_box();
+                    cell->size[UI_AXIS_X] = UI_GROW(1);
+                    cell->size[UI_AXIS_Y] = UI_FIXED(24.0f);
+                    cell->layout.padding = (UI_EDGES){0};
+                    cell->style.font_size = theme->font_size * 0.7f;
+                    if (first_set && !bit_mixed) {
+                        cell->style.background = ui_selected_background();
+                        cell->style.border_color = theme->accent;
+                    }
+                    char name[128];
+                    snprintf(name, sizeof(name), "%s %s: %s", label, text, bit_mixed ? "mixed" : first_set ? "on" : "off");
+                    ui_accessible_name(name);
+                } else {
+                    changed = ui_checkbox_key("##bit", bit_mixed ? "—" : text, &val);
+                }
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && changed) apply_flag_bit(editor, path, prop, bit, val, label);
                 ui_pop_id();
             }
-            ui_row_end();
+            if (is_grid) ui_grid_end(); else ui_row_end();
         } break;
 
         default: break;

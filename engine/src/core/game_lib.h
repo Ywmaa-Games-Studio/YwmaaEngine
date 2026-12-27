@@ -42,6 +42,17 @@
 //             .reads = {spinner}, .writes = {game->tree->transform, game->tree->dirty}}));
 //     }
 //
+// What has to do with physics belongs into `fixed_update`, or as systems into game->fixed_schedule. Both run once per step of
+// the physics, 60 times per second whatever the frame rate is, so the game plays the same on every computer:
+//
+//     static void fixed_update(GAME* game) {
+//         u32 count;
+//         const PHYSICS_AREA_EVENT* events = scene_physics_area_events(game->physics, &count);
+//         for (u32 i = 0; i < count; ++i) {
+//             if (events[i].kind == PHYSICS_EVENT_ENTER) scene_physics_impulse_add(game->physics, events[i].body, (Vector3){0.0f, 5000.0f, 0.0f});
+//         }
+//     }
+//
 // The project's build.zig makes a dynamic library with this name, with the engine's src folder as an include path and
 // `linker_allow_shlib_undefined = true`: the engine's functions are those of the program that loads it. `zig build` puts it
 // into zig-out/lib (zig-out/bin on Windows), where the editor looks. A library that was built somewhere else goes into
@@ -59,6 +70,7 @@ struct Camera;
 struct PLUGIN_SCHEDULE;
 struct PROJECT;
 struct RENDER_SCENE;
+struct SCENE_PHYSICS;
 struct SCENE_TREE;
 
 /** @brief Rises when older libraries can't be used anymore. New members at the end don't need that. */
@@ -83,7 +95,7 @@ typedef struct GAME {
     struct Camera* camera;
     /** @brief Systems that run on several cores, every frame after `update`. Their context's frame_user_data is this GAME. */
     struct PLUGIN_SCHEDULE* schedule;
-    /** @brief Seconds since the last frame, and since the start. */
+    /** @brief Seconds since the last frame, or in a step the seconds per step, and since the start. */
     f32 delta_time;
     f64 time;
     u64 frame;
@@ -91,6 +103,15 @@ typedef struct GAME {
     b8 quits;
     /** @brief The library's own. */
     void* state;
+    /** @brief What makes bodies fall, and tells who is in an area (scene/scene_physics.h). */
+    struct SCENE_PHYSICS* physics;
+    /**
+     * @brief Systems that run on several cores in every step of the physics, after `fixed_update`: STAGE_INPUT and
+     * STAGE_PRE_PHYSICS before the bodies move, all other stages after that.
+     */
+    struct PLUGIN_SCHEDULE* fixed_schedule;
+    /** @brief How many steps there have been. */
+    u64 step;
 } GAME;
 
 typedef struct GAME_LIB {
@@ -111,6 +132,11 @@ typedef struct GAME_LIB {
     void (*update)(GAME* game);
     /** @brief At the end, while everything is still there. Not after a crash. */
     void (*stop)(GAME* game);
+    /**
+     * @brief In every step of the physics, before the bodies move: 60 times per second, whatever the frame rate is, so several
+     * times in a long frame and not at all in a short one. Push bodies here, and look at what happened in the last step.
+     */
+    void (*fixed_update)(GAME* game);
     //END The game's code
 } GAME_LIB;
 

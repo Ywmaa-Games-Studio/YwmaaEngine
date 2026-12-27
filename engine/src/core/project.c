@@ -72,6 +72,12 @@ static const YTEXT_TABLE* section_values(YTEXT* text, const char* name) {
     return section ? &section->values : 0;
 }
 
+// 0, the default, for what makes no sense.
+static u32 count_read(const YTEXT_TABLE* table, const char* key, i64 most) {
+    const i64 count = ytext_get_i64(table, key, 0);
+    return count < 0 || count > most ? 0 : (u32)count;
+}
+
 b8 project_load(const char* path, PROJECT* out_project) {
     PROJECT project = {0};
     if (!paths_set(&project, path)) {
@@ -108,9 +114,12 @@ b8 project_load(const char* path, PROJECT* out_project) {
         PRINT_WARNING("'%s': entry_scene isn't an asset of [ext_resource].", project.path);
     }
 
-    const i64 size = ytext_get_i64(section_values(text, "memory"), "initial_size_mib", 0);
-    project.initial_size_mib = size < 0 || size > 1024 * 1024 ? 0 : (u32)size;
+    project.initial_size_mib = count_read(section_values(text, "memory"), "initial_size_mib", 1024 * 1024);
     value_read(project.game_lib, sizeof(project.game_lib), section_values(text, "plugins"), "game_lib", "");
+    const YTEXT_TABLE* physics = section_values(text, "physics");
+    project.has_gravity = ytext_get_f32s(physics, "gravity", project.gravity.elements, 3);
+    project.physics_steps_per_second = count_read(physics, "steps_per_second", 1000);
+    project.physics_max_bodies = count_read(physics, "max_bodies", 1000 * 1000);
     ytext_destroy(text);
     *out_project = project;
     return true;
@@ -155,6 +164,11 @@ static void default_remove(YTEXT* text, const char* section_name, const char* ke
     if (!section->values.count && !section->attributes.count) ytext_section_remove(text, section);
 }
 
+static void count_write(YTEXT* text, const char* section, const char* key, u32 count) {
+    if (count) ytext_set_i64(text, &ytext_section_ensure(text, section)->values, key, count);
+    else default_remove(text, section, key);
+}
+
 b8 project_save(const PROJECT* project) {
     // Read again, so that changes from outside aren't lost. A broken file isn't replaced.
     YTEXT* text = filesystem_exists(project->path) ? ytext_load(project->path, false) : ytext_create();
@@ -173,16 +187,16 @@ b8 project_save(const PROJECT* project) {
     }
     unused_assets_remove(text);
 
-    if (project->initial_size_mib) {
-        ytext_set_i64(text, &ytext_section_ensure(text, "memory")->values, "initial_size_mib", project->initial_size_mib);
-    } else {
-        default_remove(text, "memory", "initial_size_mib");
-    }
+    count_write(text, "memory", "initial_size_mib", project->initial_size_mib);
     if (project->game_lib[0]) {
         ytext_set_string(text, &ytext_section_ensure(text, "plugins")->values, "game_lib", project->game_lib);
     } else {
         default_remove(text, "plugins", "game_lib");
     }
+    if (project->has_gravity) ytext_set_f32s(text, &ytext_section_ensure(text, "physics")->values, "gravity", project->gravity.elements, 3);
+    else default_remove(text, "physics", "gravity");
+    count_write(text, "physics", "steps_per_second", project->physics_steps_per_second);
+    count_write(text, "physics", "max_bodies", project->physics_max_bodies);
     const b8 result = ytext_save(text, project->path, 0);
     ytext_destroy(text);
     if (!result) PRINT_ERROR("The project '%s' can't be written.", project->path);

@@ -9,6 +9,9 @@
 #include <core/yreflect.h>
 #include <io/filesystem.h>
 #include <io/vfs.h>
+#include <math/ymath.h>
+#include <physics/yphysics.h>
+#include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
 #include <string.h>
 
@@ -153,7 +156,120 @@ static u8 games_that_cannot_start(void) {
     return true;
 }
 
+//START A game with physics
+static const char fall_text[] =
+    "!version = 1\n"
+    "id = \"22222222-0000-4000-8000-000000000002\"\n\n"
+    "[entity id=\"1\" name=\"Main\"]\n"
+    "Transform = {}\n\n"
+    "[entity id=\"2\" name=\"Floor\" parent=\"1\"]\n"
+    "Collider = { size = [20.0, 1.0, 20.0] }\n"
+    "Transform = { position = [0.0, -0.5, 0.0] }\n\n"
+    "[entity id=\"3\" name=\"Box\" parent=\"1\"]\n"
+    "Collider = {}\n"
+    "RigidBody = {}\n"
+    "Transform = { position = [0.0, 3.0, 0.0] }\n\n"
+    "[entity id=\"4\" name=\"Door\" parent=\"1\"]\n"
+    "Collider = { size = [1.0, 1.0, 1.0] }\n"
+    "Transform = { position = [0.0, 1.0, 0.0] }\n"
+    "TriggerArea = {}\n";
+
+static u32 fixed_updates, fixed_before, fixed_after, frames_before, frames_after, enters_in_steps, enters_in_frames;
+static b8 is_in_order;
+static f32 height_before;
+
+static ENTITY_HANDLE box_find(const GAME* game) {
+    ENTITY_HANDLE box = ENTITY_HANDLE_INVALID;
+    YQUERY query = yquery_begin(game->tree->world, &(YQUERY_DESC){.with = {game->tree->rigid_body}});
+    while (yquery_next(&query)) box = query.entities[0];
+    return box;
+}
+
+static f32 box_height(const GAME* game) {
+    return ((const TRANSFORM_COMP*)yworld_get(game->tree->world, box_find(game), game->tree->transform))->position.y;
+}
+
+static u32 enters_count(const GAME* game) {
+    u32 count, enters = 0;
+    const PHYSICS_AREA_EVENT* events = scene_physics_area_events(game->physics, &count);
+    for (u32 i = 0; i < count; ++i) enters += events[i].kind == PHYSICS_EVENT_ENTER && entity_handle_equals(events[i].body, box_find(game));
+    return enters;
+}
+
+static void before_run(const PLUGIN_SCHEDULE_CONTEXT* context, void* user_data) {
+    const GAME* game = context->frame_user_data;
+    if (user_data) {
+        ++frames_before;
+        is_in_order &= frames_before == frames_after + 1 && context->delta_time == 0.05f;
+        return;
+    }
+    ++fixed_before;
+    height_before = box_height(game);
+    is_in_order &= fixed_before == fixed_updates && fixed_after == fixed_before - 1 && context->delta_time > 0.0166f && context->delta_time < 0.0167f;
+}
+
+static void after_run(const PLUGIN_SCHEDULE_CONTEXT* context, void* user_data) {
+    const GAME* game = context->frame_user_data;
+    if (user_data) {
+        ++frames_after;
+        is_in_order &= frames_before == frames_after && context->delta_time == 0.05f;
+        return;
+    }
+    ++fixed_after;
+    is_in_order &= fixed_after == fixed_before && (fixed_after > 20 || box_height(game) < height_before || !yphysics_is_available());
+}
+
+static b8 fall_start(GAME* game) {
+    fixed_updates = fixed_before = fixed_after = frames_before = frames_after = enters_in_steps = enters_in_frames = 0;
+    is_in_order = true;
+    b8 ok = true;
+    for (u32 i = 0; i < 2; ++i) {
+        struct PLUGIN_SCHEDULE* schedule = i ? game->schedule : game->fixed_schedule;
+        void* is_frame = i ? &is_in_order : 0;
+        ok &= plugin_schedule_handle_is_valid(plugin_schedule_add(schedule, &(PLUGIN_SCHEDULE_SYSTEM_DESC){.name = "before", .stage = STAGE_PRE_PHYSICS, .fn = before_run, .user_data = is_frame, .flags = PLUGIN_SCHEDULE_FLAG_EXCLUSIVE_WORLD}));
+        ok &= plugin_schedule_handle_is_valid(plugin_schedule_add(schedule, &(PLUGIN_SCHEDULE_SYSTEM_DESC){.name = "after", .stage = STAGE_POST_PHYSICS, .fn = after_run, .user_data = is_frame, .flags = PLUGIN_SCHEDULE_FLAG_EXCLUSIVE_WORLD}));
+    }
+    return ok;
+}
+
+static void fall_fixed_update(GAME* game) {
+    ++fixed_updates;
+    enters_in_steps += enters_count(game);
+    is_in_order &= game->step == fixed_updates - 1 && game->delta_time == scene_physics_step_time(game->physics);
+}
+
+static void fall_update(GAME* game) {
+    enters_in_frames += enters_count(game);
+    is_in_order &= game->delta_time == 0.05f;
+}
+
+static u8 games_with_physics_run(void) {
+    static const GAME_LIB fall = {.api_version = GAME_LIB_API_VERSION, .start = fall_start, .update = fall_update, .fixed_update = fall_fixed_update};
+    expect_to_be_true(begin() && filesystem_write_file(SCENE, fall_text, strlen(fall_text)));
+    GAME_RUN run;
+    expect_to_be_true(game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = SCENE, .library = &fall}));
+    for (u32 i = 0; i < 40; ++i) game_run_update(&run, 0.05f);
+    expect_to_be_true(is_in_order && fixed_updates >= 119 && fixed_updates <= 120 && run.game.step == fixed_updates && fixed_after == fixed_updates && frames_after == 40);
+    if (yphysics_is_available()) {
+        expect_to_be_true(yabs(box_height(&run.game) - 0.5f) < 0.03f);
+        expect_to_be_true(enters_in_steps == 1 && enters_in_frames == 1);
+    }
+    // Only a step: nobody's `update`.
+    game_run_step(&run);
+    expect_to_be_true(frames_after == 40 && fixed_updates == run.game.step && fixed_after == run.game.step);
+    game_run_stop(&run);
+    // On the moon, with other steps.
+    expect_to_be_true(game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = SCENE, .physics = {.has_gravity = true, .gravity = {{{0, 1, 0}}}, .steps_per_second = 100}}));
+    for (u32 i = 0; i < 20; ++i) game_run_update(&run, 0.05f);
+    expect_to_be_true(run.game.step == 100 && (!yphysics_is_available() || box_height(&run.game) > 3.4f));
+    game_run_stop(&run);
+    vfs_unmount("res");
+    return true;
+}
+//END A game with physics
+
 void game_run_register_tests(void) {
+    test_manager_register_test(games_with_physics_run, "Game: bodies fall, with fixed_update and both schedules in their order");
     test_manager_register_test(games_run, "Game: a scene is played with start, update, systems and stop");
     test_manager_register_test(games_without_code_run, "Game: a scene is played without a library");
     test_manager_register_test(games_that_cannot_start, "Game: one that can't start leaves nothing behind");

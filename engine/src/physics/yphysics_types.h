@@ -6,7 +6,7 @@
 #include "math/math_types.h"
 
 // Changes when YPHYSICS_PLUGIN or a struct it uses does, so that an old library isn't used by mistake.
-#define YPHYSICS_PLUGIN_VERSION 2U
+#define YPHYSICS_PLUGIN_VERSION 3U
 
 // Handles: once the object is gone, its handle stays invalid, also if the index is used again.
 // All zero is never valid.
@@ -88,6 +88,12 @@ typedef struct YPHYS_BODY_DESC {
     b8 is_continuous;  // for small fast ones such as bullets, so that they don't pass through thin walls. Costs more
     b8 never_sleeps;
     b8 starts_asleep;  // until something touches it
+
+    // A sensor touches nothing, and tells what is inside it: yphysics_contacts_get. Usually kinematic. It never sleeps, and
+    // finds bodies that do, but no other sensors. Of a mesh, only the surface counts.
+    b8 is_sensor;
+    b8 detects_static;    // sensors: static bodies, too. Costs more
+    b8 reports_contacts;  // other bodies: what it touches is in yphysics_contacts_get
     u64 user_data;
 } YPHYS_BODY_DESC;
 
@@ -106,6 +112,7 @@ typedef struct YPHYS_QUERY_FILTER {
     b8 skip_static;
     b8 skip_moving;  // kinematic and dynamic ones
     b8 hits_back_faces;
+    b8 hits_sensors;
     const YPHYS_BODY_HANDLE* ignored;  // such as the one that shoots
     u32 ignored_count;
 } YPHYS_QUERY_FILTER;
@@ -121,11 +128,29 @@ typedef struct YPHYS_HIT {
     u32 child;        // which one of a compound, otherwise 0
 } YPHYS_HIT;
 
+// Two bodies that touched in the last step. a has the lower index.
+typedef struct YPHYS_CONTACT {
+    YPHYS_BODY_HANDLE a;
+    YPHYS_BODY_HANDLE b;
+    u64 user_data_a;
+    u64 user_data_b;
+    Vector3 position;  // where they are the deepest in each other
+    Vector3 normal;    // from a to b, length 1
+    f32 depth;         // in meters. Below 0: they are about to touch
+} YPHYS_CONTACT;
+
+typedef struct YPHYS_AWAKE_BODY {
+    YPHYS_BODY_HANDLE body;
+    u64 user_data;
+    YPHYS_BODY_STATE state;
+} YPHYS_AWAKE_BODY;
+
 typedef enum E_YPHYS_LINE_KIND {
     YPHYS_LINE_KIND_STATIC,
     YPHYS_LINE_KIND_KINEMATIC,
     YPHYS_LINE_KIND_AWAKE,
     YPHYS_LINE_KIND_ASLEEP,
+    YPHYS_LINE_KIND_SENSOR,
     YPHYS_LINE_KIND_COUNT,
 } E_YPHYS_LINE_KIND;
 
@@ -192,6 +217,17 @@ typedef struct YPHYSICS_PLUGIN {
     b8 (*body_impulse_add_at)(void* world, YPHYS_BODY_HANDLE body, Vector3 impulse, Vector3 point);
     b8 (*body_awake_set)(void* world, YPHYS_BODY_HANDLE body, b8 is_awake);
     b8 (*body_layers_set)(void* world, YPHYS_BODY_HANDLE body, u32 layer, u32 mask);
+    b8 (*body_material_set)(void* world, YPHYS_BODY_HANDLE body, f32 friction, f32 restitution);
+    b8 (*body_damping_set)(void* world, YPHYS_BODY_HANDLE body, f32 linear, f32 angular);
+    b8 (*body_gravity_factor_set)(void* world, YPHYS_BODY_HANDLE body, f32 factor);
+    b8 (*body_mass_set)(void* world, YPHYS_BODY_HANDLE body, f32 mass);
+    b8 (*body_continuous_set)(void* world, YPHYS_BODY_HANDLE body, b8 is_continuous);
+    b8 (*body_never_sleeps_set)(void* world, YPHYS_BODY_HANDLE body, b8 never_sleeps);
+    b8 (*body_reports_contacts_set)(void* world, YPHYS_BODY_HANDLE body, b8 reports_contacts);
+
+    // Both are for the last step.
+    u32 (*contacts_get)(void* world, const YPHYS_CONTACT** out_contacts);
+    u32 (*awake_bodies_get)(void* world, u32 first, YPHYS_AWAKE_BODY* out_bodies, u32 max_bodies);
 
     // The frontend checks the numbers. direction has length 1, filter is never 0, max_hits is at least 1.
     u32 (*ray_cast)(void* world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
@@ -200,4 +236,5 @@ typedef struct YPHYSICS_PLUGIN {
 
     // box: only what is near it, 0 for all.
     void (*lines_get)(void* world, const Extents3D* box, PFN_yphysics_line line, void* context);
+    void (*shape_lines_get)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context);
 } YPHYSICS_PLUGIN;

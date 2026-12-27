@@ -39,6 +39,7 @@ static const PAGE pages[] = {
     {"world", "Entities and components", "Register component types, make and remove entities, and go through them with queries.", "scene/yworld.h", {"COMPONENT_DESC_OF_TYPE", "yworld_create", "yworld_destroy", "yworld_component_detach", "yworld_component_is_detached", "YWORLD_CONFIG"}},
     {"scene-tree", "The running scene", "Parents and children, and the numbers of the engine's components.", "scene/scene_tree.h", {"scene_tree_create", "scene_tree_destroy", "SCENE_TREE_CONFIG"}},
     {"scene-files", "Scene files", "Add scenes to the game while it runs, and what is in a `.y_scene` file.", "scene/scene_file.h", {"scene_file_key_*", "scene_file_unknown_visit", "scene_file_used_visit", "scene_file_moved"}},
+    {"physics", "Physics", "What is in an area, what touches what, pushing bodies, and rays.", "scene/scene_physics.h", {"scene_physics_create", "scene_physics_destroy", "scene_physics_update", "scene_physics_step", "SCENE_PHYSICS_CONFIG", "PFN_SCENE_PHYSICS_STEP"}},
     {"components-in-code", "The engine's components in code", "The structs behind Transform, PointLight and the others.", "scene/builtin_components.h", {0}},
     {"input", "Input", "Keys, mouse, touch, gamepads and headsets.", "input/input.h", {"input_process_*", "input_*_suspend", "input_*_suspended", "input_key_repeat*", "DEFINE_KEY", "input_mouse_lock_update", "INPUT_VENDOR_*", "input_keymap_*", "KEYS_MAX_KEYS", "input_state_*", "INPUT_STATE", "input_system_*", "input_update", "input_frame_begin", "input_needs_frame", "input_tick_set", "For the platform layer: input of windows other than the main one"}},
     {"input-actions", "Input actions", "Names such as \"jump\" in place of keys, which players can change.", "input/input_action.h", {0}},
@@ -641,7 +642,8 @@ static void components_write(HELP_WRITER* index) {
         COMPONENT_ID component;
         const char* field;
     } fields[] = {{tree->transform, "transform"}, {tree->name, "name"}, {tree->mesh_instance, "mesh_instance"}, {tree->directional_light, "directional_light"},
-                  {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->mesh_materials, "mesh_materials"}};
+                  {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->mesh_materials, "mesh_materials"},
+                  {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {
         const COMPONENT_DESC* desc = yworld_component_desc(tree->world, (COMPONENT_ID)id);
         if (!help_component_is_shown(desc)) continue;
@@ -649,10 +651,11 @@ static void components_write(HELP_WRITER* index) {
         const char* field = 0;
         for (u32 i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) if (fields[i].component == id) field = fields[i].field;
         if (!field) PROBLEM("the component %s isn't in `fields` of docs_tool.c.", desc->name);
+        const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area;
         char in_code[512], anchor[96];
         help_anchor(desc->properties ? desc->properties->name : "", anchor, sizeof(anchor));
-        snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [Scenes and entities](../../scenes.md).",
-                 field ? field : "", desc->properties ? desc->properties->name : "", anchor);
+        snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [%s](../../%s.md).",
+                 field ? field : "", desc->properties ? desc->properties->name : "", anchor, is_physics ? "Physics" : "Scenes and entities", is_physics ? "physics" : "scenes");
         help_component_write(file_add("reference/components/%s.md", desc->name), desc, "A component of the engine.", in_code);
         help_write(index, "- [%s](components/%s.md)", desc->name, desc->name);
         if (desc->description) {

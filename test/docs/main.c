@@ -17,6 +17,11 @@
 #include <string.h>
 #include <systems/job_system.h>
 
+#ifndef YPHYSICS_NONE
+#include <core/plugin_loader.h>
+#include <physics_jolt_plugin_main.h>
+#endif
+
 #define FOLDER ".zig-cache/docs_test"
 #define SECONDS 0.1f
 
@@ -213,6 +218,36 @@ static u8 scenes(const char* library) {
     return true;
 }
 
+static u8 physics(const char* library) {
+#ifdef YPHYSICS_NONE
+    (void)library;  // Nothing falls.
+#else
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD
+        "[entity id=\"2\" name=\"Floor\" parent=\"1\"]\nTransform = { scale = [10.0, 1.0, 10.0] }\nCollider = {}\n\n"
+        "[entity id=\"3\" name=\"Box\" parent=\"1\"]\nTransform = { position = [3.0, 4.0, 0.0] }\nCollider = {}\nRigidBody = {}\n\n"
+        "[entity id=\"4\" name=\"Goal\" parent=\"1\"]\nTransform = { position = [0.0, 1.0, 0.0] }\nCollider = {}\nTriggerArea = {}\n"));
+    const SCENE_TREE* tree = played.run.game.tree;
+    docs_key_press_later(KEY_SPACE, 0);
+    frames(&played, 1);
+    expect_to_be_true(entity_count(&played, tree->rigid_body) == 2);
+    // The ball falls into the area, is thrown up, and is above where it started before it comes back.
+    f32 highest = 0.0f;
+    for (u32 i = 0; i < 25; ++i) {
+        frames(&played, 1);
+        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->rigid_body, tree->transform}});
+        while (yquery_next(&query)) {
+            const TRANSFORM_COMP* places = yquery_column(&query, tree->transform);
+            for (u32 k = 0; k < query.count; ++k) if (yabs(places[k].position.x) < 1.0f && i > 12 && places[k].position.y > highest) highest = places[k].position.y;
+        }
+    }
+    expect_to_be_true(highest > 2.5f);
+    expect_to_be_true(yabs(place_get(&played, "Box").position.y - 1.0f) < 0.03f);
+    end(&played);
+#endif
+    return true;
+}
+
 static u8 systems(const char* library) {
     PLAYED played;
     expect_to_be_true(play(&played, library, SPINNERS "HEALTH = { now = 90.0 }\nDRIFT = {}\n"));
@@ -253,7 +288,7 @@ static const struct {
     u8 (*run)(const char* library);
 } pages[] = {
     {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
-    {"input", input_page}, {"scenes", scenes}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
 
@@ -267,6 +302,9 @@ int main(int count, char** arguments) {
     filesystem_create_parent_folders(FOLDER "/assets/scenes/x");
     if (!vfs_mount("res", FOLDER "/assets", false)) return 1;
     input = input_state_create();
+#ifndef YPHYSICS_NONE
+    plugin_builtin_register("physics_jolt", physics_jolt_create);
+#endif
     input_state_set_current(input);
     input_process_focus_gained();
 

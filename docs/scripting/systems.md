@@ -137,6 +137,15 @@ What you forget to list is a mistake that may show up only sometimes. An engine 
 
 **In a system, don't use** global variables that another system changes, and don't load scenes. Entities can be added and removed: that happens at the end of the stage. For what can only be done on the main thread, such as asking for input, set `.flags = PLUGIN_SCHEDULE_FLAG_MAIN_THREAD_ONLY`.
 
+## Systems in each step
+
+Systems in `game->schedule` run once per frame. For what has to do with [physics](physics.md), add them to `game->fixed_schedule` instead. They run once per step, 60 times per second on every computer, and `context->delta_time` is the length of a step.
+
+- `STAGE_PRE_PHYSICS`: after `fixed_update`, before the bodies move.
+- `STAGE_POST_PHYSICS`: right after they moved.
+
+The functions that push bodies, such as `scene_physics_force_add`, can't be called from several cores at once. In a system, change `constant_force` or `linear_velocity` of the RigidBody and set `tree->dirty`, or use `PLUGIN_SCHEDULE_FLAG_MAIN_THREAD_ONLY`.
+
 ## A shared query
 
 `yworld_query_parallel` calls your function once for each group of entities, on all cores, and returns when all are done.

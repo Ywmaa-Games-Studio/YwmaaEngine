@@ -7,8 +7,38 @@
 
 static void clear(GAME_RUN* run) {
     if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
+    if (run->game.fixed_schedule) plugin_schedule_destroy(run->game.fixed_schedule);
+    scene_physics_destroy(run->game.physics);
     if (run->game.tree) scene_tree_destroy(run->game.tree);
     *run = (GAME_RUN){0};
+}
+
+static void stages_run(GAME* game, struct PLUGIN_SCHEDULE* schedule, u32 first, u32 last) {
+    const PLUGIN_SCHEDULE_RUN_PARAMS params = {.world = game->tree->world, .delta_time = game->delta_time, .frame_index = schedule == game->schedule ? game->frame : game->step, .frame_user_data = game};
+    for (u32 stage = first; stage <= last; ++stage) {
+        if (plugin_schedule_run_stage(schedule, (E_PLUGIN_SCHEDULE_STAGE)stage, &params)) continue;
+        // Such as two systems that both have to be before the other. It would be the same in every frame.
+        PRINT_ERROR("The game's systems of the stage %s can't run. The game ends.", plugin_schedule_stage_name((E_PLUGIN_SCHEDULE_STAGE)stage));
+        game->quits = true;
+        return;
+    }
+}
+
+static void step_begin(SCENE_PHYSICS* physics, void* user_data) {
+    GAME_RUN* run = user_data;
+    GAME* game = &run->game;
+    if (game->quits) return;
+    game->delta_time = scene_physics_step_time(physics);
+    if (run->library->fixed_update) run->library->fixed_update(game);
+    stages_run(game, game->fixed_schedule, STAGE_INPUT, STAGE_PRE_PHYSICS);
+}
+
+static void step_end(SCENE_PHYSICS* physics, void* user_data) {
+    GAME_RUN* run = user_data;
+    GAME* game = &run->game;
+    (void)physics;
+    if (!game->quits) stages_run(game, game->fixed_schedule, STAGE_PHYSICS, STAGE_RENDER_EXTRACT);
+    ++game->step;
 }
 
 b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
@@ -19,8 +49,15 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     game->camera = config->camera;
     game->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = config->render_scene, .camera = config->camera});
     game->schedule = plugin_schedule_create(0);
+    game->fixed_schedule = plugin_schedule_create(0);
+    SCENE_PHYSICS_CONFIG physics = config->physics;
+    physics.tree = game->tree;
+    physics.before_step = step_begin;
+    physics.after_step = step_end;
+    physics.user_data = run;
+    if (game->tree) game->physics = scene_physics_create(&physics);
     const char* problem = 0;
-    if (!game->tree || !game->schedule) problem = "there is no memory";
+    if (!game->physics || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
     // First, so that the scene's components have their types.
     else if (run->library->types_register && !run->library->types_register(game->tree->world)) problem = "its library couldn't register its component types";
     if (!problem) {
@@ -38,27 +75,26 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     return false;
 }
 
-static void stages_run(GAME* game, u32 first, u32 last) {
-    const PLUGIN_SCHEDULE_RUN_PARAMS params = {.world = game->tree->world, .delta_time = game->delta_time, .frame_index = game->frame, .frame_user_data = game};
-    for (u32 stage = first; stage <= last; ++stage) {
-        if (plugin_schedule_run_stage(game->schedule, (E_PLUGIN_SCHEDULE_STAGE)stage, &params)) continue;
-        // Such as two systems that both have to be before the other. It would be the same in every frame.
-        PRINT_ERROR("The game's systems of the stage %s can't run. The game ends.", plugin_schedule_stage_name((E_PLUGIN_SCHEDULE_STAGE)stage));
-        game->quits = true;
-        return;
-    }
-}
-
 void game_run_update(GAME_RUN* run, f32 delta_time) {
     GAME* game = &run->game;
     if (!game->tree) return;
     game->delta_time = delta_time;
     game->time += delta_time;
     if (run->library->update) run->library->update(game);
-    stages_run(game, STAGE_INPUT, STAGE_TRANSFORM);
+    stages_run(game, game->schedule, STAGE_INPUT, STAGE_PRE_PHYSICS);
+    scene_physics_update(game->physics, delta_time);
+    game->delta_time = delta_time;
+    stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
     scene_tree_update(game->tree);
-    stages_run(game, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
+    stages_run(game, game->schedule, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
     ++game->frame;
+}
+
+void game_run_step(GAME_RUN* run) {
+    GAME* game = &run->game;
+    if (!game->tree) return;
+    scene_physics_step(game->physics);
+    game->time += (f64)scene_physics_step_time(game->physics);
 }
 
 void game_run_stop(GAME_RUN* run) {

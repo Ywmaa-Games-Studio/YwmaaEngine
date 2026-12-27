@@ -4,9 +4,13 @@
 #include "jolt_runtime.h"
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/Mutex.h>
 #include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+
+#include <atomic>
 
 extern "C" {
 #include "core/logger.h"
@@ -24,15 +28,25 @@ class LayerTable {
 public:
     static constexpr u32 cMaxPairs = 0x7FFF;  // the last value of all is Jolt's invalid layer
 
+    enum Kind : u32 {
+        cBody = 0,
+        cSensor = 1,            // no other sensors, and nothing static
+        cSensorWithStatic = 2,  // no other sensors
+    };
+
     // False if there are too many different ones.
-    bool Acquire(u32 inLayer, u32 inMask, bool inIsMoving, JPH::ObjectLayer& outLayer);
+    bool Acquire(u32 inLayer, u32 inMask, bool inIsMoving, Kind inKind, JPH::ObjectLayer& outLayer);
     void Release(JPH::ObjectLayer inLayer);
 
     static bool sIsMoving(JPH::ObjectLayer inLayer) { return (inLayer & 1U) != 0; }
     u32 GetLayer(JPH::ObjectLayer inLayer) const { return mPairs[inLayer >> 1].layer; }
+    Kind GetKind(JPH::ObjectLayer inLayer) const { return mPairs[inLayer >> 1].kind; }
     bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::ObjectLayer inLayer2) const {
         const Pair& pair1 = mPairs[inLayer1 >> 1];
         const Pair& pair2 = mPairs[inLayer2 >> 1];
+        // At most one of the two is a sensor, and it only sees static ones if it wants to.
+        if (pair1.kind && pair2.kind) return false;
+        if ((pair1.kind == cSensor && !sIsMoving(inLayer2)) || (pair2.kind == cSensor && !sIsMoving(inLayer1))) return false;
         return (sIsMoving(inLayer1) || sIsMoving(inLayer2)) && (pair1.layer & pair2.mask) != 0 && (pair2.layer & pair1.mask) != 0;
     }
 
@@ -40,6 +54,7 @@ private:
     struct Pair {
         u32 layer;
         u32 mask;
+        Kind kind;
         u32 body_count;  // 0 if the place is free
     };
     JPH::Array<Pair> mPairs;
@@ -55,9 +70,14 @@ public:
 
 class BroadPhaseFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
+    explicit BroadPhaseFilter(const LayerTable& inTable) : mTable(inTable) {}
     bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override {
-        return LayerTable::sIsMoving(inLayer1) || inLayer2 == JPH::BroadPhaseLayer(BROAD_PHASE_MOVING);
+        if (inLayer2 == JPH::BroadPhaseLayer(BROAD_PHASE_MOVING)) return true;
+        return LayerTable::sIsMoving(inLayer1) && mTable.GetKind(inLayer1) != LayerTable::cSensor;
     }
+
+private:
+    const LayerTable& mTable;
 };
 
 class LayerFilter final : public JPH::ObjectLayerPairFilter {
@@ -74,6 +94,28 @@ struct BodySlot {
     JPH::BodyID id;
     u32 generation = 0;
     JPH::ObjectLayer layer = 0;
+    bool reports_contacts = false;  // for sensors, too. Only changes between steps
+};
+
+// What touched in a step. Jolt calls it from its workers while all bodies are locked, so it only writes down what is needed.
+class ContactList final : public JPH::ContactListener {
+public:
+    explicit ContactList(const JPH::Array<BodySlot>& inBodies) : mBodies(inBodies) {}
+
+    void OnContactAdded(const JPH::Body& inBody1, const JPH::Body& inBody2, const JPH::ContactManifold& inManifold, JPH::ContactSettings& ioSettings) override;
+    void OnContactPersisted(const JPH::Body& inBody1, const JPH::Body& inBody2, const JPH::ContactManifold& inManifold, JPH::ContactSettings& ioSettings) override;
+
+    // Around a step. Finish leaves one contact per pair, in order.
+    void Begin();
+    void Finish();
+    const JPH::Array<YPHYS_CONTACT>& GetContacts() const { return mContacts; }
+
+private:
+    const JPH::Array<BodySlot>& mBodies;
+    JPH::Array<YPHYS_CONTACT> mContacts;  // as many as fit without a lock
+    std::atomic<u32> mCount { 0 };
+    JPH::Mutex mMutex;
+    JPH::Array<YPHYS_CONTACT> mMore;  // the others of this step. Next time there is room for them
 };
 
 struct ShapeSlot {
@@ -86,7 +128,7 @@ struct World {
     // Jolt keeps references to these, so they come before the system.
     LayerTable layer_table;
     BroadPhaseLayers layers;
-    BroadPhaseFilter broad_phase_filter;
+    BroadPhaseFilter broad_phase_filter { layer_table };
     LayerFilter layer_filter { layer_table };
 
     YTempAllocator scratch;
@@ -98,6 +140,7 @@ struct World {
     JPH::Array<ShapeSlot> shapes;
     u32 first_free_shape = INVALID_ID;
     u32 shape_count = 0;
+    ContactList contacts { bodies };
 
     JPH::PhysicsSystem system;
 
@@ -135,4 +178,5 @@ ShapeSlot* shape_find(World* world, YPHYS_SHAPE_HANDLE shape);
 // Their parts of the plugin's functions.
 void shapes_register(YPHYSICS_PLUGIN* plugin);
 void queries_register(YPHYSICS_PLUGIN* plugin);
+void contacts_register(YPHYSICS_PLUGIN* plugin);
 void lines_register(YPHYSICS_PLUGIN* plugin);

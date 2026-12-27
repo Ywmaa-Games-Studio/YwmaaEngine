@@ -10,6 +10,7 @@
 #include <renderer/camera.h>
 #include <renderer/camera_texture.h>
 #include <renderer/debug_lines.h>
+#include <scene/collider_lines.h>
 
 #include <math.h>
 #include <string.h>
@@ -477,6 +478,48 @@ static u8 camera_texture_turns(void) {
     return true;
 }
 
+// Without a backend for physics there are no shapes, and so no lines.
+#ifdef YPHYSICS_NONE
+#define BOX_LINES 0U
+#else
+#define BOX_LINES 12U
+#endif
+
+static u8 collider_lines_show_what_collides(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    const SCENE_TREE* tree = host.tree;
+    COLLIDER_LINES* lines = collider_lines_create();
+    const DEBUG_LINE_STYLE style = {.color = {{{1.0f, 1.0f, 1.0f, 1.0f}}}, .width = 1.0f};
+    debug_lines_clear();
+    collider_lines_begin(lines);
+    collider_lines_draw(lines, tree, host.child, &style);
+    expect_should_be(0U, debug_lines_count());
+    COLLIDER_COMP collider = COLLIDER_COMP_DEFAULT;
+    collider.center = (Vector3){{{0.0f, 1.0f, 0.0f}}};
+    expect_to_be_true(yworld_add(tree->world, host.child, tree->collider, &collider));
+    expect_to_be_false(collider_lines_is_area(tree, host.child));
+    collider_lines_draw(lines, tree, host.child, &style);
+    expect_should_be(BOX_LINES, debug_lines_count());
+    // It is twice as large as its parent, and its middle is 2 m above.
+    const Vector3 middle = world_position(&host, host.child);
+    for (u32 i = 0; i < BOX_LINES; ++i) {
+        const Vector3 at = Vector3_sub(debug_lines_vertices()[i * 4].from, middle);
+        expect_to_be_true(yabs(yabs(at.x) - 1.0f) < 0.001f && yabs(yabs(at.y - 2.0f) - 1.0f) < 0.001f && yabs(yabs(at.z) - 1.0f) < 0.001f);
+    }
+    // The next frame, as the area of its parent.
+    expect_to_be_true(yworld_add(tree->world, host.parent, tree->trigger_area, 0));
+    expect_to_be_true(collider_lines_is_area(tree, host.child));
+    debug_lines_clear();
+    collider_lines_begin(lines);
+    collider_lines_draw(lines, tree, host.child, &style);
+    expect_should_be(BOX_LINES, debug_lines_count());
+    debug_lines_clear();
+    collider_lines_destroy(lines);
+    host_end(&host);
+    return true;
+}
+
 void editor_viewport_register_tests(void) {
     test_manager_register_test(editor_view_there_and_back, "Editor view converts between the world and the picture");
     test_manager_register_test(editor_gizmo_moves_and_undoes, "Editor gizmo moves below a turned parent, one undo step for a drag");
@@ -488,6 +531,7 @@ void editor_viewport_register_tests(void) {
     test_manager_register_test(editor_gizmo_many_at_once, "Editor gizmo nudges several entities, children only once");
     test_manager_register_test(editor_gizmo_drag_without_allocations, "Editor gizmo allocates nothing while dragging");
     test_manager_register_test(editor_viewport_camera_and_settings, "Editor viewport's camera focuses, orbits, zooms, and is saved");
+    test_manager_register_test(collider_lines_show_what_collides, "Editor viewport shows colliders where they collide");
     test_manager_register_test(camera_texture_turns, "Camera textures are drawn in turn, and only when they change");
 }
 #endif  // YUI_YWMAA

@@ -76,7 +76,8 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     char path[256];
     string_format(path, "res://scenes/%s.y_scene", scene_name);
     const ENTITY_HANDLE scene = scene_file_load(world->tree, path, ENTITY_HANDLE_INVALID);
-    if (!entity_handle_is_valid(scene)) {
+    if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree});
+    if (!world->physics) {
         scene_tree_destroy(world->tree);
         world->tree = 0;
         return false;
@@ -165,6 +166,7 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
     game_editor_scene_detach(state);
+    scene_physics_destroy(state->world.physics);
     scene_tree_destroy(state->world.tree);
     render_scene_unload_world(state->scene);  // Nothing is drawn without a world.
     state->world = (GAME_WORLD){0};
@@ -260,8 +262,10 @@ void game_world_animate(TESTBED_GAME_STATE* state, f32 time) {
     point_light_1_animate(world, time);
 }
 
-void game_world_update(TESTBED_GAME_STATE* state) {
+void game_world_update(TESTBED_GAME_STATE* state, f32 delta_time) {
     // Unloading has to wait for loading to finish. Doing it here, over several frames, keeps the app responsive.
     if (state->world.is_unloading && job_system_is_idle()) game_world_destroy(state);
-    if (state->world.tree) scene_tree_update(state->world.tree);
+    if (!state->world.tree) return;
+    scene_physics_update(state->world.physics, delta_time);
+    scene_tree_update(state->world.tree);
 }

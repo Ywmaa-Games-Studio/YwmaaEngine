@@ -50,6 +50,17 @@ typedef struct SCENE_TREE {
     u32 engine_component_count;  // Types up to here are the engine's.
     struct SCENE_UNDO* undo;  // scene_undo.h. 0: nobody asked for it.
     struct SCENE_TREE_STATE* state;  // For the tree itself.
+    // New members go to the end: libraries of games that were compiled before read the ones above (GAME_LIB_API_VERSION).
+    COMPONENT_ID rigid_body;
+    COMPONENT_ID collider;
+    COMPONENT_ID trigger_area;
+    // For scene_physics.h.
+    COMPONENT_ID drawn_transform;
+    COMPONENT_ID physics_body;
+    COMPONENT_ID physics_collider;
+    COMPONENT_ID unseen;  // A sparse tag: was dirty, and the physics haven't looked at it yet.
+    COMPONENT_ID moved;   // A sparse tag: as dirty, but the physics know of it.
+    struct SCENE_PHYSICS* physics;
 } SCENE_TREE;
 ```
 
@@ -103,6 +114,14 @@ Goes through an entity and everything below it, parents before their children, c
 for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity))
 ```
 
+
+### scene_tree_world_matrix_get
+
+```c
+b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Matrice4* out_matrix);
+```
+
+Where an entity is in the world now, from its Transform and those above it. WorldTransform is where it was drawn last: that is older, and a body of the physics is drawn between two steps. False if the entity is gone.
 
 ### scene_tree_render_instance_get
 

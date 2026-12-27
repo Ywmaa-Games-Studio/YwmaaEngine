@@ -1165,7 +1165,7 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         const test_docs_step = b.step("test-docs", "Check docs/scripting: the reference, the links, and that every example works. Part of test");
         if (docs_tool) |tool| {
-            addDocsTests(b, test_docs_step, tool, libengine, target, testbed_flags.items);
+            addDocsTests(b, test_docs_step, tool, libengine, physics_plugin, target, testbed_flags.items);
             test_step.dependOn(test_docs_step);
         }
         if (!runtime_importers) test_step.dependOn(&b.addFail("The tests need the importers. test-cooked-only checks a build without them.").step);
@@ -2013,6 +2013,7 @@ const jolt_plugin_sources = [_][]const u8{
     "physics_jolt/src/jolt_runtime.cpp",
     "physics_jolt/src/jolt_shapes.cpp",
     "physics_jolt/src/jolt_queries.cpp",
+    "physics_jolt/src/jolt_contacts.cpp",
     "physics_jolt/src/jolt_lines.cpp",
     "physics_jolt/src/physics_jolt_plugin_main.cpp",
 };
@@ -2029,6 +2030,8 @@ fn addJoltPluginSources(b: *std.Build, module: *std.Build.Module, flags: []const
 fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !?*std.Build.Step.Compile {
     const physics_step = b.step("test-physics", "Run only the physics tests without the engine, which are part of test");
     test_step.dependOn(physics_step);
+    const scene_physics_step = b.step("test-scene-physics", "Run only the tests of the physics of scenes, which are part of test-physics");
+    physics_step.dependOn(scene_physics_step);
     // Jolt with its checks, once for all of them.
     const jolt = b.addLibrary(.{
         .linkage = .static,
@@ -2042,10 +2045,12 @@ fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target
         for ([_]bool{ false, true }) |debug_memory| {
             const name = b.fmt("physics_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
             physics_step.dependOn(&b.addRunArtifact(try addPhysicsProgram(b, name, target, jolt, no_threads, debug_memory)).step);
+            scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, b.fmt("scene_{s}", .{name}), &scene_physics_c_tests, target, jolt, no_threads, debug_memory)).step);
         }
     }
     const none = try addPhysicsProgram(b, "physics_test_none", target, null, false, true);
     physics_step.dependOn(&b.addRunArtifact(none).step);
+    scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, "scene_physics_test_none", &scene_physics_c_tests, target, null, false, true)).step);
     if (target.result.ofmt == .elf) addSymbolCheck(b, physics_step, none, &.{ "+yphysics_world_create", "-physics_jolt_", "-_ZN3JPH" });
     return jolt;
 }
@@ -2057,16 +2062,23 @@ fn addDeterminismTests(b: *std.Build, test_step: *std.Build.Step, target: std.Bu
     for ([_]bool{ false, true }) |no_threads| {
         for ([_]bool{ false, true }) |debug_memory| {
             const name = b.fmt("determinism_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
-            det_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, name, target, jolt, no_threads, debug_memory)).step);
+            det_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, name, &determinism_c_tests, target, jolt, no_threads, debug_memory)).step);
         }
     }
 }
 
+const determinism_c_tests = [_][]const u8{ "test/determinism/main.c", "test/src/core/threading_determinism_tests.c" };
+
+const scene_physics_c_tests = [_][]const u8{
+    "test/physics/scene_main.c",
+    "test/src/scene/scene_physics_tests.c",
+    "engine/src/scene/scene_physics.c",
+    "engine/src/scene/collider_shapes.c",
+};
+
 const determinism_c_base = [_][]const u8{
-    "test/determinism/main.c",
     "test/memory/platform.c",
     "test/scene/engine_mock.c",
-    "test/src/core/threading_determinism_tests.c",
     "engine/src/platform/cpu_topology.c",
     "engine/src/core/thread_profiler.c",
     "engine/src/core/plugin_schedule.c",
@@ -2117,7 +2129,8 @@ fn determinismCSources(no_threads: bool) []const []const u8 {
     return if (no_threads) &determinism_c_base else &determinism_c_threaded;
 }
 
-fn addDeterminismProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
+/// Worlds, scenes, jobs and physics without the engine, for the tests in `tests`.
+fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = if (debug_memory) .Debug else .ReleaseSafe, .link_libc = true, .link_libcpp = if (jolt != null) true else null }),
@@ -2140,6 +2153,7 @@ fn addDeterminismProgram(b: *std.Build, name: []const u8, target: std.Build.Reso
         try shared.append(b.allocator, "-DYPHYSICS_NONE");
     }
     try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces" });
+    for (tests) |path| module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
     for (determinismCSources(no_threads)) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
     }
@@ -2450,7 +2464,8 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/small_blocks.c",
     };
     addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, jolt_tsan_archive);
-    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, determinismCSources(false), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
 }
 
 fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
@@ -2625,7 +2640,7 @@ fn addCSources(b: *std.Build, io: std.Io, module: *std.Build.Module, dir_path: [
 }
 
 /// Every example of docs/scripting, taken out of the pages and compiled as somebody would who copies it.
-fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Compile, libengine: *std.Build.Step.Compile, target: std.Build.ResolvedTarget, flags: []const []const u8) void {
+fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Compile, libengine: *std.Build.Step.Compile, physics_plugin: ?*std.Build.Step.Compile, target: std.Build.ResolvedTarget, flags: []const []const u8) void {
     const check = b.addRunArtifact(tool);
     check.setCwd(b.path("."));
     check.addArgs(&.{ "check", "docs/scripting", "test/docs/reference_examples.c" });
@@ -2641,6 +2656,10 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
     tests.root_module.addIncludePath(b.path("engine/src"));
     tests.root_module.addCSourceFiles(.{ .files = &.{ "test/docs/main.c", "test/docs/reference_examples.c" }, .flags = flags });
     tests.root_module.linkLibrary(libengine);
+    if (physics_plugin) |plugin| {
+        tests.root_module.addIncludePath(b.path("physics_jolt/src"));
+        tests.root_module.linkLibrary(plugin);
+    }
     const run = b.addRunArtifact(tests);
     run.setCwd(b.path("."));
     step.dependOn(&run.step);
@@ -2652,6 +2671,7 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
         .{ .name = "start-update-stop", .page = "start-update-stop" },
         .{ .name = "input", .page = "input" },
         .{ .name = "scenes", .page = "scenes" },
+        .{ .name = "physics", .page = "physics" },
         .{ .name = "systems", .page = "systems" },
         .{ .name = "finding-mistakes", .page = "finding-mistakes" },
     }) |page| {

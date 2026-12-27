@@ -2,6 +2,7 @@
 // The testbed's world: a scene tree (scene/scene_tree.h) filled from the scenes in assets/scenes, and what moves in it.
 
 #include <defines.h>
+#include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
 #include <systems/light_system.h>
 
@@ -9,6 +10,7 @@ struct TESTBED_GAME_STATE;
 
 typedef struct GAME_WORLD {
     SCENE_TREE* tree;  // 0: nothing is loaded
+    SCENE_PHYSICS* physics;
     b8 is_unloading;   // as soon as nothing loads anymore
     ENTITY_HANDLE sun;
     ENTITY_HANDLE point_light_1;
@@ -33,8 +35,8 @@ static inline b8 game_world_is_loaded(const GAME_WORLD* world) {
 
 /** @brief Moves the lights and the boxes of the benchmarks. */
 void game_world_animate(struct TESTBED_GAME_STATE* state, f32 time);
-/** @brief Shows this frame's changes. After everything that makes some. */
-void game_world_update(struct TESTBED_GAME_STATE* state);
+/** @brief Bodies move on, and this frame's changes are shown. After everything that makes some. */
+void game_world_update(struct TESTBED_GAME_STATE* state, f32 delta_time);
 
 /** @brief Turns the sun, if it doesn't shine in that direction already. */
 void game_world_sun_direction_set(GAME_WORLD* world, Vector3 direction);

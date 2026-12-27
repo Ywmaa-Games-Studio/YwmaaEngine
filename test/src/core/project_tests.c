@@ -38,6 +38,11 @@ static const char full[] =
     "[memory]\n"
     "initial_size_mib = 64\n"
     "\n"
+    "[physics]\n"
+    "gravity = [0.0, -1.62, 0.0]\n"
+    "max_bodies = 20000\n"
+    "steps_per_second = 120\n"
+    "\n"
     "[plugins]\n"
     "game_lib = \"my_game_lib\"\n"
     "\n"
@@ -52,6 +57,7 @@ static u8 project_keeps_its_file(void) {
     expect_to_be_true(strcmp(project.name, "My Game") == 0 && strcmp(project.renderer, "WEBGPU") == 0 && strcmp(project.game_lib, "my_game_lib") == 0);
     expect_to_be_true(project.initial_size_mib == 64 && strcmp(project.entry_scene_path, "res://scenes/main.y_scene") == 0);
     expect_to_be_true(strcmp(project.folder, FOLDER) == 0 && strcmp(project.path, FOLDER "/project.yproj") == 0);
+    expect_to_be_true(project.has_gravity && project.gravity.y == -1.62f && project.physics_steps_per_second == 120 && project.physics_max_bodies == 20000);
     // Nothing changed, so not a byte does.
     expect_to_be_true(project_save(&project) && file_is(FOLDER "/project.yproj", full));
 
@@ -64,7 +70,8 @@ static u8 project_keeps_its_file(void) {
     // Defaults aren't written, a scene that isn't used anymore goes, and what this code doesn't know stays.
     project.entry_scene = ASSET_ID_NONE;
     project.entry_scene_path[0] = project.game_lib[0] = 0;
-    project.initial_size_mib = 0;
+    project.initial_size_mib = project.physics_steps_per_second = project.physics_max_bodies = 0;
+    project.has_gravity = false;
     expect_to_be_true(project_save(&project));
     expect_to_be_true(file_is(FOLDER "/project.yproj",
         "!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nname = \"My Game\"\n\n"
@@ -96,9 +103,9 @@ static u8 project_notices_mistakes(void) {
     expect_to_be_true(file_is(FOLDER "/project.yproj", broken));
 
     // Values that make no sense become the defaults.
-    expect_to_be_true(file_write("!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n\n[app]\nentry_scene = @ext(7)\nrenderer = \"GLIDE\"\n\n[memory]\ninitial_size_mib = -5\n"));
+    expect_to_be_true(file_write("!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n\n[app]\nentry_scene = @ext(7)\nrenderer = \"GLIDE\"\n\n[memory]\ninitial_size_mib = -5\n\n[physics]\ngravity = 3\nsteps_per_second = 9999999\n"));
     expect_to_be_true(project_load(FOLDER, &project));
-    expect_to_be_true(strcmp(project.renderer, "VULKAN") == 0 && project.initial_size_mib == 0 && !asset_id_is_valid(project.entry_scene));
+    expect_to_be_true(strcmp(project.renderer, "VULKAN") == 0 && project.initial_size_mib == 0 && !project.has_gravity && !project.physics_steps_per_second && !asset_id_is_valid(project.entry_scene));
     return true;
 }
 

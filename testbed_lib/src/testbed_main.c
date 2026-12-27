@@ -422,7 +422,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     benchmark_camera_update(state);
     game_world_animate(state, game_pictures_active() ? 0.0f : p_frame_data->total_time);
     game_pictures_update(application_instance);
-    game_world_update(state);
+    game_world_update(state, game_pictures_active() ? 0.0f : p_frame_data->delta_time);
     if (engine_debug_lines_get()) debug_lines_demo();
     physics_demo_update(&state->physics_demo, game_pictures_active() ? 0.0f : p_frame_data->delta_time);
 

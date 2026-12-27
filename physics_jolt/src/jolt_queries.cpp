@@ -25,6 +25,7 @@ class QueryLayerFilter final : public JPH::ObjectLayerFilter {
 public:
     QueryLayerFilter(const World* inWorld, const YPHYS_QUERY_FILTER* inFilter) : mWorld(inWorld), mFilter(inFilter) {}
     bool ShouldCollide(JPH::ObjectLayer inLayer) const override {
+        if (!mFilter->hits_sensors && mWorld->layer_table.GetKind(inLayer) != LayerTable::cBody) return false;
         return !mFilter->has_mask || (mWorld->layer_table.GetLayer(inLayer) & mFilter->mask) != 0;
     }
 

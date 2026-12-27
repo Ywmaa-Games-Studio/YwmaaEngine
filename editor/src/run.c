@@ -143,7 +143,8 @@ static b8 init(APPLICATION* application) {
     if (!state.render_scene) return false;
     camera_place();
     library_load();
-    const GAME_RUN_CONFIG config = {.scene_path = scene, .library = state.has_library ? &state.library.functions : 0, .render_scene = state.render_scene, .camera = state.camera};
+    const GAME_RUN_CONFIG config = {.scene_path = scene, .library = state.has_library ? &state.library.functions : 0, .render_scene = state.render_scene, .camera = state.camera,
+                                    .physics = {.has_gravity = state.project.has_gravity, .gravity = state.project.gravity, .steps_per_second = (f32)state.project.physics_steps_per_second, .max_bodies = state.project.physics_max_bodies}};
     if (!game_run_start(&state.run, &config)) {
         library_unload();
         return false;

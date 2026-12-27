@@ -10,5 +10,5 @@ typedef struct YPHYSICS_DEBUG_STYLE {
     const Extents3D* box;  // only what is near it, 0 for all. Large meshes have more lines than a frame can show
 } YPHYSICS_DEBUG_STYLE;
 
-// Static bodies are grey, kinematic ones blue, dynamic ones orange, or green while they sleep. style can be 0.
+// Static bodies are grey, kinematic ones blue, dynamic ones orange, or green while they sleep, sensors violet. style can be 0.
 YAPI void yphysics_debug_draw(YPHYSICS_WORLD world, const YPHYSICS_DEBUG_STYLE* style);

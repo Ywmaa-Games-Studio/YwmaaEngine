@@ -36,7 +36,7 @@ static u8 builtin_tables(void) {
         COMPONENT_ID component;
         const void* normal;
         const char* name;
-        const char* fields[8];
+        const char* fields[13];
     } types[] = {
         {tree->transform, &transform, "Transform", {"position", "rotation", "scale"}},
         {tree->name, &name, "Name", {"name"}},
@@ -46,6 +46,9 @@ static u8 builtin_tables(void) {
         {tree->camera, &camera, "Camera", {"fov_degrees", "near_clip", "far_clip", "is_active"}},
         {tree->sky, &(SKY_COMP){0}, "Sky", {"sky"}},
         {tree->mesh_materials, &materials, "MeshMaterials", {"slots"}},
+        {tree->rigid_body, &RIGID_BODY_COMP_DEFAULT, "RigidBody", {"type", "mass", "linear_damping", "angular_damping", "gravity_factor", "linear_velocity", "angular_velocity", "constant_force", "is_continuous", "never_sleeps", "reports_contacts", "reports_stay"}},
+        {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
+        {tree->trigger_area, &TRIGGER_AREA_COMP_DEFAULT, "TriggerArea", {"is_active", "detects_static", "reports_stay"}},
     };
     const ENTITY_HANDLE entity = yworld_spawn(world, 0, 0);
     for (u32 i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
@@ -69,7 +72,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(8, with_properties);
+    expect_should_be(11, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

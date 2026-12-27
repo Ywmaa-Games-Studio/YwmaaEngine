@@ -7,6 +7,7 @@ Your library gives the engine some functions. The engine calls them at the right
 | `types_register` | First, before a scene is loaded. Only register components here | Yes |
 | `start` | Once, after the scene was loaded | No |
 | `update` | In every frame | No |
+| `fixed_update` | In every step of the [physics](physics.md): 60 times per second, whatever the frame rate is | No |
 | `stop` | Once, at the end. The scene is still there | No |
 | `unload` | Before the library goes, also when the editor loads a new one | Yes |
 
@@ -65,19 +66,22 @@ Each function gets a pointer to the same [`GAME`](reference/game.md#game).
 |---|---|
 | `game->tree` | The running scene: [Scenes and entities](scenes.md) |
 | `game->scene` | The first entity of the scene that the game started with |
-| `game->delta_time` | Seconds since the last frame |
+| `game->delta_time` | Seconds since the last frame. In `fixed_update`, the seconds of a step |
 | `game->time`, `game->frame` | Seconds and frames since the start |
 | `game->quits` | Set it to `true` to end the game |
 | `game->state` | Yours. A good place for a pointer to your own data |
 | `game->schedule` | [Systems on several cores](systems.md) |
+| `game->physics` | [Physics](physics.md): pushing, areas and rays |
+| `game->fixed_schedule`, `game->step` | [Systems in each step](systems.md#systems-in-each-step), and how many steps there were |
 | `game->camera`, `game->render_scene` | What draws the scene. They are 0 in a test or on a server |
 
 ## What happens in a frame
 
 1. Your `update`.
 2. Your systems, if there are some.
-3. The engine brings everything that moved to where it is drawn, also what is below it in the Scene Tree.
-4. The picture is drawn. So what you move is seen in the same frame.
+3. The physics, in none, one or several steps: your `fixed_update`, then the bodies move.
+4. The engine brings everything that moved to where it is drawn, also what is below it in the Scene Tree.
+5. The picture is drawn. So what you move is seen in the same frame.
 
 ## Good to know
 

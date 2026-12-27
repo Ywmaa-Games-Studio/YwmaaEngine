@@ -11,6 +11,7 @@
 #include <math/ymath.h>
 #include <memory/yheap.h>
 #include <scene/scene_file.h>
+#include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
 #include <scene/yworld_jobs.h>
 #include <string.h>
@@ -50,6 +51,14 @@ GAME_LIB_EXPORT b8 my_game_create(GAME_LIB* out_library) {
     return true;
 }
 
+static void fixed_update(GAME* game) {
+    u32 count;
+    const PHYSICS_AREA_EVENT* events = scene_physics_area_events(game->physics, &count);
+    for (u32 i = 0; i < count; ++i) {
+        if (events[i].kind == PHYSICS_EVENT_ENTER) scene_physics_impulse_add(game->physics, events[i].body, (Vector3){0.0f, 5000.0f, 0.0f});
+    }
+}
+
 static u32 turns;
 static void spinners_turn(const PLUGIN_SCHEDULE_CONTEXT* context, void* user_data) {
     (void)context;
@@ -67,6 +76,7 @@ static u8 game_runs(void) {
     GAME_LIB library;
     expect_to_be_true(my_game_create(&library));
     library.start = start;
+    library.fixed_update = fixed_update;
     expect_to_be_true(docs_file_write("res://scenes/main.y_scene",
         "!version = 1\n\n[entity id=\"1\"]\nTransform = {}\nSPINNER = { speed = 2.0 }\n"));
     const f32 seconds = 0.25f;
@@ -202,6 +212,25 @@ scene_file_save(tree, house, "res://scenes/house.y_scene", 0);
 }
 //END scene/scene_tree.h
 
+//START scene/scene_physics.h
+static u8 physics_run(void) {
+    SCENE_TREE* tree = scene_tree_create(0);
+    const f32 delta_time = 0.05f;
+SCENE_PHYSICS* physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = tree});
+
+// Every frame, before scene_tree_update. It makes as many steps as the time needs, and what is drawn moves smoothly.
+scene_physics_update(physics, delta_time);
+scene_tree_update(tree);
+
+// Or without frames, such as on a server, in a test or for learning: exactly one step.
+scene_physics_step(physics);
+    expect_should_be(4U, scene_physics_step_count(physics));
+    scene_physics_destroy(physics);
+    scene_tree_destroy(tree);
+    return true;
+}
+//END scene/scene_physics.h
+
 u8 docs_reference_examples_run(void) {
-    return game_runs() && worlds_run() && trees_run();
+    return physics_run() && game_runs() && worlds_run() && trees_run();
 }

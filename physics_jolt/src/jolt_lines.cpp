@@ -130,6 +130,7 @@ private:
 };
 
 E_YPHYS_LINE_KIND kind_get(const JPH::Body& body) {
+    if (body.IsSensor()) return YPHYS_LINE_KIND_SENSOR;
     if (body.IsStatic()) return YPHYS_LINE_KIND_STATIC;
     if (body.IsKinematic()) return YPHYS_LINE_KIND_KINEMATIC;
     return body.IsActive() ? YPHYS_LINE_KIND_AWAKE : YPHYS_LINE_KIND_ASLEEP;
@@ -162,6 +163,23 @@ static void lines_get(void* memory, const Extents3D* box, PFN_yphysics_line line
     }
 }
 
+static void shape_lines_get(void* memory, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context) {
+    const ShapeSlot* slot = shape_find(static_cast<World*>(memory), shape);
+    if (!slot) return;
+    const JPH::Quat turned = to_jolt(rotation);
+    const JPH::TransformedShape placed(JPH::RVec3(to_jolt(position) + turned * slot->shape->GetCenterOfMass()), turned, slot->shape, JPH::BodyID());
+    JPH::AABox bounds = placed.GetWorldSpaceBounds();
+    if (box) {
+        const JPH::AABox wanted(to_jolt(box->min), to_jolt(box->max));
+        if (!bounds.Overlaps(wanted)) return;
+        bounds = wanted;
+    }
+    LineDrawer drawer(line, context);
+    drawer.Begin(YPHYS_LINE_KIND_STATIC, bounds);
+    placed.CollectTransformedShapes(bounds, drawer);
+}
+
 void lines_register(YPHYSICS_PLUGIN* plugin) {
+    plugin->shape_lines_get = shape_lines_get;
     plugin->lines_get = lines_get;
 }

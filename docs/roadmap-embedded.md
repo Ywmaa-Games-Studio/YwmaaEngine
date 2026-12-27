@@ -73,6 +73,7 @@ Each step fits roughly one session.
 - **Scope:** Add a compositor-free Linux backend rendering directly to `/dev/dri/card*` via `DRM/KMS` (with GBM/EGL or Vulkan display/WSI, or software-painted framebuffer fallback) and reading touch/keyboard/mouse via `libinput` — zero X11 or Wayland overhead on kiosks, Raspberry Pi, and Jetson devices.
 - **Files:** `engine/src/platform/linux/platform_drm.c`, `build.zig`.
 - **Done when:** A kiosk/dashboard app boots directly from Linux TTY into `DRM/KMS` with working touch input and clean shutdown/VT restore.
+- **Keep open for later:** a [desktop environment](roadmap-desktop.md) could use the same backend, unless it takes the one of wlroots. So don't assume one screen, one program or a fixed mode, and keep the device, its outputs and its input seats in separate structs, without globals.
 
 ### 7. Linux SBC Hardware Bus Layer (`gpiod`, I2C, SPI, SocketCAN)
 - **Scope:** Implement `YHAL` bus backends for Linux SBCs (`libgpiod` / `/dev/gpiochip*`, `/dev/i2c-*`, `/dev/spidev*`, `SocketCAN`) so application and robotics control code runs identically on Linux SBCs and MCUs, feeding directly into [roadmap-robotics.md](roadmap-robotics.md).

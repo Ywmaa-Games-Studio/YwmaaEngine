@@ -1,4 +1,4 @@
-// An example of a vertex(): a flag in the wind, for --flag-demo. Its pole is where uv.x is 0.
+// An example of a vertex(): a flag in the wind, for the example flags. Its pole is where uv.x is 0.
 
 struct material_values {
     colors: array<vec4f, 2>, // Of the stripes. @color

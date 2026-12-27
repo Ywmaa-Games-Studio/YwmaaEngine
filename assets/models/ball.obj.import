@@ -1,0 +1,8 @@
+!version = 1
+id = "dde0efa9-ba70-4935-ad94-422923e12912"
+importer = "obj"
+type = "model"
+
+[sub_assets]
+mesh:ball = "00aa8ecb-eb37-4949-8ea7-6c7913a10265"
+"scene:#0" = "df15a70a-685e-4ed3-8b1d-d00a52453084"

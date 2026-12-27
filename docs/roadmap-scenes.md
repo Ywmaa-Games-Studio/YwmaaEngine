@@ -44,6 +44,7 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [scene_undo.h](../engine/src/scene/scene_undo.h) | Undo and redo for the entities of a scene tree. How it is used is at the top of the file |
 | [scene_copy.h](../engine/src/scene/scene_copy.h) | Copies of entities with everything below them, also into another tree. How it is used is at the top of the file |
 | [scene_source.h](../engine/src/scene/scene_source.h) | What a tree keeps of each scene file that it read, ready to be copied, and which entity comes from where. Only for `scene_*.c` |
+| [scene_surroundings.h](../engine/src/scene/scene_surroundings.h) | The light and sky of another scene around one that has none, while it is open by itself |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
@@ -142,30 +143,29 @@ One group is one Ctrl+Z. It begins with `edit_started` and ends with `edit_commi
 
 The first steps are finished: [scenes-history.md](scenes-history.md). What is built on them is in [roadmap-editor.md](roadmap-editor.md) and [roadmap-assets.md](roadmap-assets.md).
 
-Two are left (owner, 2026-12-27): example scenes for everyone, and a fair that shows what the engine can do. Today there are three scenes, two of them nearly empty. Looks, flags, outlines, effects over the whole picture and the character course are built by code of the testbed behind flags such as `--look-demo`, so nobody can open them in the editor, change them or learn from them.
+One is left (owner, 2026-12-27): a fair that shows what the engine can do. The [example scenes](scenes-history.md#example-scenes-2026-12-28) that it is made of are finished.
 
-### A. Example scenes
-
-- **Goal:** one small scene per topic, made of entities in a `.y_scene` file, which opens and can be changed in the editor.
-- **Folders:**
-  - `assets/scenes/tests/`: Sponza (`test_scene`), `box_scene` and `character_scene`. They look the same as today, because the picture tests and all measured speeds depend on them.
-  - `assets/scenes/examples/`: metal and roughness, cutout and glowing materials; looks; outlines; moving vertices; effects over the whole picture; lights and shadows; sky; animated characters; physics; a character controller; sound.
-- **The demo flags stay,** but load these scenes instead of building them in code, so that nothing exists twice. What only code can do, such as `--meshes=N`, stays code.
-- **From now on,** a new feature that can be seen or heard comes with its example scene.
-- **To decide first:** do the scenes move into folders, or only the new ones? Moving changes paths in the testbed, tests and docs; the IDs in scenes keep working. And do games need the examples: they make the testbed's download larger, also on the web and in the Android app, so prefer models that are already there.
-- **Watch out:** the picture tests place looks, flags and outlines beside Sponza at fixed places. Their pictures must stay the same, or be looked at and saved again.
-- **Files:** `assets/scenes/`, `testbed_lib/src/game_world.c`, `game_pictures.c`, `character_course.c`, `testbed/src/main.zig`, `docs/scripting/scenes.md`.
-- **Done when:** each scene opens in the editor without errors and runs with `ywmaa --run <project> --scene <scene>` on both backends, a test loads all of them, the demo flags show the same as before, and the picture tests pass.
+**A new feature that can be seen or heard comes with its example scene** in `assets/scenes/examples/`: its origin is on the floor in the middle, it is a few meters wide, and it has no camera and no sun of its own, but `Surroundings`. A test loads all scenes. Test scenes are in `assets/scenes/tests/`; the picture tests and all measured speeds depend on them.
 
 ### B. The fair
 
 - **Goal:** `assets/scenes/fair.y_scene`, a hall with a path and a stand for each feature, to walk through on the PC, the phone, the web and in VR.
 - **Made of the examples,** as scenes in a scene, so that nothing is built twice. A better example is also a better stand.
 - **Stands for rendering first:** metal and roughness, the four looks and an own one, cutout and glowing, flags, outlines, 256 lights, shadows and ambient occlusion, animated characters. Then physics and sound.
-- **Effects over the whole picture get rooms:** a `TriggerArea` switches the `PictureEffect` on while someone is inside.
+- **Effects over the whole picture get rooms:** a `TriggerArea` switches the `PictureEffect` on while someone is inside. In the example `picture_effects` they are always on, so putting it into the fair as it is would change everything. The example `sky` has a sky of its own, the same as in `daylight`.
 - **To decide first:** how the signs are written. Text in the 3D world doesn't exist yet, so it is panels of the UI or pictures. Also which models are added, with licenses that allow it.
 - **Watch out:** phones and the Quest can't draw all stands at full cost at once. Many lights and effects are only on near their stand, and walls between them let Hi-Z culling hide the rest.
 - **Done when:** one can walk past every stand on the PC, the phone and the Quest, each sign says what is shown and which file to open, a flag of the testbed starts it, and its speed on all three is in the history.
+
+### What the example scenes couldn't do without code
+
+Found while making them. What the editor lacks is in the [editor's backlog](roadmap-editor.md#later--backlog).
+
+- **Things that move by themselves,** such as lifts, doors and turning discs. `Mover` in `testbed_lib` does it for the course; a component of the engine would be there for every project.
+- **Switching something when somebody comes near,** such as an effect in a room: a `TriggerArea` only tells code.
+- **One material with other values for each entity.** The ten balls of `metal_roughness` need ten material files that differ in one number.
+- **How bright a sky is.** A dark one needs pictures of its own, so `night` has three small ones.
+- **Repeating a texture** on something large, without a shader or a model of its own.
 
 ## Decisions
 

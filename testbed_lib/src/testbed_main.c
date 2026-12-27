@@ -1,7 +1,6 @@
 #include "testbed_main.h"
 #include "game_state.h"
 
-#include <core/game_lib.h>
 #include <core/language.h>
 #include <core/logger.h>
 #include <core/ystring.h>
@@ -253,7 +252,9 @@ b8 application_init(APPLICATION* application_instance) {
     yzero_memory(&state->render_clock, sizeof(native_clock));
     layers_add();
 
-    if (engine_character_course_get()) {
+    if (engine_example_get()[0]) {
+        if (!game_world_load_example(state, engine_example_get())) PRINT_ERROR("The example '%s' can't be loaded.", engine_example_get());
+    } else if (engine_character_course_get()) {
         if (!game_world_load_course(state)) PRINT_ERROR("The course for characters can't be loaded.");
     } else if (engine_character_stress_get() > 0) {
         game_world_load_characters(state, engine_character_stress_get());
@@ -534,15 +535,4 @@ void application_unregister_events(struct APPLICATION* application_instance) {
     event_unregister(EVENT_CODE_YVAR_CHANGED, 0, application_on_yvar_changed);
 
     game_touch_controls_unregister_events(application_instance);
-}
-
-// project.yproj names this library, and the editor asks it for its component types (core/game_lib.h). It has none of its own.
-static b8 types_register(struct YWORLD* world) {
-    (void)world;
-    return true;
-}
-
-GAME_LIB_EXPORT b8 testbed_lib_create(GAME_LIB* out_library) {
-    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = types_register};
-    return true;
 }

@@ -49,6 +49,8 @@ Build & Run + choosing renderer : ```zig build run -- --renderer=VULKAN/WEBGPU``
 
 Build & Run the editor : ```zig build editor``` opens this repository as a project, ```zig build editor -- <folder>``` another one. ```zig build run -Deditor=true``` builds it into the testbed (F7).
 
+Example scenes, one for each topic, are in ```assets/scenes/examples```. Open them in the editor, or show one with ```zig build run -- --example=lights```
+
 Choosing the UI libraries : ```zig build -Dui=ywmaa,imgui``` builds the engine's own UI (`ywmaa`, the default), Dear ImGui (`imgui`), both, or neither (`none`). Add ```-- --ui=imgui``` to `zig build run` to load only some of the built ones.
 
 Building without sound output : ```zig build -Daudio=none```

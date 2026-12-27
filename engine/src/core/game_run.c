@@ -11,6 +11,7 @@ static void clear(GAME_RUN* run) {
     scene_animation_destroy(run->game.animation);
     scene_audio_destroy(run->game.audio);
     scene_physics_destroy(run->game.physics);
+    scene_surroundings_destroy(&run->surroundings);
     if (run->game.tree) scene_tree_destroy(run->game.tree);
     *run = (GAME_RUN){0};
 }
@@ -91,6 +92,7 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
     scene_tree_update(game->tree);
     scene_animation_update(game->animation, delta_time);
+    scene_surroundings_update(&run->surroundings, game->tree, game->scene, game->render_scene);
     stages_run(game, game->schedule, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
     scene_audio_update(game->audio, delta_time);
     ++game->frame;

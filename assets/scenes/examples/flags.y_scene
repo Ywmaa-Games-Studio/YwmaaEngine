@@ -1,0 +1,39 @@
+!version = 1
+id = "967c8219-50c2-42b6-a420-6dc573ee47cf"
+description = "Shaders that move their vertices: flags in the wind, one of them with holes."
+
+[ext_resource]
+1 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "97e593af-534f-4d07-9843-e3738fee92c1", path = "res://models/flag.obj" }
+4 = { id = "d92cadac-61b6-403e-9ab9-d3b4792ddde0", path = "res://materials/flag.y_material" }
+5 = { id = "f983f53f-9f08-46d6-977a-f85c09f673f7", path = "res://materials/flag_holes.y_material" }
+6 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+
+[entity id="714ed219" name="flags"]
+Surroundings = { scene = @ext(6) }
+Transform = {}
+
+[entity id="5bf8d92e" name="flags_floor" parent="714ed219"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 3.6] }
+
+[entity id="5b99e363" name="flags_wall" parent="714ed219"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [0.0, 1.7, -1.7], scale = [9.0, 3.4, 0.2] }
+
+[entity id="fd22dcad" name="flags_pole" parent="714ed219"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [-3.43, 1.6, 0.0], scale = [0.06, 3.2, 0.06] }
+
+[entity id="fe4509f8" name="flags_pole" parent="714ed219"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [0.56999993, 1.6, 0.0], scale = [0.06, 3.2, 0.06] }
+
+[entity id="bdeb645d" name="flag" parent="714ed219"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
+Transform = { position = [-3.4, 2.2, 0.0] }
+
+[entity id="94197c8c" name="flag_holes" parent="714ed219"]
+MeshInstance = { material_override = @ext(5), mesh = @ext(3) }
+Transform = { position = [0.5999999, 2.2, 0.0] }

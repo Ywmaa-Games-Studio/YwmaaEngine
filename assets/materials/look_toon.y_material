@@ -1,6 +1,6 @@
 !version = 1
 id = "86290338-6cbe-4ef9-858c-440392964364"
-# For --look-demo: the same surface with each ready-made look.
+# For the example looks: the same surface with each ready-made look.
 albedo = [1.0, 0.6, 0.1, 1.0]
 roughness = 0.3
 light = "toon"

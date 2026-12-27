@@ -1,0 +1,8 @@
+!version = 1
+id = "481cafe7-1a97-4a29-81f4-44476e144720"
+importer = "obj"
+type = "model"
+
+[sub_assets]
+mesh:cylinder = "fb8cc714-55c8-48e0-b543-0b14cad04ca4"
+"scene:#0" = "50bf337f-34f9-493e-b41d-f0e7cce3ca4e"

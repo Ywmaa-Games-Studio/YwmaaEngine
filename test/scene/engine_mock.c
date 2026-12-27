@@ -37,6 +37,8 @@ struct ASSET_REGISTRY* resource_system_registry(void) {
     return (struct ASSET_REGISTRY*)&any;
 }
 
+char mock_scene_path[64];
+
 b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_info) {
     (void)registry;
     *out_info = (ASSET_INFO){.id = id, .key = "", .cooked_path = ""};
@@ -53,6 +55,9 @@ b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_inf
     } else if (asset_id_equal(id, MOCK_SKY) || asset_id_equal(id, MOCK_SKY_2)) {
         out_info->type = ASSET_TYPE_SKY;
         out_info->path = asset_id_equal(id, MOCK_SKY) ? "res://skies/clouds.y_sky" : "res://skies/night.y_sky";
+    } else if (asset_id_equal(id, MOCK_SCENE)) {
+        out_info->type = ASSET_TYPE_SCENE;
+        out_info->path = mock_scene_path;
     } else {
         return false;
     }

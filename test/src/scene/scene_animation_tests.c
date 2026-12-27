@@ -70,6 +70,7 @@ static b8 begin(b8 ignores_plays_at_start) {
     test.jobs = system_start(job_system_init, &(JOB_SYSTEM_CONFIG){.frame_worker_count = 2, .io_worker_count = 2});
     test.assets = system_start(asset_system_init, 0);
     model_system_init();
+    if (!yname_system_init()) return false;  // Unless it runs already.
     test.tree = scene_tree_create(0);
     if (!test.console || !test.events || !test.resources || !test.jobs || !test.assets || !test.tree) return false;
     test.animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = test.tree, .ignores_plays_at_start = ignores_plays_at_start});

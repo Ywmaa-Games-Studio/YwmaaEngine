@@ -1,6 +1,6 @@
 !version = 1
 id = "f983f53f-9f08-46d6-977a-f85c09f673f7"
-# For --flag-demo: one with holes, also in its shadow.
+# For the example flags: one with holes, also in its shadow.
 shader = @ext(1)
 colors = [[0.05, 0.25, 0.6, 1.0], [0.95, 0.75, 0.15, 1.0]]
 holes = 0.6

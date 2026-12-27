@@ -1,0 +1,90 @@
+!version = 1
+id = "0d2c6d32-8562-45bc-87d6-b988aec7b2a8"
+description = "From smooth to rough, in front plastic and behind it metal. On top, stones with textures."
+
+[ext_resource]
+1 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+4 = { id = "bb157ab8-8554-4df2-98c1-337b2f5bafd2", path = "res://materials/plastic_05.y_material" }
+5 = { id = "dde0efa9-ba70-4935-ad94-422923e12912", path = "res://models/ball.obj" }
+6 = { id = "262000dd-be61-4eee-80e2-761b14966a8e", path = "res://materials/metal_05.y_material" }
+7 = { id = "2e1f17e0-2446-4a21-972f-f5a8893f9794", path = "res://materials/plastic_25.y_material" }
+8 = { id = "15f0ff39-4b3c-42e2-a04f-fb033f92d87f", path = "res://materials/metal_25.y_material" }
+9 = { id = "cecf0cc0-f2dc-42b2-99d7-0387463ae622", path = "res://materials/plastic_50.y_material" }
+10 = { id = "aa739fbe-b810-4e18-aaa6-13be50665346", path = "res://materials/metal_50.y_material" }
+11 = { id = "f4db294f-f237-479f-baed-f97eb86ac9ad", path = "res://materials/plastic_75.y_material" }
+12 = { id = "6a978120-196f-4033-a6ee-96561326c39e", path = "res://materials/metal_75.y_material" }
+13 = { id = "89de9505-1fce-452e-9c86-de2292e17f57", path = "res://materials/plastic_100.y_material" }
+14 = { id = "47355645-4f4e-40c8-8567-bcd2e464fb88", path = "res://materials/metal_100.y_material" }
+15 = { id = "f799e970-6fc2-4b4f-b0a8-39024b5f09a5", path = "res://materials/cobblestone.y_material" }
+16 = { id = "69c216bb-d048-4762-aa2b-614311ecbb6b", path = "res://materials/paving.y_material" }
+17 = { id = "88e1c90e-6348-42e6-b7a9-55e7c35a7c61", path = "res://materials/paving2.y_material" }
+
+[entity id="1" name="metal_roughness"]
+Surroundings = { scene = @ext(1) }
+Transform = {}
+
+[entity id="2" name="floor" parent="1"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 5.5] }
+
+[entity id="3" name="step" parent="1"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, 0.6, -1.0], scale = [9.0, 1.2, 1.2] }
+
+[entity id="4" name="step_high" parent="1"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, 1.2, -2.2], scale = [9.0, 2.4, 1.2] }
+
+[entity id="5" name="plastic_05" parent="1"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [-3.0, 0.5, 0.8] }
+
+[entity id="6" name="metal_05" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-3.0, 1.7, -1.0] }
+
+[entity id="7" name="plastic_25" parent="1"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [-1.5, 0.5, 0.8] }
+
+[entity id="8" name="metal_25" parent="1"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-1.5, 1.7, -1.0] }
+
+[entity id="9" name="plastic_50" parent="1"]
+MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
+Transform = { position = [0.0, 0.5, 0.8] }
+
+[entity id="10" name="metal_50" parent="1"]
+MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
+Transform = { position = [0.0, 1.7, -1.0] }
+
+[entity id="11" name="plastic_75" parent="1"]
+MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
+Transform = { position = [1.5, 0.5, 0.8] }
+
+[entity id="12" name="metal_75" parent="1"]
+MeshInstance = { material_override = @ext(12), mesh = @ext(5) }
+Transform = { position = [1.5, 1.7, -1.0] }
+
+[entity id="13" name="plastic_100" parent="1"]
+MeshInstance = { material_override = @ext(13), mesh = @ext(5) }
+Transform = { position = [3.0, 0.5, 0.8] }
+
+[entity id="14" name="metal_100" parent="1"]
+MeshInstance = { material_override = @ext(14), mesh = @ext(5) }
+Transform = { position = [3.0, 1.7, -1.0] }
+
+[entity id="15" name="cobblestone" parent="1"]
+MeshInstance = { material_override = @ext(15), mesh = @ext(5) }
+Transform = { position = [-2.2, 2.9, -2.2] }
+
+[entity id="16" name="paving" parent="1"]
+MeshInstance = { material_override = @ext(16), mesh = @ext(5) }
+Transform = { position = [0.0, 2.9, -2.2] }
+
+[entity id="17" name="paving2" parent="1"]
+MeshInstance = { material_override = @ext(17), mesh = @ext(5) }
+Transform = { position = [2.2, 2.9, -2.2] }

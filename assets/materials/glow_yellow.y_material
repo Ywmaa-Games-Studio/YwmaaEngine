@@ -1,0 +1,6 @@
+!version = 1
+id = "4dee887b-4e37-42c6-ab61-fcb621eafb77"
+# For the example scenes: shines by itself. Only a PointLight lights up what is around it.
+albedo = [0.0, 0.0, 0.0, 1.0]
+emissive = [1.0, 0.6, 0.1]
+emissive_strength = 4.0

@@ -1,6 +1,6 @@
 !version = 1
 id = "be9d6b51-8587-4d67-9661-d916d5aebb23"
-# For --outline-demo: each hole has an outline too.
+# For the example outlines: each hole has an outline too.
 shader = @ext(1)
 colors = [[0.05, 0.25, 0.6, 1.0], [0.95, 0.75, 0.15, 1.0]]
 holes = 0.6

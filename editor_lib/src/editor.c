@@ -188,6 +188,7 @@ b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root) {
 void editor_scene_close(EDITOR* editor) {
     editor_preview_close(editor);
     editor_animation_scene_close(editor);
+    scene_surroundings_destroy(&editor->surroundings);
     editor_clipboard_scene_forget(editor);
     panel_viewport_scene_close(editor);
     if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
@@ -994,7 +995,10 @@ void editor_build(EDITOR* editor) {
         panel_viewport_quick_cover_build(editor);
     }
 
-    if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
+    if (editor->owns_scene && editor->scene_tree) {
+        scene_tree_update(editor->scene_tree);
+        scene_surroundings_update(&editor->surroundings, editor->scene_tree, editor->scene_root, editor->viewport.render_scene);
+    }
     editor_animation_update(editor);
     editor_preview_update(editor);
     // Loads what is new and removes what is gone. Only editor_animation_show lets an animation move.

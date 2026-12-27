@@ -13,6 +13,8 @@
 #define MOCK_MATERIAL ((ASSET_ID){3, 1})       // res://materials/fur.y_material
 #define MOCK_SKY ((ASSET_ID){4, 1})            // res://skies/clouds.y_sky
 #define MOCK_SKY_2 ((ASSET_ID){5, 1})          // res://skies/night.y_sky
+#define MOCK_SCENE ((ASSET_ID){6, 1})          // In mock_scene_path, which a test has to write.
+extern char mock_scene_path[64];  // Another one in each program, as several run these tests at once.
 
 typedef struct MOCK_INSTANCE {
     u32 generation;

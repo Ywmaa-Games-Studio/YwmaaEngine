@@ -1,0 +1,46 @@
+!version = 1
+id = "08089e13-fc86-4ae0-9e12-cdd8221e44a9"
+description = "The same duck with each ready-made look, and one with an author's own."
+
+[ext_resource]
+1 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "a7f3b607-a8d4-4bce-8f93-ac85c639e699", path = "res://models/Duck.glb" }
+4 = { id = "fb1a1dd1-e439-4f1b-9d4e-62997a936906", path = "res://materials/look_pbr.y_material" }
+5 = { id = "86290338-6cbe-4ef9-858c-440392964364", path = "res://materials/look_toon.y_material" }
+6 = { id = "3afcdc45-fd88-41ed-879e-82988aa7910b", path = "res://materials/look_blinn_phong.y_material" }
+7 = { id = "22136f89-d3f1-48cd-ab04-fd5e8c6888b6", path = "res://materials/look_unlit.y_material" }
+8 = { id = "eb17fefe-d5c2-40ea-a4dd-e9b5bd8f2309", path = "res://materials/look_own.y_material" }
+9 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+
+[entity id="1ae4fca0" name="looks"]
+Surroundings = { scene = @ext(9) }
+Transform = {}
+
+[entity id="5eaf047e" name="looks_floor" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [0.0, -0.1, -0.3], scale = [11.0, 0.2, 4.6] }
+
+[entity id="d5dafbc6" name="looks_beam" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [0.0, 2.4, 1.6], scale = [11.0, 0.1, 0.2] }
+
+[entity id="92311224" name="look_pbr" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
+Transform = { position = [-4.0, 0.0, 0.0] }
+
+[entity id="3aa4bbe1" name="look_toon" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(5), mesh = @ext(3) }
+Transform = { position = [-2.0, 0.0, 0.0] }
+
+[entity id="7c5733c8" name="look_blinn_phong" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = {}
+
+[entity id="34404bcc" name="look_unlit" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(3) }
+Transform = { position = [2.0, 0.0, 0.0] }
+
+[entity id="74a48fa5" name="look_own" parent="1ae4fca0"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(3) }
+Transform = { position = [4.0, 0.0, 0.0] }

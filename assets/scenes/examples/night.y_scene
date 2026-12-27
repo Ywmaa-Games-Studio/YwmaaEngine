@@ -1,0 +1,14 @@
+!version = 1
+id = "f53b87f8-80d6-4f3b-a8cb-6f24b985db25"
+description = "A little light from the moon, for scenes whose own lamps should be seen."
+
+[ext_resource]
+1 = { id = "08ed9c60-cd07-4b28-9c43-1cc1e41e1fd9", path = "res://skies/night.y_sky" }
+
+[entity id="1" name="night"]
+Sky = { sky = @ext(1) }
+Transform = {}
+
+[entity id="2" name="moon" parent="1"]
+DirectionalLight = { color = [0.08, 0.1, 0.16, 1.0] }
+Transform = { rotation = [-0.3535534, 0.3535534, 0.1464466, 0.8535534] }

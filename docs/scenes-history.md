@@ -370,3 +370,32 @@ A moved entity takes 132 bytes in the journal, a removed one about 160. So 64 Mi
 - **Found by the 32-bit run:** a test expected that a step doesn't fit into the limit, but with small pointers it did, exactly.
 - **Found on the way, not from this step:** the test "owner_tag scoped job_system_quiesce" of the job system failed in about 1 of 13 runs if the computer was very busy. Fixed afterwards: [threading-history.md](threading-history.md).
 - **Not tried:** the journal in an editor with a person, and undo on Windows, on a phone or in a browser.
+
+## Example scenes (2026-12-28)
+
+`assets/scenes/examples` has 13 small scenes, one for each topic, made only of entities, so that everybody can open and change them. What each one shows is in the [guide](scripting/scenes.md#scenes-to-learn-from).
+
+- **Folders:** `test_scene` (Sponza), `box_scene` and `character_scene` moved to `assets/scenes/tests`, with the same IDs and content. The picture tests and measured speeds depend on them.
+- **The demo flags load these scenes.** `--look-demo`, `--flag-demo`, `--outline-demo` and `--character-course` built the same things in code before. The scenes were written out from what that code had built, so nothing moved. `--example=<name>` shows one by itself, on Android as `--es example <name>`.
+- **What stays code:** `--picture-demo`, because it takes names of materials and lies over any scene, and `--meshes`, `--lights`, `--characters` and the console's `physics_demo`, because they take a number.
+- **The course** has two components in `testbed_lib`: `Mover` for the platforms and `Player` for who is controlled. So the testbed and `ywmaa --run` play the same scene.
+- **Rules for an example:** its origin is on the floor in the middle, it is a few meters wide (the course: 34), it has no camera and no sun. So it can stand in the fair. From where a game without a camera starts, it can be seen as a whole.
+- **Models:** `ball.obj`, `cylinder.obj` and `capsule.obj` were made by a script and are CC0, 194 KB together. All others were there.
+
+### Surroundings
+
+A scene without a sun is dark when it is opened, but one with a sun changes every scene that it is put into. So a scene's first entity can have the component `Surroundings`, which names a scene with light and sky.
+
+- It is loaded into a tree of its own, so it is neither in the hierarchy, nor selected, nor saved.
+- It does nothing inside another scene. A sun or a sky of the scene itself counts instead of the other one.
+- **Others:** Godot's editor has a preview sun and environment, which the running game doesn't have. Unity and Unreal show a prefab or Blueprint in surroundings of the editor's own; Unity lets the project choose a scene for it. Here it belongs to the scene, so that it looks the same in the editor and with `--run`.
+
+### Checked
+
+- **A new test loads every scene of the project,** with the types of `testbed_lib`: no unknown components or fields, every asset is there, also those that materials and surroundings need, and saving gives the same bytes. It runs again when an asset changes.
+- **All 13** in the editor and with `--run`, on Vulkan and WebGPU, and on the Quest 3S, each looked at in a screenshot. One in Brave.
+- **The demo flags** against the build from before: looks are the same to the pixel, the others apart from what moves.
+- **In the editor,** an entity was copied and saved: the file has only that entity more. The course was walked by script in both programs.
+- `zig build test` with both UIs, the picture tests in Release and Debug, stress runs, and builds for Windows, the web, Android and Quest.
+- **Found on the way:** a test of the Animator only worked if another test had run before it. Fixed.
+- **Not tried:** the phone, which wasn't connected; running on Windows; listening to `sound` and the steps; speed on the phone and the Quest.

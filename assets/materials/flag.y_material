@@ -1,6 +1,6 @@
 !version = 1
 id = "d92cadac-61b6-403e-9ab9-d3b4792ddde0"
-# For --flag-demo: a cloth that waves.
+# For the example flags: a cloth that waves.
 shader = @ext(1)
 colors = [[0.75, 0.08, 0.05, 1.0], [0.95, 0.9, 0.8, 1.0]]
 double_sided = true

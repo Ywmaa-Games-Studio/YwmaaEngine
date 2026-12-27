@@ -1,6 +1,6 @@
 !version = 1
 id = "fc0bb046-448e-42c0-adf8-7668f47ef948"
-# For --picture-demo: warm and pale colors.
+# For --picture-demo, and the example picture_effects: warm and pale colors.
 shader = @ext(1)
 saturation = 0.5
 

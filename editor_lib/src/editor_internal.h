@@ -23,6 +23,7 @@
 
 #include <core/yundo.h>
 #include <input/input.h>
+#include <scene/scene_surroundings.h>
 #include <scene/scene_tree.h>
 #include <scene/scene_undo.h>
 #include <ui/ui_dock.h>
@@ -91,6 +92,7 @@ struct EDITOR {
     EDITOR_MATERIALS materials;
     EDITOR_ANIMATION animation;
     EDITOR_PREVIEW preview;
+    SCENE_SURROUNDINGS surroundings;  // only for a scene of its own, not in a game
     EDITOR_CLIPBOARD clipboard;
     char title[VFS_PATH_MAX];  // the window's, as it is shown
 

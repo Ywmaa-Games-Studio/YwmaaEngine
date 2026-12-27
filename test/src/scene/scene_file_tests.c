@@ -481,7 +481,7 @@ static u8 files(void) {
     expect_to_be_true(asset_id_equal(scene_file_id_get(tree, copy), scene_file_id_get(tree, root)) && yworld_has(tree->world, copy, tree->transform));
 
     // The testbed's scenes, one of them with Sponza.
-    static const char* const scenes[] = {"assets/scenes/test_scene.y_scene", "assets/scenes/box_scene.y_scene", "assets/scenes/character_scene.y_scene"};
+    static const char* const scenes[] = {"assets/scenes/tests/test_scene.y_scene", "assets/scenes/tests/box_scene.y_scene", "assets/scenes/tests/character_scene.y_scene"};
     for (u32 i = 0; i < 3; ++i) {
         u64 length = 0;
         char* text = filesystem_read_file(scenes[i], &length);

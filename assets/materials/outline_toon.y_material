@@ -1,6 +1,6 @@
 !version = 1
 id = "e99ad2e8-7a31-4253-852c-443ce2e008de"
-# For --outline-demo: a cartoon needs little more than this.
+# For the example outlines: a cartoon needs little more than this.
 albedo = [1.0, 0.6, 0.1, 1.0]
 light = "toon"
 outline = 0.03

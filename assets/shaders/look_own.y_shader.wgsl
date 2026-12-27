@@ -1,5 +1,5 @@
-// An example of a look of one's own: bands with a color for the shade, which the material chooses, and holes. It is one of
-// the objects of --look-demo.
+// An example of a look of one's own: bands with a color for the shade, which the material chooses, and holes. It is in the
+// example looks.
 
 struct material_values {
     tint: vec4f,        // @color

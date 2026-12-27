@@ -1,0 +1,14 @@
+!version = 1
+id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e"
+description = "Light and sky for scenes that have none: name it in the component Surroundings of a scene's first entity."
+
+[ext_resource]
+1 = { id = "27cbfb84-0628-4c63-9047-95b6ed955835", path = "res://skies/skybox.y_sky" }
+
+[entity id="1" name="daylight"]
+Sky = { sky = @ext(1) }
+Transform = {}
+
+[entity id="2" name="sun" parent="1"]
+DirectionalLight = { color = [1.6, 1.5, 1.3, 1.0] }
+Transform = { rotation = [-0.3535534, 0.3535534, 0.1464466, 0.8535534] }

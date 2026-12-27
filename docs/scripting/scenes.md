@@ -146,6 +146,32 @@ An enemy, a tree or a room is best a scene of its own. You build it once and use
 
 What is changed in the scene's file is changed in every copy.
 
+## Light for a scene that has none
+
+An enemy or a room has no sun of its own: the level has one. So that it isn't dark when you open it by itself, give its first entity the component `Surroundings`, and choose a scene with a sun and a sky, such as `scenes/examples/daylight.y_scene`. You see it in the editor and when you play this scene. When the scene is inside another one, it does nothing.
+
+## Scenes to learn from
+
+`assets/scenes/examples` in the engine's folder has a small scene for each topic. Open one in the editor, change it, and press Play:
+
+| Scene | What it shows |
+|---|---|
+| `metal_roughness` | Smooth and rough, plastic and metal, stones with textures |
+| `cutout_glow` | A fence with holes, and things that shine |
+| `looks` | The same duck, realistic, as a cartoon, and in a look of its own |
+| `outlines` | Lines around things |
+| `flags` | Shaders that move their vertices |
+| `picture_effects` | Fog, colors and the edge of a lens. Switch `ink` on, too |
+| `lights` | Lamps of four colors |
+| `shadows` | Posts, a corner, and things that float |
+| `sky` | What the sky does to mirrors, plastic and something white |
+| `animated_characters` | Animals and a character with an `Animator`, and steps that are heard |
+| `physics` | A ball, dominoes, things that bounce, and a tower |
+| `sound` | Three sounds that come from somewhere |
+| `character_course` | Stairs, slopes and moving platforms for a player |
+
+The last one needs code: `Player` and `Mover` in `testbed_lib/src` are components of that project, not of the engine. Build it first with `zig build -Doptimize=ReleaseFast`.
+
 More: [The running scene](reference/scene-tree.md), [Entities and components](reference/world.md), [The engine's components in code](reference/components-in-code.md) and [Scene files](reference/scene-files.md).
 
 Next: [Physics](physics.md).

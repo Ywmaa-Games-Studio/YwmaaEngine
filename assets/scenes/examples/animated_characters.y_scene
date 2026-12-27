@@ -1,0 +1,39 @@
+!version = 1
+id = "8d815a41-4c34-440f-ba3d-b14e9995d7cb"
+description = "A fox that looks around, walks and runs, and a character whose steps are heard: events in its animation play them."
+
+[ext_resource]
+1 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+4 = { id = "829b3126-61ec-4167-a63a-4c2a791fcfa3", path = "res://models/Fox.glb" }
+5 = { id = "f408c893-927c-4788-be3a-d5ccaf1e949e", path = "res://models/Rogue.glb" }
+
+[entity id="1" name="animated_characters"]
+Surroundings = { scene = @ext(1) }
+Transform = {}
+
+[entity id="2" name="floor" parent="1"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, -0.1, 0.0], scale = [10.0, 0.2, 5.0] }
+
+[entity id="3" name="fox_survey" parent="1"]
+Animator = { clip = "Survey" }
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [-3.6, 0.0, 0.0], rotation = [0.0, 0.300706, 0.0, 0.953717], scale = [0.012, 0.012, 0.012] }
+
+[entity id="4" name="fox_walk" parent="1"]
+Animator = { clip = "Walk" }
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [-1.5, 0.0, 0.0], rotation = [0.0, 0.300706, 0.0, 0.953717], scale = [0.012, 0.012, 0.012] }
+
+[entity id="5" name="fox_run" parent="1"]
+Animator = { clip = "Run" }
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [0.6, 0.0, 0.0], rotation = [0.0, 0.300706, 0.0, 0.953717], scale = [0.012, 0.012, 0.012] }
+
+[entity id="6" name="rogue" parent="1"]
+Animator = { clip = "Walking_A" }
+AudioSource = { max_distance = 12.0, min_distance = 2.0, volume = 0.7 }
+MeshInstance = { mesh = @ext(5) }
+Transform = { position = [3.0, 0.0, 0.0], rotation = [0.0, -0.21644, 0.0, 0.976296], scale = [0.8, 0.8, 0.8] }

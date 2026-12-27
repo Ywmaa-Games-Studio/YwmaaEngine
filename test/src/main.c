@@ -56,6 +56,7 @@
 #include "ui/ui_dock_window_tests.h"
 #include "ui/ui_drag_out_tests.h"
 #include "scene/property_tests.h"
+#include "scene/project_scenes_tests.h"
 #include "scene/scene_animation_tests.h"
 #include "scene/scene_audio_tests.h"
 #include "scene/scene_file_tests.h"
@@ -126,6 +127,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(ytext_register_tests);
     test_manager_group(yreflect_register_tests);
     test_manager_group(property_register_tests);
+    test_manager_group(project_scenes_register_tests);
     test_manager_group(asset_registry_register_tests);
     test_manager_group(asset_files_register_tests);
     test_manager_group(asset_cooker_register_tests);

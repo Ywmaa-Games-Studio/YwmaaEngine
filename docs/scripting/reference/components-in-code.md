@@ -158,6 +158,17 @@ typedef struct SKY_COMP {
 
 "Sky": what is behind everything, and the light that comes from it. If there are several, one is used until it is gone. It needs no Transform.
 
+### SURROUNDINGS_COMP
+
+```c
+typedef struct SURROUNDINGS_COMP {
+    // A scene with a DirectionalLight and a Sky, for example. Those of this scene itself count in place of them.
+    ASSET_ID scene;
+} SURROUNDINGS_COMP;
+```
+
+"Surroundings": the light and the sky around this scene when it is opened by itself, in the editor or to play it. Only that of a scene's first entity counts, and not in a scene that is put into another one (`scene/scene_surroundings.h`).
+
 ### PICTURE_EFFECT_COMP
 
 ```c

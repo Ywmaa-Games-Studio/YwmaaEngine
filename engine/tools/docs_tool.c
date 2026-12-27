@@ -646,7 +646,7 @@ static void components_write(HELP_WRITER* index) {
         COMPONENT_ID component;
         const char* field;
     } fields[] = {{tree->transform, "transform"}, {tree->name, "name"}, {tree->mesh_instance, "mesh_instance"}, {tree->directional_light, "directional_light"},
-                  {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->picture_effect, "picture_effect"}, {tree->mesh_materials, "mesh_materials"},
+                  {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->surroundings, "surroundings"}, {tree->picture_effect, "picture_effect"}, {tree->mesh_materials, "mesh_materials"},
                   {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"},
                   {tree->character_controller, "character_controller"}, {tree->audio_source, "audio_source"}, {tree->audio_listener, "audio_listener"}, {tree->animator, "animator"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {

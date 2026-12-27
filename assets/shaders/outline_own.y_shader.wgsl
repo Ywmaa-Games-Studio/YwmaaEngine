@@ -1,4 +1,4 @@
-// An example of an outline with a color of its own, for --outline-demo: it glows, and a stripe runs around it.
+// An example of an outline with a color of its own, for the example outlines: it glows, and a stripe runs around it.
 
 struct material_values {
     tint: vec4f,      // @color

@@ -66,10 +66,10 @@ void game_actions_update(APPLICATION* game_instance, f32 delta_time) {
     if (delta_time > 0.1f) delta_time = 0.1f;
 
     Vector2 move = input_action_vector2(&actions->snapshot, actions->move);
-    const b8 is_walking = character_course_is_active(state);
+    const b8 is_walking = player_is_there(&state->world.player);
     const f32 fly = input_action_value(&actions->snapshot, actions->fly);
-    if (is_walking) character_course_input(state, move, 0.0f, input_action_just_pressed(&actions->snapshot, actions->fly) && fly > 0.0f, fly < -0.5f);
-    if (is_walking && input_action_just_pressed(&actions->snapshot, actions->view)) character_course_view_change(state);
+    if (is_walking) player_input(&state->world.player, move, 0.0f, input_action_just_pressed(&actions->snapshot, actions->fly) && fly > 0.0f, fly < -0.5f);
+    if (is_walking && input_action_just_pressed(&actions->snapshot, actions->view)) player_view_change(&state->world.player);
     if (is_walking) move = (Vector2){0};
     if (move.y != 0.0f) camera_move_forward(camera, move.y * move_speed * delta_time);
     if (move.x != 0.0f) camera_move_right(camera, move.x * move_speed * delta_time);

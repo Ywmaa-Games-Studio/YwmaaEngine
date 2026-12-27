@@ -1,0 +1,114 @@
+!version = 1
+id = "650e374f-b1d9-4740-91f7-85e8660f95c1"
+description = "Effects over the whole picture: fog, colors and the edge of a lens. The lines of a comic are there too, but switched off."
+
+[ext_resource]
+1 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+4 = { id = "dfa87fb1-778c-489d-afd6-e898a1e1f8f2", path = "res://materials/color_red.y_material" }
+5 = { id = "481cafe7-1a97-4a29-81f4-44476e144720", path = "res://models/cylinder.obj" }
+6 = { id = "bb43cf23-a7d8-465a-8d83-4659a02c14b3", path = "res://materials/color_white.y_material" }
+7 = { id = "405f72fa-9299-4ea1-8056-379f7658b0fa", path = "res://materials/color_blue.y_material" }
+8 = { id = "1dcaffa6-10ab-4e94-a956-136b489f6a14", path = "res://materials/color_yellow.y_material" }
+9 = { id = "a7f3b607-a8d4-4bce-8f93-ac85c639e699", path = "res://models/Duck.glb" }
+10 = { id = "de19c52c-f463-46a9-ac2d-aa297a78ec40", path = "res://materials/picture_fog_near.y_material" }
+11 = { id = "1b2de630-75d1-4c13-8323-fcdf903e4826", path = "res://materials/picture_ink.y_material" }
+12 = { id = "fc0bb046-448e-42c0-adf8-7668f47ef948", path = "res://materials/picture_grade.y_material" }
+13 = { id = "d02fa3aa-040b-461c-89f7-62f63dd8ce77", path = "res://materials/picture_lens.y_material" }
+
+[entity id="1" name="picture_effects"]
+Surroundings = { scene = @ext(1) }
+Transform = {}
+
+[entity id="2" name="floor" parent="1"]
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, -0.1, -4.0], scale = [8.0, 0.2, 14.0] }
+
+[entity id="3" name="pillar_left" parent="1"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, 1.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="4" name="pillar_right" parent="1"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, 1.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="5" name="beam" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, 1.5], scale = [5.8, 0.2, 0.7] }
+
+[entity id="6" name="pillar_left" parent="1"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, -1.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="7" name="pillar_right" parent="1"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, -1.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="8" name="beam" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, -1.0], scale = [5.8, 0.2, 0.7] }
+
+[entity id="9" name="pillar_left" parent="1"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, -3.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="10" name="pillar_right" parent="1"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, -3.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="11" name="beam" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, -3.5], scale = [5.8, 0.2, 0.7] }
+
+[entity id="12" name="pillar_left" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, -6.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="13" name="pillar_right" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, -6.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="14" name="beam" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, -6.0], scale = [5.8, 0.2, 0.7] }
+
+[entity id="15" name="pillar_left" parent="1"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, -8.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="16" name="pillar_right" parent="1"]
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, -8.5], scale = [0.6, 3.0, 0.6] }
+
+[entity id="17" name="beam" parent="1"]
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, -8.5], scale = [5.8, 0.2, 0.7] }
+
+[entity id="18" name="duck" parent="1"]
+MeshInstance = { mesh = @ext(9) }
+Transform = { position = [-0.8, 0.0, 0.0] }
+
+[entity id="19" name="duck" parent="1"]
+MeshInstance = { mesh = @ext(9) }
+Transform = { position = [0.8, 0.0, -5.0] }
+
+[entity id="20" name="duck" parent="1"]
+MeshInstance = { mesh = @ext(9) }
+Transform = { position = [-0.5, 0.0, -9.0] }
+
+[entity id="21" name="fog" parent="1"]
+PictureEffect = { material = @ext(10) }
+Transform = {}
+
+[entity id="22" name="ink" parent="1"]
+PictureEffect = { is_active = false, material = @ext(11), order = 1 }
+Transform = {}
+
+[entity id="23" name="grade" parent="1"]
+PictureEffect = { material = @ext(12), order = 2 }
+Transform = {}
+
+[entity id="24" name="lens" parent="1"]
+PictureEffect = { material = @ext(13), order = 3 }
+Transform = {}

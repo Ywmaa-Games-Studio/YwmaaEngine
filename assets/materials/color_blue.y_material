@@ -1,0 +1,6 @@
+!version = 1
+id = "405f72fa-9299-4ea1-8056-379f7658b0fa"
+# For the example scenes.
+albedo = [0.08, 0.25, 0.65, 1.0]
+metallic = 0.0
+roughness = 0.6

@@ -1,0 +1,9 @@
+!version = 1
+id = "de19c52c-f463-46a9-ac2d-aa297a78ec40"
+# For the example picture_effects: fog that begins close by.
+shader = @ext(1)
+color = [0.45, 0.5, 0.56]
+distance = 18.0
+
+[ext_resource]
+1 = { id = "f500ed35-93e5-47bf-b251-7781031cab2d", path = "res://shaders/fog.y_picture.wgsl" }

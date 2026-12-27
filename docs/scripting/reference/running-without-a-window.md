@@ -42,6 +42,7 @@ typedef struct GAME_RUN_CONFIG {
 typedef struct GAME_RUN {
     GAME game;
     const GAME_LIB* library;
+    SCENE_SURROUNDINGS surroundings;  // of game.scene
 } GAME_RUN;
 ```
 

@@ -1,0 +1,6 @@
+!version = 1
+id = "a37f1c06-5bfa-40b6-94be-a3c62fd08243"
+# For the example scenes: shows the sky like a mirror.
+albedo = [0.95, 0.95, 0.95, 1.0]
+metallic = 1.0
+roughness = 0.0

@@ -385,20 +385,20 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             box_remove(state);
             return false;
         case PICTURE_CHANGE_LOOKS_ADDED:
-            game_world_looks_place(&state->world, (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
+            game_world_example_place(&state->world, &state->world.looks, "looks", (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
             return true;
         case PICTURE_CHANGE_LOOKS_REMOVED:
-            game_world_looks_remove(&state->world);
+            game_world_example_remove(&state->world, &state->world.looks);
             return false;
         case PICTURE_CHANGE_FLAGS_ADDED:
-            game_world_flags_place(&state->world, (Vector3){{{-123.5f, 85.7f, 85.5f}}}, -55.0f, 1.0f);
+            game_world_example_place(&state->world, &state->world.flags, "flags", (Vector3){{{-123.5f, 85.7f, 85.5f}}}, -55.0f, 1.0f);
             return true;
         case PICTURE_CHANGE_FLAGS_WAVED:
             material_system_fixed_time_set(11.0f);
             return false;
         case PICTURE_CHANGE_FLAGS_REMOVED:
             material_system_fixed_time_set(-1.0f);
-            game_world_flags_remove(&state->world);
+            game_world_example_remove(&state->world, &state->world.flags);
             return false;
         case PICTURE_CHANGE_MOVED_ADDED:
             game_world_box_place(&state->world, &state->world.pictures_box, "pictures_box", (Vector3){{{-91.0f, 87.7f, 218.7f}}}, (Vector3){{{12.0f, 12.0f, 12.0f}}});
@@ -410,7 +410,7 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
         case PICTURE_CHANGE_OUTLINES_ADDED:
             material_number_set(MOVED_MATERIAL, "distance", 200.0f);
             box_remove(state);
-            game_world_outlines_place(&state->world, (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
+            game_world_example_place(&state->world, &state->world.outlines, "outlines", (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
             return true;
         case PICTURE_CHANGE_OUTLINES_CHANGED:
             material_number_set("outline_toon", "outline", 0.3f);
@@ -421,7 +421,7 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             material_number_set("outline_toon", "outline", 0.03f);
             material_values_set("outline_toon", "outline_color", (const f32[]){0.0f, 0.0f, 0.0f}, 3);
             material_number_set("outline_box", "thickness", 4.0f);
-            game_world_outlines_remove(&state->world);
+            game_world_example_remove(&state->world, &state->world.outlines);
             return false;
         case PICTURE_CHANGE_EFFECTS_ADDED:
             game_world_picture_effects_set(&state->world, "picture_fog,picture_grade,picture_lens");

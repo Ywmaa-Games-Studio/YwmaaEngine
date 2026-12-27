@@ -1,0 +1,8 @@
+!version = 1
+id = "65f41d6c-b9f5-4996-9395-8cc2dfbcdd40"
+importer = "obj"
+type = "model"
+
+[sub_assets]
+mesh:capsule = "54fb650f-7c55-490d-801e-ef7affeaea0f"
+"scene:#0" = "2cbe3ba1-d643-40dc-b1a7-86586a6e19e4"

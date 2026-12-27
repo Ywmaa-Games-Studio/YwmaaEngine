@@ -1081,6 +1081,7 @@ static b8 look_demo_enabled = false;
 static b8 flag_demo_enabled = false;
 static b8 outline_demo_enabled = false;
 static char picture_demo[256] = "";
+static char example[128] = "";
 static E_MATERIAL_LOOK material_look = MATERIAL_LOOK_OF_SHADER;
 
 void engine_look_demo_set(b8 enabled) {
@@ -1115,6 +1116,14 @@ void engine_outline_demo_set(b8 enabled) {
 
 b8 engine_outline_demo_get(void) {
     return outline_demo_enabled;
+}
+
+void engine_example_set(const char* name) {
+    string_ncopy(example, name, sizeof(example) - 1);
+}
+
+const char* engine_example_get(void) {
+    return example;
 }
 
 void engine_picture_demo_set(const char* materials) {

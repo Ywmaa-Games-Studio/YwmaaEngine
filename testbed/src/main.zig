@@ -26,6 +26,7 @@ extern fn engine_look_demo_set(enabled: bool) void;
 extern fn engine_character_course_set(enabled: bool) void;
 extern fn engine_flag_demo_set(enabled: bool) void;
 extern fn engine_outline_demo_set(enabled: bool) void;
+extern fn engine_example_set(name: [*:0]const u8) void;
 extern fn engine_picture_demo_set(materials: [*:0]const u8) void;
 const picture_demo_materials = "picture_fog,picture_grade,picture_lens";
 extern fn engine_shader_cache_clear_set(enabled: bool) void;
@@ -112,6 +113,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("debug_lines")) {
         engine_debug_lines_set(true);
+    }
+    if (platform_android_get_launch_extra("example", &value_buffer, value_buffer.len)) {
+        engine_example_set(@ptrCast(&value_buffer));
     }
     if (android_extra_bool("character_course")) {
         engine_character_course_set(true);
@@ -354,6 +358,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--character-course")) {
             // Stairs, slopes and platforms, to walk through.
             engine_character_course_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--example=")) {
+            // A scene of assets/scenes/examples, such as --example=lights.
+            engine_example_set(arg["--example=".len..]);
         } else if (std.mem.eql(u8, arg, "--look-demo")) {
             engine_look_demo_set(true);
         } else if (std.mem.eql(u8, arg, "--flag-demo")) {

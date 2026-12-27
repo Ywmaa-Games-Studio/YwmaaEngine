@@ -1109,6 +1109,9 @@ pub fn build(b: *std.Build) !void {
         unit_tests.root_module.addIncludePath(wf.getDirectory());
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "test/src" });
+        // The components of the testbed, which the project's scenes use.
+        unit_tests.root_module.addIncludePath(b.path("testbed_lib/src"));
+        for ([_][]const u8{ "mover", "player" }) |name| unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("testbed_lib/src/{s}.c", .{name})), .flags = testbed_flags.items });
         {
             const cwd = std.Io.Dir.cwd();
             var dir = try cwd.openDir(io, "test/src", .{ .iterate = true });
@@ -1151,6 +1154,22 @@ pub fn build(b: *std.Build) !void {
         for (&run_unit_tests, 1..) |*run, part| {
             run.* = b.addRunArtifact(unit_tests);
             run.*.addArg(b.fmt("--part={d}/{d}", .{ part, run_unit_tests.len }));
+        }
+        // One of them checks the scenes of the project: it runs again if they or what they need changed.
+        {
+            var dir = try std.Io.Dir.cwd().openDir(io, "assets", .{ .iterate = true });
+            defer dir.close(io);
+            var walker = try dir.walk(b.allocator);
+            defer walker.deinit();
+            b.dependOnDirectoryContents(.{ .cwd_relative = "assets" });
+            while (try walker.next(io)) |entry| {
+                const path = b.pathJoin(&.{ "assets", entry.path });
+                if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
+                const extension = std.fs.path.extension(entry.basename);
+                for ([_][]const u8{ ".y_scene", ".y_material", ".y_sky", ".import" }) |wanted| {
+                    if (std.mem.eql(u8, extension, wanted)) for (run_unit_tests) |run| run.addFileInput(b.path(path));
+                }
+            }
         }
         // A project's library in several versions, which the editor loads one after another.
         if (ui_ywmaa) for (1..10) |version| {
@@ -2120,6 +2139,7 @@ const determinism_c_base = [_][]const u8{
     "engine/src/scene/scene_copy.c",
     "engine/src/scene/scene_undo.c",
     "engine/src/systems/animation_clip.c",
+    "engine/src/scene/scene_surroundings.c",
     "engine/src/systems/animation_system.c",
     "engine/src/systems/job_system.c",
     "engine/src/data_structures/ring_queue.c",
@@ -2384,6 +2404,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/scene/scene_copy.c",
         "engine/src/data_structures/darray.c",
         "engine/src/scene/scene_undo.c",
+        "engine/src/scene/scene_surroundings.c",
         "engine/src/core/yundo.c",
         "engine/src/assets/asset_types.c",
         "engine/src/core/ytext.c",
@@ -2598,6 +2619,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "scene/scene_inherit.c",
         "scene/scene_copy.c",
         "scene/scene_undo.c",
+        "scene/scene_surroundings.c",
         "core/yundo.c",
         "assets/asset_types.c",
         "core/ytext.c",

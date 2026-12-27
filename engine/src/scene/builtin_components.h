@@ -101,6 +101,15 @@ typedef struct SKY_COMP {
     ASSET_ID sky;
 } SKY_COMP;
 
+/**
+ * @brief "Surroundings": the light and the sky around this scene when it is opened by itself, in the editor or to play it. Only
+ * that of a scene's first entity counts, and not in a scene that is put into another one (scene/scene_surroundings.h).
+ */
+typedef struct SURROUNDINGS_COMP {
+    /** @brief A scene with a DirectionalLight and a Sky, for example. Those of this scene itself count in place of them. */
+    ASSET_ID scene;
+} SURROUNDINGS_COMP;
+
 /** @brief "PictureEffect": changes the whole picture, such as fog, or everything in gray. The UI stays as it is. It needs no Transform. */
 typedef struct PICTURE_EFFECT_COMP {
     /** @brief A .y_material file whose shader has a picture() (renderer/material_shader.h). The shader also says if it comes before or after bloom and tonemapping. */

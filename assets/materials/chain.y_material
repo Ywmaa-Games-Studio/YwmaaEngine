@@ -1,0 +1,13 @@
+!version = 1
+id = "7ae47d58-3d5e-48a9-a47a-826637e7b7c7"
+# For the example cutout_glow: only what the texture shows is there, also in the shadow.
+albedo_map = @ext(1)
+normal_map = @ext(2)
+metallic = 0.4
+roughness = 0.5
+alpha = "cutout"
+double_sided = true
+
+[ext_resource]
+1 = { id = "4bf622c0-f42d-4a1d-a6e7-870fdef34205", path = "res://textures/chain_texture.tga" }
+2 = { id = "4413e586-31fa-4764-a311-eb153bffde7b", path = "res://textures/chain_texture_ddn.tga" }

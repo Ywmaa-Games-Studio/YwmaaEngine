@@ -8,9 +8,12 @@
 #include <core/ymemory.h>
 #include <core/yname.h>
 #include <resources/resource_types.h>
+#include <io/filesystem.h>
 #include <scene/scene_file.h>
+#include <scene/scene_surroundings.h>
 #include <scene/scene_tree.h>
 #include <systems/job_system.h>
+#include <stdio.h>
 #include <string.h>
 
 static ENTITY_HANDLE spawn_mesh(SCENE_TREE* tree, f32 x, ASSET_ID mesh) {
@@ -402,6 +405,77 @@ static u8 assets_in_files(void) {
     return true;
 }
 
+static u8 surroundings(void) {
+    static const char text[] =
+        "!version = 1\nid = \"00000000-0000-0001-0000-000000000006\"\n\n[ext_resource]\n1 = { id = \"00000000-0000-0001-0000-000000000004\", path = \"res://skies/clouds.y_sky\" }\n\n"
+        "[entity id=\"1\" name=\"day\"]\nSky = { sky = @ext(1) }\n\n[entity id=\"2\" name=\"sun\" parent=\"1\"]\nDirectionalLight = { color = [0.5, 0.0, 0.0, 1.0] }\nTransform = {}\n";
+    snprintf(mock_scene_path, sizeof(mock_scene_path), ".zig-cache/scene-%016llx.y_scene", (unsigned long long)asset_id_generate().lo);
+    expect_to_be_true(filesystem_write_file(mock_scene_path, text, sizeof(text) - 1));
+    MOCK_RENDER_SCENE* scene = mock_render_scene_create(true);
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    YWORLD* world = tree->world;
+    SCENE_SURROUNDINGS around = {0};
+    const ENTITY_HANDLE root = yworld_spawn(world, &(COMPONENT_VALUE){tree->transform, 0}, 1), inner = yworld_spawn(world, &(COMPONENT_VALUE){tree->transform, 0}, 1);
+    scene_tree_parent_set(tree, inner, root);
+    YWORLD_STATS before, after;
+    yworld_stats(world, &before);
+    // Only the first entity's count, as those further down are from scenes in this one.
+    yworld_add(world, inner, tree->surroundings, &(SURROUNDINGS_COMP){MOCK_SCENE});
+    scene_tree_update(tree);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(!around.tree && !scene->has_sun && !scene->sky[0]);
+    yworld_add(world, root, tree->surroundings, &(SURROUNDINGS_COMP){MOCK_SCENE});
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(around.tree && scene->has_sun && strcmp(scene->sky, "clouds") == 0);
+    expect_float_to_be(0.5f, scene->sun_color.r);
+    yworld_stats(world, &after);
+    expect_to_be_true(before.entity_count == after.entity_count);
+    const u64 calls = scene->calls;
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(scene->calls == calls);
+
+    // The scene gets a sun of its own, and loses it again.
+    const ENTITY_HANDLE sun = yworld_spawn(world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->directional_light, 0}}, 2);
+    scene_tree_update(tree);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_float_to_be(1.0f, scene->sun_color.r);
+    expect_to_be_true(scene->has_sun && strcmp(scene->sky, "clouds") == 0);
+    yworld_despawn(world, sun);
+    scene_tree_update(tree);
+    expect_to_be_false(scene->has_sun);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_float_to_be(0.5f, scene->sun_color.r);
+    // The same with a sky.
+    const ENTITY_HANDLE night = yworld_spawn(world, &(COMPONENT_VALUE){tree->sky, &(SKY_COMP){MOCK_SKY_2}}, 1);
+    scene_tree_update(tree);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(scene->has_sun && strcmp(scene->sky, "night") == 0);
+    yworld_despawn(world, night);
+    scene_tree_update(tree);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(scene->has_sun && strcmp(scene->sky, "clouds") == 0);
+
+    // What isn't there, or isn't a scene, is tried once.
+    const ASSET_ID wrong[] = {{99, 99}, MOCK_MODEL};
+    for (u32 i = 0; i < 2; ++i) {
+        yworld_add(world, root, tree->surroundings, &(SURROUNDINGS_COMP){wrong[i]});
+        scene_surroundings_update(&around, tree, root, scene);
+        expect_to_be_true(!around.tree && asset_id_equal(around.shown, wrong[i]) && !scene->has_sun && !scene->sky[0]);
+    }
+    yworld_add(world, root, tree->surroundings, &(SURROUNDINGS_COMP){MOCK_SCENE});
+    scene_surroundings_update(&around, tree, root, 0);
+    expect_to_be_true(!around.tree);
+    scene_surroundings_update(&around, tree, root, scene);
+    expect_to_be_true(around.tree != 0);
+    scene_surroundings_destroy(&around);
+    scene_surroundings_destroy(&around);
+    expect_to_be_true(!scene->has_sun && !scene->sky[0]);
+    scene_tree_destroy(tree);
+    mock_render_scene_destroy(scene);
+    filesystem_remove(mock_scene_path);
+    return true;
+}
+
 void scene_sync_register_tests(void) {
     test_manager_register_test(assets_in_files, "Scene files: assets that were moved, or have only a path");
     test_manager_register_test(meshes, "Scene sync: meshes, and no calls for what didn't change");
@@ -409,6 +483,7 @@ void scene_sync_register_tests(void) {
     test_manager_register_test(lights, "Scene sync: lights");
     test_manager_register_test(sky, "Scene sync: the sky");
     test_manager_register_test(picture_effects, "Scene sync: effects over the whole picture");
+    test_manager_register_test(surroundings, "Scene surroundings: light and sky of another scene, only around the first entity, and only until there are own ones");
     test_manager_register_test(headless, "Scene sync: without a GPU nothing is called");
     test_manager_register_test(two_trees, "Scene sync: two trees in one RENDER_SCENE");
     test_manager_register_test(parallel_sync_parity, "Scene sync: parallel scene_tree_update matches single-threaded");

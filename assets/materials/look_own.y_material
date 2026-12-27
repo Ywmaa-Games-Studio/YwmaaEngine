@@ -1,6 +1,6 @@
 !version = 1
 id = "eb17fefe-d5c2-40ea-a4dd-e9b5bd8f2309"
-# For --look-demo: a look of its own.
+# For the example looks: a look of its own.
 shader = @ext(1)
 tint = [1.0, 0.6, 0.1, 1.0]
 alpha = "cutout"

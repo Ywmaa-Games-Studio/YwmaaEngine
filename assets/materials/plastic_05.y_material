@@ -1,0 +1,6 @@
+!version = 1
+id = "bb157ab8-8554-4df2-98c1-337b2f5bafd2"
+# For the example metal_roughness: plastic that is 05% rough.
+albedo = [0.7, 0.06, 0.05, 1.0]
+metallic = 0.0
+roughness = 0.05

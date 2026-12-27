@@ -211,6 +211,9 @@ Pause the game, go back to the moment where something went wrong, and look at it
 
 ## Later / Backlog
 
+- **Balls, cylinders and capsules in the "+" menu,** beside the box (found with the example scenes, 2026-12-28). `ball.obj`, `cylinder.obj` and `capsule.obj` in the testbed's assets are such models; other projects don't have them. The same for a Collider that gets the shape of what it is added to.
+- **Opening a scene from the command line:** `--scene` only works together with `--run`. The editor always opens the project's entry scene.
+- **Several copies in a row or a grid** with a distance, such as for pillars and dominoes.
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
 - **Animation Timeline & Curve Editor** (now an Animator can be previewed, and a clip's events are a list in the Inspector of its model) built on the mockup curve canvas for skeletal clips and keyframed entity properties.
 - **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, and warn when an asset is over a budget.

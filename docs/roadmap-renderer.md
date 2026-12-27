@@ -106,6 +106,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--debug-lines` shows every kind of debug line, in Sponza and above it. On Android: `--es debug_lines 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
+- `--example=NAME` shows a scene of `assets/scenes/examples` by itself, such as `--example=lights`. The next three put one of them beside Sponza. On Android: `--es example lights`.
 - `--look-demo` adds a duck with each look beside the building and starts in front of them. `--look=toon` (or `blinn_phong`, `unlit`) gives that look to all materials with the built-in shader that don't choose one, for measuring. On Android: `--es look_demo 1` and `--es look toon`.
 - `--flag-demo` puts two waving flags with their shadows in front of the start position. On Android: `--es flag_demo 1`.
 - `--outline-demo` puts four objects with outlines in front of the start position: something round, a box with a shader's own outline, and flags with and without holes. On Android: `--es outline_demo 1`.

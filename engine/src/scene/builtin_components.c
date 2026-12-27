@@ -46,6 +46,9 @@ YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
 YPROPERTY_STRUCT(SKY_COMP, ((SKY_COMP){0}),
     YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY, .tooltip = YHELP("A .y_sky file")));
 
+YPROPERTY_STRUCT(SURROUNDINGS_COMP, ((SURROUNDINGS_COMP){0}),
+    YPROPERTY_ASSET_ID(SURROUNDINGS_COMP, scene, YPROP_ALL, .asset_type = ASSET_TYPE_SCENE, .tooltip = YHELP("A scene with a sun and a sky, for example. If this scene has its own, those count")));
+
 YPROPERTY_STRUCT(PICTURE_EFFECT_COMP, PICTURE_EFFECT_COMP_DEFAULT,
     YPROPERTY_ASSET_ID(PICTURE_EFFECT_COMP, material, YPROP_ALL, .asset_type = ASSET_TYPE_MATERIAL, .tooltip = YHELP("One with a .y_picture.wgsl shader")),
     YPROPERTY_I32(PICTURE_EFFECT_COMP, order, YPROP_ALL, .tooltip = YHELP("If there are several, those with a lower number come first")),
@@ -143,6 +146,7 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .point_light = YSTRUCT_OF(POINT_LIGHT_COMP),
     .camera = YSTRUCT_OF(CAMERA_COMP),
     .sky = YSTRUCT_OF(SKY_COMP),
+    .surroundings = YSTRUCT_OF(SURROUNDINGS_COMP),
     .picture_effect = YSTRUCT_OF(PICTURE_EFFECT_COMP),
     .mesh_materials = YSTRUCT_OF(MESH_MATERIALS_COMP),
     .rigid_body = YSTRUCT_OF(RIGID_BODY_COMP),

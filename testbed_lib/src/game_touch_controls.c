@@ -91,8 +91,8 @@ void game_touch_controls_update(APPLICATION* game_instance, f32 delta_time) {
                 stick_x /= length;
                 stick_y /= length;
             }
-            if (character_course_is_active(state)) {
-                character_course_input(state, (Vector2){{{stick_x, -stick_y}}}, 0.0f, false, false);
+            if (player_is_there(&state->world.player)) {
+                player_input(&state->world.player, (Vector2){{{stick_x, -stick_y}}}, 0.0f, false, false);
             } else {
                 camera_move_forward(state->world_camera, -stick_y * move_speed * delta_time);
                 camera_move_right(state->world_camera, stick_x * move_speed * delta_time);

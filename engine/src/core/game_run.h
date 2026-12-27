@@ -21,6 +21,7 @@
 #include "scene/scene_animation.h"
 #include "scene/scene_audio.h"
 #include "scene/scene_physics.h"
+#include "scene/scene_surroundings.h"
 
 typedef struct GAME_RUN_CONFIG {
     /** @brief The scene to start with. */
@@ -39,6 +40,7 @@ typedef struct GAME_RUN_CONFIG {
 typedef struct GAME_RUN {
     GAME game;
     const GAME_LIB* library;
+    SCENE_SURROUNDINGS surroundings;  // of game.scene
 } GAME_RUN;
 
 /** @brief `run` has to stay where it is until game_run_stop. False, with the reason in the log and nothing left behind, if the scene can't be loaded or the game doesn't want to start. */

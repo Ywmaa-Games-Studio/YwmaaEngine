@@ -53,11 +53,11 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     // Move where the head looks: turn the camera with the head, move, then turn it back.
     f32 move_x = deadzone_apply(left.thumbstick.x);
     f32 move_y = deadzone_apply(left.thumbstick.y);
-    const b8 is_walking = character_course_is_active(state);
+    const b8 is_walking = player_is_there(&state->world.player);
     if (is_walking) {
         // Up on the right stick jumps, and down crouches.
         const b8 jump = right.thumbstick.y > 0.7f && previous_right.thumbstick.y <= 0.7f;
-        character_course_input(state, (Vector2){{{move_x, move_y}}}, head_yaw_get(), jump, right.thumbstick.y < -0.7f);
+        player_input(&state->world.player, (Vector2){{{move_x, move_y}}}, head_yaw_get(), jump, right.thumbstick.y < -0.7f);
     } else if (move_x != 0.0f || move_y != 0.0f) {
         f32 head_yaw = head_yaw_get();
         camera_yaw(camera, head_yaw);

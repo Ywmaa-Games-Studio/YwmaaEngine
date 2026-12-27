@@ -1,0 +1,6 @@
+!version = 1
+id = "47355645-4f4e-40c8-8567-bcd2e464fb88"
+# For the example metal_roughness: gold that is 100% rough.
+albedo = [1.0, 0.77, 0.34, 1.0]
+metallic = 1.0
+roughness = 1

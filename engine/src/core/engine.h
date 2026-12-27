@@ -186,6 +186,10 @@ YAPI b8 engine_flag_demo_get(void);
 /** @brief Asks the application to add objects with outlines to its main scene (used by --outline-demo). */
 YAPI void engine_outline_demo_set(b8 enabled);
 YAPI b8 engine_outline_demo_get(void);
+/** @brief Asks the application to load one of its example scenes instead of its main scene (used by --example). @param name Without folder and ending. */
+YAPI void engine_example_set(const char* name);
+/** @brief Empty for the main scene. */
+YAPI const char* engine_example_get(void);
 /**
  * @brief Asks the application to add effects over the whole picture to its scene (used by --picture-demo).
  * @param materials Names with commas in between, in their order.

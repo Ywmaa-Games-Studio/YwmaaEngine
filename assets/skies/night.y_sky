@@ -1,0 +1,13 @@
+!version = 1
+id = "08ed9c60-cd07-4b28-9c43-1cc1e41e1fd9"
+back = @ext(1)
+down = @ext(2)
+front = @ext(1)
+left = @ext(1)
+right = @ext(1)
+up = @ext(3)
+
+[ext_resource]
+1 = { id = "36e6cda4-cbc9-486e-8135-533e7b61d29b", path = "res://textures/night_side.png" }
+2 = { id = "3ec451ac-ce7c-45e4-9cde-b1307daee933", path = "res://textures/night_down.png" }
+3 = { id = "4113058e-2d5f-47a2-af45-5ad9b635801d", path = "res://textures/night_up.png" }

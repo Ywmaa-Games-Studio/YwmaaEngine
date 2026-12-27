@@ -1,6 +1,6 @@
 !version = 1
 id = "d02fa3aa-040b-461c-89f7-62f63dd8ce77"
-# For --picture-demo: colors drift apart towards the edge.
+# For --picture-demo, and the example picture_effects: colors drift apart towards the edge.
 shader = @ext(1)
 strength = 0.8
 

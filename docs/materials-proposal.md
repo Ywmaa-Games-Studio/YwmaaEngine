@@ -65,7 +65,7 @@ fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>)
 - **`// @move_max` says how far it moves things at most:** a number, one of the values, or both (`strength * 2`). Culling and shadows need to know. The engine never lets a vertex go further. Without the line, the shader is an error that says what to write.
 - **`vertex_result`** starts as the vertex is without `vertex()`: position, normal, tangent, UV and color. `fragment()` gets what is in it.
 - **It can't read textures.**
-- **An example** is `assets/shaders/flag.y_shader.wgsl`, which `--flag-demo` shows.
+- **An example** is `assets/shaders/flag.y_shader.wgsl`, which the scene `examples/flags` and `--flag-demo` show.
 
 ### Stylized light
 

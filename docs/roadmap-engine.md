@@ -4,7 +4,7 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
-1. [Example scenes, then the fair](roadmap-scenes.md#steps): steps A and B of the scenes. They also show what the editor still lacks
+1. [The fair](roadmap-scenes.md#steps): step B of the scenes, made of the example scenes, which are finished
 2. A small, complete game made only in the editor, to see what is missing. Characters, physics, sound and simple [animation](animation-history.md) are there now
 3. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines), and what else the game was missing; steps 1 and 3 when something needs them
 4. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)

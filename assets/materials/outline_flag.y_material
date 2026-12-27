@@ -1,6 +1,6 @@
 !version = 1
 id = "e1b1ee96-584c-47f5-9f6f-a589cf49cc1b"
-# For --outline-demo: the outline waves with the cloth.
+# For the example outlines: the outline waves with the cloth.
 shader = @ext(1)
 colors = [[0.75, 0.08, 0.05, 1.0], [0.95, 0.9, 0.8, 1.0]]
 light = "toon"

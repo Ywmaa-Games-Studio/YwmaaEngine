@@ -12,6 +12,7 @@ typedef struct BUILTIN_PROPERTIES {
     const YSTRUCT_DESC* point_light;
     const YSTRUCT_DESC* camera;
     const YSTRUCT_DESC* sky;
+    const YSTRUCT_DESC* surroundings;
     const YSTRUCT_DESC* picture_effect;
     const YSTRUCT_DESC* mesh_materials;
     const YSTRUCT_DESC* rigid_body;

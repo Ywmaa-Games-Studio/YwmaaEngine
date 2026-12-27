@@ -107,7 +107,62 @@ Before step 4, whose sheets and transitions build on it, and before steps 14 and
 - **Also helps:** hands and rays in XR, which need large targets; settings and menus of games on phones and PCs; the node graph of [visual scripts](roadmap-scripting.md) on a phone; the app template of step 8.
 - **Done when:** one small sample with navigation, list and details works at 360, 800 and 1,600 units in both densities, on the GPU and in HTML. Programs that choose nothing look as before.
 
+### Steps 10 to 15: Creative Apps
+What [My Touch](https://github.com/ywmaa/My-Touch) needs, a paint and photo app made with Godot that is to be ported (about 47,000 lines), besides the 2D renderer with its [paint surfaces](roadmap-2d.md) (steps 1, 2, 4 and 9 there; step 5 for its light layers) and a timeline ([animation](roadmap-animation.md) steps 1 and 7). Most of it helps other apps too. Steps 10 to 14 don't need each other. **Order:** 10 and 11, then 15, which decides about the port, then the rest.
+
+### 10. Files That Stay in the Browser
+- **Scope:** `user://` and `cache://` stay on the web when the page closes; now they are [gone](assets-history.md#L14). In the browser's own storage for files (OPFS), with IndexedDB where that is missing. An event when a file is really saved, how much room there is, and asking the browser not to clear it.
+- **Files:** `engine/src/platform/web/`, `engine/src/io/{filesystem,vfs}.c`, tests.
+- **Watch out:** the page can be closed at any moment, so a half-written file must never replace a good one. Two tabs with the same program. Private windows, where nothing stays. The main thread can't wait. Starting must not wait for large files.
+- **Done when:** a file of 100 MB and 1,000 small ones are there after closing and opening the page in Chromium and Firefox, and a page that is closed while saving still has the old version.
+
+### 11. Pictures as Files and in the Clipboard
+- **Scope:**
+  - Writing compressed PNG, JPEG and WebP, to a file or to memory, on any thread. Now there is only `image_png_write`, without compression.
+  - Reading WebP.
+  - Pictures in the clipboard, in both directions, with transparency. Now it takes only text.
+  - Reading and writing ZIP files, to pack a project into one file.
+- **Files:** `engine/src/resources/{image_png,image_encode,image_decode}.{h,c}`, `engine/src/io/zip.{h,c}`, `platform_clipboard.h` and each platform, `build.zig`, tests.
+- **Watch out:** each format can be left out of a build, and small programs must not grow. In browsers, their own encoders cost no download. Files from others can be broken on purpose: check all sizes, and names in ZIP files that lead out of the folder.
+- **Done when:** pictures with and without transparency come back exactly from PNG and lossless WebP, other programs open all files, and a picture is copied to and from another program on Linux (X11 and Wayland), Windows, web and Android.
+
+### 12. Sharing, Video Files and What Else the System Has
+- **Scope:**
+  - Android and web: the system's share dialog for files. Android: saving to the gallery.
+  - Pictures to video: MP4 with the encoder of the system (MediaCodec, Media Foundation, WebCodecs), or with `ffmpeg` where it is installed; GIF and animated WebP with own code everywhere. The other direction of step 6, with the same interface if possible.
+  - `platform_process` can also send data to a program, which `ffmpeg` needs. Now it only reads lines.
+  - The fonts installed on the system, by name.
+  - A color from anywhere on the screen: the desktop portal on Linux, and the ways of Windows and Chromium. Not possible on Android.
+- **Files:** `platform_shell.{h,c}` and each platform, `platform_process.{h,c}`, `engine/src/media/yvideo_encode.{h,c}`, `android/src/`, tests.
+- **Watch out:** encoding runs on other threads, can be cancelled, and never holds all pictures in memory. H.264 can need licenses, so no encoder of our own.
+- **Done when:** 300 pictures become an MP4, a GIF and an animated WebP on Linux, Windows, Android and web, which other programs play with the right length, and a file is shared from the phone and from a browser.
+
+### 13. Commands That Describe Themselves, and AI Agents
+- **Scope:** a list of commands with a name, a description, parameters with types and defaults, and results. Menus, shortcuts, scripts, the command line and other programs call the same ones. It writes its own description as JSON and Markdown. On top of it, a server for AI agents (MCP) over standard input and output, and over a local port.
+- **Files:** `engine/src/core/ycommand.{h,c}`, `engine/src/net/net_http_server.{h,c}` (after steps 1 and 3 of [networking](roadmap-networking.md), which plan a server only for WebSocket), tests. `console.h` has commands with untyped parameters: they become part of this, so that there aren't two lists.
+- **Watch out:** the server is off by default, only reachable from the same computer, needs a secret, and refuses web pages. What a program lets it do is up to the user. One call can be one undo step.
+- **Also helps:** the [editor](roadmap-editor.md) (search for commands, automation, agents) and the functions for [scripts](roadmap-scripting.md).
+- **Done when:** the testbed has ten commands that work from its console, the command line, a script file and an MCP client, all from one definition.
+
+### 14. Undo Steps in Files, and the Missing Widgets
+- **Scope:**
+  - `yundo`: steps can be saved with a project and still work after loading it. As an option, a new change after an undo keeps the old way as a branch, and a list shows all of them.
+  - Widgets: a curve, and a color ramp with stops, as `ywmaa_ui` widgets that the editor's panels use too; rulers with guides.
+  - `UI_PAINT`: pictures, filled shapes with any corners, and clipping. [UISystem.md](UISystem.md#8-complex-tools-reference-target-my-touch) names the first two, but they aren't built.
+- **Files:** `engine/src/core/yundo.{h,c}`, `ywmaa_ui/src/ui/{ui_curve,ui_color_ramp,ui_ruler,ui_paint}.{h,c}`, `web/ui_dom.js`, tests and UI picture tests.
+- **Watch out:** a step type decides itself how it is saved, with a version. A type that can't be saved ends the history there, instead of breaking it. The editor doesn't pay for branches it doesn't use.
+- **Done when:** a program is closed and opened, and undoes and redoes through two branches; the widgets work with mouse, finger and keyboard, on the GPU and in HTML, right to left too.
+
+### 15. A Small Paint App, to Decide About the Port
+After steps 10 and 11 and the paint surfaces.
+- **Scope:** `samples/app_paint/`: one canvas with zoom and turning, a few layers, a brush with pressure, an eraser, a fill, undo, and saving as a project and as PNG. Compared with My Touch on the same devices: delay from pen to picture, frame times with a large brush, memory per layer, start, size.
+- **Watch out:** no features beyond that; it is there to find what is missing. The web needs WebGPU here, while My Touch runs on WebGL2: note which browsers would be lost.
+- **Then:** the owner decides about the port. If yes, it gets its own roadmap, in the project of My Touch. Its commands come first: its example projects are scripts of commands, so the same scripts can run in both apps and their pictures be compared. Old projects are Godot files (`.tres`), so the Godot version should learn to save them in a neutral format.
+- **Done when:** it runs on the PC, the phone and in a browser, the numbers are in `apps-history.md`, and the decision is written down.
+
 ## Later / Backlog (Post-v1)
+
+- **Files of other paint apps:** opening and saving layers as PSD and OpenRaster.
 
 - **Multi-window pop-outs:** finishes [Several windows](roadmap-engine.md#several-windows) Part 5 on macOS, the only one left.
 - **Printing & PDF export:** generate/print clean vector PDFs directly from `UI_PAINT_LIST`.
@@ -118,4 +173,5 @@ Before step 4, whose sheets and transitions build on it, and before steps 14 and
 ## Decisions
 
 - **Full Telegram/Flutter-class app track** (owner, 2026-12-25): 2D-only lean app mode (`-Dapp-2d=true`), desktop OS shell integration, iOS `UIKit` backend, spring touch physics, optional `HarfBuzz`/`FriBidi` + color emoji, native HW video/camera, OS Keychain + encrypted KV + optional SQLite, deep links, and push hooks.
+- **Plan what a port of [My Touch](https://github.com/ywmaa/My-Touch) needs** (owner, 2026-12-27): steps 10 to 15, and paint surfaces in the [2D renderer](roadmap-2d.md). Whether it is ported is decided after step 15.
 - **Opt-in dependencies keep minimal apps tiny** (owner, 2026-12-25): core zero-dep `ywmaa_ui` stays default for lean apps and MCUs; HarfBuzz, video, camera, and SQLite are strictly opt-in flags.

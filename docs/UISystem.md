@@ -598,7 +598,7 @@ A docked tab dragged out of the main window becomes a window of the system, on L
 
 ## 8. Complex tools (reference target: My-Touch)
 
-[My-Touch](https://github.com/ywmaa/My-Touch) is the stress test: a painting app with dockable panels, a layer tree, a node graph, curve and gradient editors, colour pickers, rulers and touch/pen support. The system should be able to hold a UI like that. This needs the following beyond basic widgets.
+[My-Touch](https://github.com/ywmaa/My-Touch) is the stress test: a painting app with dockable panels, a layer tree, a node graph, curve and gradient editors, colour pickers, rulers and touch/pen support. The system should be able to hold a UI like that. This needs the following beyond basic widgets. What else a port needs is in [roadmap-apps.md](roadmap-apps.md) (steps 10 to 15) and [roadmap-2d.md](roadmap-2d.md) (step 9).
 
 ### Custom-drawn widgets
 - `UI_ROLE_CUSTOM` takes a `UI_PAINT` list: lines, beziers, filled shapes, gradients, images and text. It receives raw pointer events in local coordinates.

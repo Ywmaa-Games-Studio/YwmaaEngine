@@ -210,5 +210,6 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 
 ### Smaller, any time
 
+- Pens: guess where the pen will be when the picture is shown, for less visible delay in paint apps. Android and browsers have functions for it, elsewhere from the last samples. The guessed part is only shown, never kept.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, part 3 of [Several windows](roadmap-engine.md#several-windows).

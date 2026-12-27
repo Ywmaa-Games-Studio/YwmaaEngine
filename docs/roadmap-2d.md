@@ -86,7 +86,7 @@ Each step fits roughly one session.
 - **Done when:** Editing tiles rebuilds only the touched chunk with zero seams, Y-sorting interleaves characters behind/in front of walls cleanly, and merged Box2D v3 colliders match tile geometry.
 
 ### 4. Custom 2D Shaders, Blend Modes & 2D Post-Processing
-- **Scope:** Add user WGSL 2D shader hooks (dissolve, outline, water wave, palette swap, chromatic aberration, CRT), full blend modes (alpha, premultiplied, additive, multiply, screen), canvas modulate tinting, and optional 2D HDR glow/bloom.
+- **Scope:** Add user WGSL 2D shader hooks (dissolve, outline, water wave, palette swap, chromatic aberration, CRT), full blend modes (alpha, premultiplied, additive, subtract, multiply, screen, and replace, which overwrites), canvas modulate tinting, and optional 2D HDR glow/bloom.
 - **Files:** `engine/src/renderer/r2d/r2d_materials.{h,c}`, shader examples, tests.
 - **Done when:** Multiple custom 2D shaders and blend modes batch cleanly across Vulkan, WebGPU, and Web with documented mobile frame cost.
 
@@ -111,7 +111,26 @@ Each step fits roughly one session.
 - **Files:** `editor_lib/src/{panel_viewport_2d,panel_tilemap}.{h,c}`.
 - **Done when:** Users can paint a tilemap, place lights/occluders, drag sprites with 2D gizmos, undo/redo edits, and save canonical `.y_scene`/`.y_tilemap` files.
 
+### 9. Paint Surfaces: Textures That an App Draws Into
+After steps 1 and 2, and before step 3 if a paint app comes before 2D games. Needs the blend modes of step 4, which can be built here first. For [My Touch](https://github.com/ywmaa/My-Touch), and also for painting on terrain, masks and drawing in games.
+- **Scope:**
+  - **Surfaces:** a texture that keeps its content between frames. A program draws into it with its own WGSL shaders and any blend mode, reads other surfaces in them, and shows it in `RENDER_2D` and in `ui_image` / `ui_viewport`. Several draws into one surface in a frame, and two surfaces that take turns, for effects that read their own result (smudge, fill, liquify).
+  - **Blend modes per shader,** as a key in `.shadercfg`. Now both backends have only normal blending, fixed in `vulkan_pipeline.c` and `webgpu_backend.c`. Pixels in surfaces are premultiplied.
+  - **Reading back a rectangle** without waiting: a request and an event some frames later, several at once, also in browsers. Now there is only one pixel (`renderer_texture_read_pixel_begin`), or a whole texture while everything waits (`renderer_texture_read_data`).
+  - **Writing a rectangle,** for undo and loading. `renderer_texture_write_data` always writes the whole texture.
+  - **Formats:** `RGBA8`, `R8` for masks, and `RGBA16F`.
+- **Files:** `engine/src/renderer/r2d/r2d_surface.{h,c}`, `renderer_frontend.{h,c}`, `render_device.h`, `render_graph.h`, `shader_loader.c`, both backends, tests and picture tests.
+- **Watch out:**
+  - Surfaces hold work that isn't in any file. When the renderer is rebuilt or swapped, or an Android app was in the background, their content has to come back, so it has to be saved on the CPU in time.
+  - The render graph takes 32 passes and 64 resources per frame. Many layers with effects need more.
+  - Phones store and load the whole picture for each pass, so all dabs of a frame belong in one pass, limited to the changed rectangle.
+  - No compute shaders where drawing is enough, and no more than one surface in memory per layer.
+- **Done when:** a brush with 1,000 dabs per frame, an eraser and a fill draw the same into a 4096 × 4096 surface on Vulkan, WebGPU and in a browser; a rectangle is read back and written again exactly, without a long frame; `--stress-rebuild=2` and `--stress-swap=2` keep the content; times on the PC and the phone are noted.
+
 ## Later / Backlog (Post-v1)
+
+- **Tiled paint surfaces:** memory only where something is painted. A layer of 4096 × 4096 pixels takes 64 MB however little is on it. Also helps canvases larger than the largest texture.
+- **Exact colors:** 16 bits per channel from file to file, color profiles (ICC) in pictures and of screens, and screens with more colors than sRGB (Display P3).
 
 - **2D fluid / smoke compute simulation** feeding interactive fog/effects.
 - **Direct SVG importer** into `UI_PAINT_LIST` / tessellated `Mesh2D` via `ASSET_DOC`.
@@ -121,4 +140,5 @@ Each step fits roughly one session.
 
 - **Unified `RENDER_2D` sharing `RENDER_GRAPH` & `RENDER_DEVICE` with `ywmaa_ui`** (owner, 2026-12-25): one 2D GPU pipeline powers both 2D games and `-Dapp-2d=true` Cross-Platform Apps (backdrop blur, masks, vector paths, custom 2D shaders, video).
 - **Full Godot-grade 2D feature set** (owner, 2026-12-25): batched sprites/atlases/9-slice, chunked tilemaps with Box2D v3 merging, Y-sort/Z-layers, `Camera2D`/parallax/pixel-snap, normal-mapped 2D lighting + shadows, **2D Radiance Cascades GI**, 2D GPU particles, custom 2D shaders, and 2D↔3D `SubViewport` compositing.
+- **Paint surfaces belong to the 2D renderer** (owner, 2026-12-27): what a port of [My Touch](https://github.com/ywmaa/My-Touch) needs is planned here (step 9) and in [apps](roadmap-apps.md) (steps 10 to 15).
 - **Dedicated `docs/roadmap-2d.md`** (owner, 2026-12-25): cross-linked from `roadmap-engine.md`, `roadmap-renderer.md`, and `roadmap-apps.md`.

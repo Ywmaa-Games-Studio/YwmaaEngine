@@ -18,6 +18,8 @@ New here? Start with the [guide](../README.md).
 - [Collider](components/Collider.md): The shape that others bump into.
 - [TriggerArea](components/TriggerArea.md): Tells the game's code which bodies come in and go out, such as at a door or in water.
 - [CharacterController](components/CharacterController.md): Somebody who walks, such as a player or an enemy: up stairs and slopes, along walls and on moving platforms.
+- [AudioSource](components/AudioSource.md): A sound that comes from where the entity is, or music that is the same everywhere.
+- [AudioListener](components/AudioListener.md): Hears in place of the camera, such as a character that the camera looks at from far away.
 
 ## Functions and types
 
@@ -27,6 +29,7 @@ New here? Start with the [guide](../README.md).
 - [The running scene](scene-tree.md): Parents and children, and the numbers of the engine's components.
 - [Scene files](scene-files.md): Add scenes to the game while it runs, and what is in a `.y_scene` file.
 - [Physics](physics.md): What is in an area, what touches what, pushing bodies, and rays.
+- [Sound](sound.md): Play the sounds of entities, or one that belongs to none.
 - [The engine's components in code](components-in-code.md): The structs behind Transform, PointLight and the others.
 - [Input](input.md): Keys, mouse, touch, gamepads and headsets.
 - [Input actions](input-actions.md): Names such as "jump" in place of keys, which players can change.

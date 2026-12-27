@@ -8,7 +8,7 @@ How YwmaaEngine handles real-time audio across games, apps, VR, and web — comb
 
 ```text
 Authoring / Main / Game / Editor Thread
-  ├── YWORLD reflected components (AudioListener, AudioSource, AudioReverbZone via YPROPERTY_DESC)
+  ├── YWORLD reflected components (AudioListener, AudioSource; planned: AudioReverbZone)
   ├── Assets: decoded clips, streaming files (.wav/.ogg/.flac/.mp3), .y_audio_graph (ytext)
   ├── Editor Audio Patch Editor (existing ui_graph.c + live auditioning + peak/RMS meters)
   └── Lock-free SPSC command ring (yaudio_cmd_push — zero mutexes)
@@ -71,17 +71,18 @@ Named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) are designated sub-mix nod
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) and 2 (clips from files, in memory and streamed) are done, see [audio-history.md](audio-history.md).
+Each step fits roughly one session. Steps 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) and 2 (clips from files, in memory and streamed) are done, and so is the part of step 6 that games need first: `AudioSource` and `AudioListener` in scenes. See [audio-history.md](audio-history.md).
 
-**Where things are, for whoever does step 3** (2026-12-26):
+**Where things are, for whoever does step 3** (2026-12-27):
 
 - `engine/src/audio/yaudio.c` has the mixer: `block_mix` runs the commands and adds up all voices, `voice_mix` and `clip_mix` make the samples of one. The graph takes the place of the adding up and the master volume in `block_mix`. Blocks are at most `YAUDIO_BLOCK_FRAMES` (128) long, but can be shorter when the device asks for an odd number of frames.
 - `yaudio_internal.h` has the context that the files share. The owner's thread and the audio thread have separate parts in it. A voice's `START` shows how to hand over something larger than a command: write it beside the ring, then send the command, and don't touch it until the audio thread says it is done. A graph can be swapped and given back the same way.
 - `RAMP` is what keeps changes from clicking. Bus volumes, mute and solo can use it as they are.
+- [scene_audio.h](../engine/src/scene/scene_audio.h) turns the components into voices, once per frame. It works out volume and side itself and sends both in one command (`yaudio_voice_place_set`), which the mixer spreads over the length of the frame. Buses only need a name in `AudioSource` and in the voice's description.
 - Meters: only `YAUDIO_STATS` exists so far, read through atomics. The event ring only carries the end of voices.
 - Tests: `test/src/audio/yaudio_tests.c`, run by `zig build test-audio` in seconds, once without and once with worker threads. `jobs_wait` and `render_waiting` make streams predictable. New source files also go into the list of `addAudioProgram` in `build.zig`.
 - To check a device without making noise, play into a PulseAudio server of your own with a null sink and record its monitor. Blocking PulseAudio isn't enough: miniaudio goes on to ALSA, which is heard.
-- Not tried yet: listening on Windows, Android and Quest, the click that browsers want before the first sound, and the output closing in the background on Android.
+- Not tried yet: listening on Windows, Android and Quest (`--character-course` has sounds on moving platforms, and shows whether turning the head is heard), the click that browsers want before the first sound, and the output closing in the background on Android.
 
 ### 3. Lock-Free DSP Node Graph Engine (`YAUDIO_GRAPH`) & Named Mixer Buses
 - **Scope:** Implement the fixed-block (64/128-frame) DSP graph runtime: node registration/vtable, Kahn topological compiler with cycle detection, flat execution buffer pool, atomic zero-click graph swap with deferred main-thread retirement, named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) with mute/solo/gain, live peak/RMS meters, and a custom DSP callback node.
@@ -104,11 +105,12 @@ Each step fits roughly one session. Steps 1 (the core, offline mixing, devices t
 - **Watch out:** Keep color-coded sockets clear (audio stream vs. control rate vs. trigger/gate) and prevent editing from allocating on the audio thread.
 - **Done when:** Users can wire an oscillator → ADSR → filter → reverb → `Master` graph visually, hear it live while tweaking knobs, undo/redo edits, and save/reload byte-identical `.y_audio_graph` files.
 
-### 6. 3D Spatial Audio & `YWORLD` ECS Components
-- **Scope:** Add the core 3D spatializer node (inverse/linear/exponential attenuation, stereo pan, directional cones, Doppler shift, listener velocity) and reflected `AudioListener`, `AudioSource`, and `AudioReverbZone` components (`YPROPERTY_DESC`) synced cleanly from `YWORLD`. Add Editor debug-line gizmos for attenuation radii and cones.
-- **Files:** `engine/src/audio/{yaudio_spatial,audio_components}.{h,c}`, tests in `test/src/audio/`.
-- **Watch out:** Smooth listener/source position deltas per block to avoid zipper noise during fast camera moves or VR head rotation.
-- **Done when:** Moving sources around a listener pans/attenuates smoothly with Doppler and zone reverb transitions, saves/loads in `.y_scene`, and runs with zero per-frame allocations.
+### 6. More for Sounds in Scenes
+- **Done:** `AudioSource` and `AudioListener`, distance, sides, and the editor's lines for both distances ([audio-history.md](audio-history.md)).
+- **Scope:** Directional cones, Doppler shift with the speed of source and listener, and an `AudioReverbZone` component, which needs the effects of step 4. Editor lines for cones and zones. Playing a sound in the editor without starting the game.
+- **Files:** `engine/src/scene/scene_audio.{h,c}`, `builtin_components.{h,c}`, tests in `test/src/scene/scene_audio_tests.c`.
+- **Watch out:** Something that is placed anew (a teleport) isn't fast, and must not be heard as Doppler.
+- **Done when:** A passing source changes its pitch smoothly, walking into a zone brings its reverb in without a click, both are saved in `.y_scene`, and a frame allocates nothing.
 
 ### 7. Optional VR HRTF Binaural Spatializer Plugin
 - **Scope:** Add an optional `YAUDIO_HRTF_PLUGIN` interface and binaural HRTF node (e.g., compact KEMAR/SOFA table or optional Steam Audio backend) that drops straight into `YAUDIO_GRAPH`, with an A/B toggle against the stereo panner and Quest 3S CPU profiling.

@@ -28,6 +28,11 @@ static ASSET_ID asset_find(const char* folder, const char* name, const char* con
     return ASSET_ID_NONE;
 }
 
+ASSET_ID game_world_sound_find(const char* name) {
+    static const char* const extensions[] = {".wav"};
+    return asset_find("sounds", name, extensions, 1);
+}
+
 static ASSET_ID model_find(const char* name) {
     static const char* const extensions[] = {".obj", ".glb", ".gltf"};
     return asset_find("models", name, extensions, 3);
@@ -77,6 +82,8 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     string_format(path, "res://scenes/%s.y_scene", scene_name);
     const ENTITY_HANDLE scene = scene_file_load(world->tree, path, ENTITY_HANDLE_INVALID);
     if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree, .before_step = character_course_step, .user_data = state});
+    // Only those who have an AudioSource need it, so without memory for it the scene is silent.
+    if (world->physics) world->audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = world->tree, .camera = state->world_camera});
     if (!world->physics) {
         scene_tree_destroy(world->tree);
         world->tree = 0;
@@ -183,6 +190,7 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
     game_editor_scene_detach(state);
+    scene_audio_destroy(state->world.audio);
     scene_physics_destroy(state->world.physics);
     scene_tree_destroy(state->world.tree);
     render_scene_unload_world(state->scene);  // Nothing is drawn without a world.
@@ -343,4 +351,5 @@ void game_world_update(TESTBED_GAME_STATE* state, f32 delta_time) {
     scene_physics_update(state->world.physics, delta_time);
     scene_tree_update(state->world.tree);
     if (has_course) character_course_look(state, delta_time);
+    scene_audio_update(state->world.audio, delta_time);
 }

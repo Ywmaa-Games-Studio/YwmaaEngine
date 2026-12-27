@@ -39,6 +39,11 @@ YAPI b8 yaudio_voice_play(YAUDIO_CONTEXT* context, const YAUDIO_VOICE_DESC* desc
 YAPI b8 yaudio_voice_stop(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice);
 YAPI b8 yaudio_voice_gain_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 gain);
 YAPI b8 yaudio_voice_pan_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 pan);
+/**
+ * @brief Volume and pan together, which are there after `seconds`, in a straight line. For what moves: with the time until the next
+ * call, it is heard without steps.
+ */
+YAPI b8 yaudio_voice_place_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 gain, f32 pan, f32 seconds);
 YAPI b8 yaudio_voice_frequency_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 frequency);
 /** @brief Only for clips, from YAUDIO_PITCH_MIN to YAUDIO_PITCH_MAX. */
 YAPI b8 yaudio_voice_pitch_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 pitch);

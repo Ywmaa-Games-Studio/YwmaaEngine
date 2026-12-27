@@ -68,6 +68,9 @@ typedef struct SCENE_TREE {
     COMPONENT_ID moved;   // A sparse tag: as dirty, but the physics know of it.
     struct SCENE_PHYSICS* physics;
     COMPONENT_ID character_controller;
+    COMPONENT_ID audio_source;
+    COMPONENT_ID audio_listener;
+    COMPONENT_ID audio_seen;  // For scene_audio.h: a sparse tag for each AudioSource that it knows.
 } SCENE_TREE;
 
 /** @brief 0 if there is no memory. */

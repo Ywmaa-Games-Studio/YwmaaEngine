@@ -47,3 +47,34 @@ Finished steps of the audio engine. For what comes next, see [roadmap-audio.md](
 | Windows, Android | They build. Not listened to yet |
 
 **Known limits:** OGG files stay in memory, compressed, while they play, once per voice. Jumping far into a long MP3 decodes everything before it, on the worker. A streamed voice that is told to stop looping in its last second may go round once more. Closing the output in the background on Android isn't tried yet, because the program still ends there when it loses its window. `ASSET_MEMORY_FOOTPRINT` doesn't exist yet, so the sizes are only in `yaudio_clip_info`.
+
+## Part of step 6: sounds in scenes (2026-12-27)
+
+- **Components:** `AudioSource` (`sound`, `volume`, `pitch`, `is_looping`, `plays_at_start`, `is_3d`, `falloff`, `min_distance`, `max_distance`, `max_voices`) and `AudioListener` (`is_active`), edited in the Inspector and saved in `.y_scene`.
+- **Playing ([scene_audio.h](../engine/src/scene/scene_audio.h)):** Beside a scene tree, as `scene_physics.h` is. `GAME.audio` gives it to scripts: play, stop, pause, and `scene_audio_play_once` for a sound without an entity, such as an explosion. The output is opened when something is heard for the first time.
+- **More sources than voices:** Each source keeps its own time, and only those that can be heard have a voice of the mixer. If there are too many, the loudest go first, and those that aren't 3D before all others. One that has a voice keeps it until another is 25% louder, so two of the same loudness don't take turns.
+- **Volume and side:** Full volume up to `min_distance`, then half as loud at twice the distance, to nothing at `max_distance` (or evenly, with `linear`). One ear always hears at least a little. The mixer moves both evenly over the length of the frame (`yaudio_voice_place_set`), and mixes stereo files to one channel for 3D.
+- **VR:** The head listens, placed as the eyes are.
+- **Editor:** "Sound" in the menu for new entities, a speaker in the Scene Tree and the Viewport, and both distances as lines around what is selected.
+
+**Compared with Unity and Godot:**
+
+| | Unity | Godot | Here |
+|---|---|---|---|
+| Who listens | An `AudioListener`, which has to be there | The camera, unless there is an `AudioListener3D` | As Godot |
+| 3D or not | One component with a `spatialBlend` | Three nodes: plain, 2D and 3D | One component with `is_3d` |
+| Overlapping itself | `PlayOneShot`, without a limit | `max_polyphony` | `max_voices`, as Godot |
+| A sound without an entity | `PlayClipAtPoint` makes an object | Needs a node | `scene_audio_play_once` makes nothing |
+
+**Checked (2026-12-27):**
+
+| What | Result |
+|---|---|
+| Unit tests of scenes with sound, mixed into memory | 6 new ones: distance and sides, starting and stopping, overlapping, more sources than voices, the listener, and a scene file |
+| The mixer | One new test: volume and side move without steps |
+| Linux, `--character-course`, recorded from a silent output | The hum gets louder on the way to the platforms, from about 60 to 750, and changes sides as they move. Each jump is heard |
+| `ywmaa --run` of a project with a sound 2 m to the right | 13 times as loud on the right |
+| `scene_audio_update` on a PC, all in range | 0.01 ms per frame with 100 sources, 0.09 ms with 1,000, 1.1 ms with 10,000. Mixing 64 voices takes 0.4 ms per frame, on the audio thread |
+| Windows, web, Android and Quest | They build. Not listened to yet |
+
+**Known limits:** No cones, Doppler, reverb zones or buses yet ([roadmap-audio.md](roadmap-audio.md)). Only left and right can be told apart, not above, below or behind. Every source is updated on the main thread, so 10,000 would be worth spreading out. A sound stays loaded until its scene tree ends. The editor doesn't play sounds itself, only the started game does.

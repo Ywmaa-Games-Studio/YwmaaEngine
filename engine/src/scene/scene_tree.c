@@ -617,13 +617,16 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(collider, "Collider", COLLIDER_COMP, .description = YHELP("The shape that others bump into. It belongs to the nearest RigidBody or TriggerArea on the entity or above it. Without one, it stands still, such as a floor or a wall."), .properties = builtin_properties.collider, .drop = component_changed, .changed = component_changed);
     REGISTER(trigger_area, "TriggerArea", TRIGGER_AREA_COMP, .description = YHELP("Tells the game's code which bodies come in and go out, such as at a door or in water. It needs a Collider for its shape, but nothing bumps into it."), .properties = builtin_properties.trigger_area, .drop = component_changed, .changed = component_changed);
     REGISTER(character_controller, "CharacterController", CHARACTER_CONTROLLER_COMP, .description = YHELP("Somebody who walks, such as a player or an enemy: up stairs and slopes, along walls and on moving platforms. The game's code says how fast. It needs a Transform, and no RigidBody or Collider: its shape is a capsule."), .properties = builtin_properties.character_controller, .drop = component_changed, .changed = component_changed);
+    REGISTER(audio_source, "AudioSource", AUDIO_SOURCE_COMP, .description = YHELP("A sound that comes from where the entity is, or music that is the same everywhere. It plays at the start, or when the game's code says so. The camera hears it, or an AudioListener."), .properties = builtin_properties.audio_source);
+    REGISTER(audio_listener, "AudioListener", AUDIO_LISTENER_COMP, .description = YHELP("Hears in place of the camera, such as a character that the camera looks at from far away. A scene without one is fine: then the camera hears."), .properties = builtin_properties.audio_listener);
     REGISTER(drawn_transform, "DrawnTransform", TRANSFORM_COMP, .drop = component_changed);
     REGISTER(physics_body, "PhysicsBody", PHYSICS_LINK_COMP);
     REGISTER(physics_collider, "PhysicsCollider", PHYSICS_LINK_COMP);
 #undef REGISTER
     tree->unseen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Unseen));
     tree->moved = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Moved));
-    if (!tree->unseen || !tree->moved) return false;
+    tree->audio_seen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(AudioSeen));
+    if (!tree->unseen || !tree->moved || !tree->audio_seen) return false;
     return true;
 }
 

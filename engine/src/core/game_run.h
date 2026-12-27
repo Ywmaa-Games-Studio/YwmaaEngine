@@ -14,8 +14,10 @@
 //    game->fixed_schedule for these two stages, the bodies move, and then its other systems.
 // 3. The systems up to STAGE_TRANSFORM. Everything that moved is brought to where it is drawn.
 // 4. The systems of the last stages.
+// 5. Sounds, from where everything is now.
 
 #include "core/game_lib.h"
+#include "scene/scene_audio.h"
 #include "scene/scene_physics.h"
 
 typedef struct GAME_RUN_CONFIG {
@@ -28,6 +30,8 @@ typedef struct GAME_RUN_CONFIG {
     struct Camera* camera;
     /** @brief Optional: gravity, steps_per_second, max_bodies and single_threaded. The rest is filled in. */
     SCENE_PHYSICS_CONFIG physics;
+    /** @brief As in SCENE_AUDIO_CONFIG. */
+    b8 leaves_audio_output_closed;
 } GAME_RUN_CONFIG;
 
 typedef struct GAME_RUN {

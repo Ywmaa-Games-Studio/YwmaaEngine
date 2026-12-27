@@ -3,6 +3,7 @@
 // low beam, boxes to push, and platforms that move, turn and lift. With --character-course, on the desktop, on a phone and in VR.
 
 #include <defines.h>
+#include <scene/scene_audio.h>
 #include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
 
@@ -21,6 +22,7 @@ typedef struct CHARACTER_COURSE {
     f32 camera_yaw;  // as it was after the last frame
     f32 eye_height;
     b8 had_jump;  // since it stood on something
+    AUDIO_SOURCE_COMP jump_sound;
 } CHARACTER_COURSE;
 
 /** @brief Adds everything to a loaded world, and puts the camera into the character's head. */

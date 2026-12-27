@@ -8,6 +8,7 @@
 static void clear(GAME_RUN* run) {
     if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
     if (run->game.fixed_schedule) plugin_schedule_destroy(run->game.fixed_schedule);
+    scene_audio_destroy(run->game.audio);
     scene_physics_destroy(run->game.physics);
     if (run->game.tree) scene_tree_destroy(run->game.tree);
     *run = (GAME_RUN){0};
@@ -56,8 +57,9 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     physics.after_step = step_end;
     physics.user_data = run;
     if (game->tree) game->physics = scene_physics_create(&physics);
+    if (game->tree) game->audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = game->tree, .camera = config->camera, .leaves_output_closed = config->leaves_audio_output_closed});
     const char* problem = 0;
-    if (!game->physics || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
+    if (!game->physics || !game->audio || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
     // First, so that the scene's components have their types.
     else if (run->library->types_register && !run->library->types_register(game->tree->world)) problem = "its library couldn't register its component types";
     if (!problem) {
@@ -87,6 +89,7 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
     scene_tree_update(game->tree);
     stages_run(game, game->schedule, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
+    scene_audio_update(game->audio, delta_time);
     ++game->frame;
 }
 

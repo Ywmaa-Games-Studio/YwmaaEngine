@@ -18,8 +18,9 @@ Read it in this order the first time. Each page has a whole program that you can
 5. [Scenes and entities](scenes.md): find, make and remove entities while the game runs.
 6. [Physics](physics.md): things that fall and bump into each other, and areas.
 7. [Characters](characters.md): a player that walks, jumps and crouches.
-8. [Systems on several cores](systems.md): for games with thousands of things.
-9. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
+8. [Sound](sound.md): music, and sounds that come from where things are.
+9. [Systems on several cores](systems.md): for games with thousands of things.
+10. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
 
 [The same in Zig](zig.md): everything above works in Zig too.
 

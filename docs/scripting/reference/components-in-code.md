@@ -304,6 +304,56 @@ typedef struct CHARACTER_CONTROLLER_COMP {
 
 "CharacterController": somebody who walks: a player, an enemy. The game writes `velocity`, and each step moves it by that: up slopes and steps, along walls, and with the platform it stands on. Its shape is an upright capsule, whose lowest point is where the entity is. It needs a Transform, and neither a RigidBody nor a Collider. It grows with the entity's scale: the height by Y, and the radius by the larger one of X and Z. Everything here can be changed at any time, without `tree->dirty`.
 
+## Sound (scene/scene_audio.h)
+
+### E_AUDIO_FALLOFF
+
+```c
+typedef enum E_AUDIO_FALLOFF {
+    AUDIO_FALLOFF_NATURAL,  // Half as loud at twice the distance.
+    AUDIO_FALLOFF_LINEAR,   // Evenly, from min_distance to max_distance.
+} E_AUDIO_FALLOFF;
+```
+
+### AUDIO_SOURCE_COMP
+
+```c
+typedef struct AUDIO_SOURCE_COMP {
+    // A .wav, .flac, .ogg or .mp3 file.
+    ASSET_ID sound;
+    // 1: as in the file. 0: silent, and the time goes on.
+    f32 volume;
+    // 2: an octave higher, in half the time. From 1/16 to 8.
+    f32 pitch;
+    // From the beginning again after the end.
+    b8 is_looping;
+    // When the game starts, or when the entity is made.
+    b8 plays_at_start;
+    // Quieter when it is farther away, and from the side where it is. Without it, or without a Transform, it is the same everywhere.
+    b8 is_3d;
+    E_AUDIO_FALLOFF falloff;
+    // In meters. Up to here it has its full volume.
+    f32 min_distance;
+    // In meters. From here on it isn't heard, and costs next to nothing. 0: it is never too far.
+    f32 max_distance;
+    // How many of it can be heard at once if it is played again before it ends. 1: it begins again.
+    u32 max_voices;
+} AUDIO_SOURCE_COMP;
+```
+
+"AudioSource": a sound that is heard from where the entity is, or everywhere, such as music. It plays at the start, or when the game says [`scene_audio_play`](sound.md#scene_audio_play). Everything here but `sound` can be changed while it plays, without `tree->dirty`.
+
+### AUDIO_LISTENER_COMP
+
+```c
+typedef struct AUDIO_LISTENER_COMP {
+    // If several are active, one is used until it isn't anymore.
+    b8 is_active;
+} AUDIO_LISTENER_COMP;
+```
+
+"AudioListener": hears in place of the camera, such as a character that the camera looks at from far away. Its right ear is at the entity's +X side. It needs a Transform.
+
 ### TRANSFORM_COMP_DEFAULT
 
 ```c
@@ -346,6 +396,18 @@ What the components have when they are added without a value, and what files lea
 
 ```c
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})
+```
+
+### AUDIO_SOURCE_COMP_DEFAULT
+
+```c
+#define AUDIO_SOURCE_COMP_DEFAULT ((AUDIO_SOURCE_COMP){.volume = 1.0f, .pitch = 1.0f, .is_3d = true, .min_distance = 1.0f, .max_distance = 50.0f, .max_voices = 1})
+```
+
+### AUDIO_LISTENER_COMP_DEFAULT
+
+```c
+#define AUDIO_LISTENER_COMP_DEFAULT ((AUDIO_LISTENER_COMP){.is_active = true})
 ```
 
 ### CHARACTER_CONTROLLER_COMP_DEFAULT

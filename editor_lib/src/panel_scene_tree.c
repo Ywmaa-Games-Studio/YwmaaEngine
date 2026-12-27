@@ -210,6 +210,7 @@ static const char* const preset_names[EDITOR_PRESET_COUNT] = {
     "Directional Light",
     "Point Light",
     "Camera",
+    "Sound",
 };
 
 static const char* const preset_undo_labels[EDITOR_PRESET_COUNT] = {
@@ -218,6 +219,7 @@ static const char* const preset_undo_labels[EDITOR_PRESET_COUNT] = {
     "Create Directional Light",
     "Create Point Light",
     "Create Camera",
+    "Create Sound",
 };
 
 ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET preset, ENTITY_HANDLE parent) {
@@ -248,6 +250,7 @@ ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET pres
         case EDITOR_PRESET_DIR_LIGHT: values[count++] = (COMPONENT_VALUE){tree->directional_light, &dir_light}; break;
         case EDITOR_PRESET_POINT_LIGHT: values[count++] = (COMPONENT_VALUE){tree->point_light, &point_light}; break;
         case EDITOR_PRESET_CAMERA: values[count++] = (COMPONENT_VALUE){tree->camera, &camera}; break;
+        case EDITOR_PRESET_SOUND: values[count++] = (COMPONENT_VALUE){tree->audio_source, 0}; break;
         default: break;
     }
 
@@ -523,6 +526,7 @@ static const char* entity_icon(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     if (yworld_has(world, entity, tree->point_light)) return UI_ICON_LIGHTBULB;
     if (yworld_has(world, entity, tree->mesh_instance)) return UI_ICON_BOX;
     if (yworld_has(world, entity, tree->sky)) return UI_ICON_CLOUD_SUN;
+    if (yworld_has(world, entity, tree->audio_source)) return UI_ICON_VOLUME_2;
     return UI_ICON_CIRCLE_DOT;
 }
 
@@ -533,6 +537,7 @@ static void preset_menu_items_build(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE
         else if (i == EDITOR_PRESET_DIR_LIGHT) icon = UI_ICON_SUN;
         else if (i == EDITOR_PRESET_POINT_LIGHT) icon = UI_ICON_LIGHTBULB;
         else if (i == EDITOR_PRESET_CAMERA) icon = UI_ICON_CAMERA;
+        else if (i == EDITOR_PRESET_SOUND) icon = UI_ICON_VOLUME_2;
         if (ui_menu_item_ex(preset_names[i], &(UI_MENU_ITEM_CONFIG){.icon = icon})) {
             state->pending_spawn = true;
             state->pending_preset = (E_EDITOR_PRESET)i;

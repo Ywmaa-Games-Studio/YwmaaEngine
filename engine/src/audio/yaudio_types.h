@@ -72,6 +72,8 @@ typedef struct YAUDIO_VOICE_DESC {
     f32 gain;
     /** @brief -1 is left, 0 the middle, 1 right. Stereo clips get quieter on the other side. Ignored with one channel. */
     f32 pan;
+    /** @brief Clips: a stereo one is mixed to one channel first, so that `pan` moves all of it, such as for a thing in the world. */
+    b8 is_mono;
     /** @brief The voice ends by itself after this many frames, faded out. 0: it plays until it is stopped. */
     u64 duration_frames;
 } YAUDIO_VOICE_DESC;
@@ -84,4 +86,9 @@ typedef struct YAUDIO_STATS {
     u32 commands_dropped;
     /** @brief How often a streamed voice had to wait for its file, so far. */
     u32 stream_gaps;
+    /** @brief YAUDIO_CONFIG.max_voices. */
+    u32 voices_max;
+    /** @brief Voices that play streamed clips, and how many there can be. */
+    u32 streams_used;
+    u32 streams_max;
 } YAUDIO_STATS;

@@ -4,11 +4,10 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
-1. [Audio](roadmap-audio.md): only sources and a listener in scenes, from step 6, without waiting for steps 3 to 5
-2. [Animation](roadmap-animation.md) steps 1 to 3
-3. A small, complete game made only in the editor, to see what is missing
-4. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
-5. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
+1. [Animation](roadmap-animation.md) steps 1 to 3
+2. A small, complete game made only in the editor, to see what is missing
+3. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
+4. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
 
 YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come first.
 
@@ -33,10 +32,9 @@ Started: Jolt runs behind the C interface, with all shapes, layers, rays, sweeps
 
 ### Audio
 
-Started: sounds and music from files play on every platform, with volume, pitch and many at once ([audio-history.md](audio-history.md)). Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
+Started: sounds and music from files play on every platform, with volume, pitch and many at once, and from places in a scene ([audio-history.md](audio-history.md)). Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
 
-- Playing sounds and music on every platform, with volume, pitch and many sounds at once **(G)**
-- Sounds in 3D space, which VR needs most **(G)**; mixing groups and effects **(G)**
+- Hearing above, below and behind in VR **(G)**; mixing groups and effects **(G)**
 - Recording from a microphone, and text to speech **(G)**
 - *Plan around:* a mixer on its own thread that never waits or allocates, and the output of each platform (PipeWire/ALSA, WASAPI, CoreAudio, AAudio, Web Audio)
 

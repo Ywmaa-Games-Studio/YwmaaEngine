@@ -112,7 +112,20 @@ b8 character_course_build(TESTBED_GAME_STATE* state) {
         RIGID_BODY_COMP body = RIGID_BODY_COMP_DEFAULT;
         body.type = RIGID_BODY_KINEMATIC;
         yworld_add(tree->world, course->platforms[i], tree->rigid_body, &body);
+        // Each with a tone of its own, to hear where they are.
+        AUDIO_SOURCE_COMP hum = AUDIO_SOURCE_COMP_DEFAULT;
+        hum.sound = game_world_sound_find("hum");
+        hum.pitch = 1.0f + (f32)i * 0.25f;
+        hum.volume = 0.6f;
+        hum.is_looping = hum.plays_at_start = true;
+        hum.min_distance = 1.5f;
+        hum.max_distance = 25.0f;
+        yworld_add(tree->world, course->platforms[i], tree->audio_source, &hum);
     }
+    course->jump_sound = AUDIO_SOURCE_COMP_DEFAULT;
+    course->jump_sound.sound = game_world_sound_find("jump");
+    course->jump_sound.is_3d = false;
+    course->jump_sound.volume = 0.5f;
 
     TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
     place.position = start_position;
@@ -196,6 +209,7 @@ void character_course_step(SCENE_PHYSICS* physics, void* user_data) {
     if (course->wants_jump && !course->had_jump && (hero->is_on_ground || hero->air_time < COYOTE_SECONDS)) {
         hero->velocity.y = JUMP_SPEED;
         course->had_jump = true;
+        scene_audio_play_once(state->world.audio, &course->jump_sound, place->position);
     }
     course->wants_jump = false;
 }

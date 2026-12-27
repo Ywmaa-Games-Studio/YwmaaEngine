@@ -3,6 +3,8 @@
 #include "docs_tests.h"
 #include "../src/expect.h"
 
+#include <audio/audio_system.h>
+#include <core/console.h>
 #include <core/event.h>
 #include <core/game_lib.h>
 #include <core/game_run.h>
@@ -12,10 +14,13 @@
 #include <io/filesystem.h>
 #include <io/vfs.h>
 #include <renderer/debug_lines.h>
+#include <scene/scene_audio.h>
 #include <scene/scene_tree.h>
 #include <stdio.h>
 #include <string.h>
+#include <systems/asset_system.h>
 #include <systems/job_system.h>
+#include <systems/resource_system.h>
 
 #ifndef YPHYSICS_NONE
 #include <core/plugin_loader.h>
@@ -75,7 +80,7 @@ static b8 play(PLAYED* played, const char* library, const char* scene) {
         return false;
     }
     return docs_file_write("res://scenes/main.y_scene", scene) &&
-           game_run_start(&played->run, &(GAME_RUN_CONFIG){.scene_path = "res://scenes/main.y_scene", .library = &played->library.functions});
+           game_run_start(&played->run, &(GAME_RUN_CONFIG){.scene_path = "res://scenes/main.y_scene", .library = &played->library.functions, .leaves_audio_output_closed = true});
 }
 
 static void frames(PLAYED* played, u32 count) {
@@ -299,6 +304,113 @@ static u8 characters(const char* library) {
     return true;
 }
 
+#ifdef YAUDIO_MINIAUDIO
+static void* system_start(b8 (*init)(u64*, void*, void*), void* config) {
+    u64 size = 0;
+    init(&size, 0, config);
+    void* state = yallocate_aligned(size ? size : 1, 64, MEMORY_TAG_ENGINE);
+    yzero_memory(state, size);
+    return init(&size, state, config) ? state : 0;
+}
+
+// The volume on both sides at the end of the next frame. The files have the same value everywhere.
+static Vector2 frame_hear(PLAYED* played) {
+    static f32 samples[4800 * 2];
+    frames(played, 1);
+    yaudio_render_frames(audio_system_context(), samples, 4800);
+    audio_system_update(false);
+    return (Vector2){samples[9598], samples[9599]};
+}
+
+static b8 is_heard(Vector2 heard, f32 left, f32 right) {
+    if (yabs(heard.x - left) < 0.002f && yabs(heard.y - right) < 0.002f) return true;
+    PRINT_ERROR("Heard %f %f instead of %f %f.", (f64)heard.x, (f64)heard.y, (f64)left, (f64)right);
+    return false;
+}
+
+static b8 sound_check(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library,
+        "!version = 1\n\n[ext_resource]\n"
+        "1 = { id = \"66666666-0000-4000-8000-000000000001\", path = \"res://sounds/1.wav\" }\n"
+        "2 = { id = \"66666666-0000-4000-8000-000000000002\", path = \"res://sounds/2.wav\" }\n"
+        "3 = { id = \"66666666-0000-4000-8000-000000000003\", path = \"res://sounds/3.wav\" }\n\n"
+        "[entity id=\"1\" name=\"main\"]\n\n"
+        "[entity id=\"2\" name=\"Music\" parent=\"1\"]\nTransform = {}\nAudioSource = { is_3d = false, is_looping = true, plays_at_start = true, sound = @ext(1) }\n\n"
+        "[entity id=\"3\" name=\"Waterfall\" parent=\"1\"]\nTransform = { position = [5.0, 0.0, 0.0] }\nAudioSource = { falloff = \"linear\", is_looping = true, max_distance = 9.0, plays_at_start = true, sound = @ext(2), volume = 0.5 }\n\n"
+        "[entity id=\"4\" name=\"Bell\" parent=\"1\"]\nTransform = {}\nAudioSource = { sound = @ext(3) }\n\n"
+        "[entity id=\"5\" name=\"Coin\" parent=\"1\"]\nTransform = {}\nAudioSource = { sound = @ext(3) }\n"));
+    frame_hear(&played);
+    job_system_drain();
+    asset_system_update();
+    frame_hear(&played);
+    // 0.1 each. The waterfall has half of that, and the distance leaves half again.
+    const f32 half = 0.0707107f, left = 0.025f * 0.0784591f, right = 0.025f * 0.9969173f;
+    expect_to_be_true(is_heard(frame_hear(&played), half + left, half + right));
+    docs_key_press_later(KEY_M, 0);
+    frame_hear(&played);
+    expect_to_be_true(is_heard(frame_hear(&played), left, right));
+    docs_key_press_later(KEY_SPACE, 0);
+    expect_to_be_true(is_heard(frame_hear(&played), half + left, half + right));
+    for (u32 i = 0; i < 3; ++i) frame_hear(&played);
+    expect_to_be_true(is_heard(frame_hear(&played), left, right));
+    docs_key_press_later(KEY_C, 0);
+    expect_to_be_true(is_heard(frame_hear(&played), half + left, half + right) && !entity_handle_is_valid(entity_get(&played, "Coin")));
+    docs_key_press_later(KEY_C, 0);
+    for (u32 i = 0; i < 3; ++i) frame_hear(&played);
+    expect_to_be_true(is_heard(frame_hear(&played), left, right));
+    input_process_key(KEY_DOWN, true);
+    for (u32 i = 0; i < 7; ++i) frame_hear(&played);
+    input_process_key(KEY_DOWN, false);
+    expect_to_be_true(is_heard(frame_hear(&played), 0.0f, 0.0f));
+    docs_key_press_later(KEY_M, 0);
+    frame_hear(&played);
+    expect_to_be_true(is_heard(frame_hear(&played), half, half));
+    end(&played);
+    return true;
+}
+#endif
+
+static u8 sound(const char* library) {
+#ifndef YAUDIO_MINIAUDIO
+    (void)library;  // Nothing reads the files.
+    return true;
+#else
+    // Files with 0.1 everywhere, for 0.2 s.
+    for (u32 i = 0; i < 3; ++i) {
+        struct {
+            u32 header[11];
+            i16 samples[9600];
+        } wav = {{0x46464952, 36 + 19200, 0x45564157, 0x20746D66, 16, 0x00010001, 48000, 96000, 0x00100002, 0x61746164, 19200}, {0}};
+        for (u32 k = 0; k < 9600; ++k) wav.samples[k] = 3277;
+        char path[128], text[96];
+        snprintf(path, sizeof(path), FOLDER "/assets/sounds/%u.wav", i + 1);
+        filesystem_create_parent_folders(path);
+        expect_to_be_true(filesystem_write_file(path, &wav, sizeof(wav)));
+        snprintf(path, sizeof(path), FOLDER "/assets/sounds/%u.wav.import", i + 1);
+        snprintf(text, sizeof(text), "!version = 1\nid = \"66666666-0000-4000-8000-00000000000%u\"\n", i + 1);
+        expect_to_be_true(docs_file_write(path, text));
+    }
+    vfs_mount("cache", FOLDER "/cache", false);
+    void* console = system_start(console_init, 0);
+    void* events = system_start(event_system_init, 0);
+    void* resources = system_start(resource_system_init, &(RESOURCE_SYSTEM_CONFIG){.max_loader_count = 16, .asset_base_path = FOLDER "/assets"});
+    void* assets = system_start(asset_system_init, 0);
+    void* audio = system_start(audio_system_init, 0);
+    const b8 ok = console && events && resources && assets && audio && sound_check(library);
+    job_system_drain();
+    asset_system_shutdown(assets);
+    audio_system_shutdown(audio);
+    resource_system_shutdown(resources);
+    event_system_shutdown(events);
+    console_shutdown(console);
+    void* const states[] = {console, events, resources, assets, audio};
+    for (u32 i = 0; i < 5; ++i) yfree(states[i]);
+    vfs_unmount("cache");
+    return vfs_mount("res", FOLDER "/assets", false) && ok;
+#endif
+}
+
 static u8 systems(const char* library) {
     PLAYED played;
     expect_to_be_true(play(&played, library, SPINNERS "HEALTH = { now = 90.0 }\nDRIFT = {}\n"));
@@ -339,7 +451,7 @@ static const struct {
     u8 (*run)(const char* library);
 } pages[] = {
     {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
-    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
 

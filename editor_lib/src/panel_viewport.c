@@ -257,13 +257,15 @@ static void camera_drag(PANEL_VIEWPORT_STATE* state, f32 seconds) {
 //END Camera
 
 //START Signs
-typedef enum E_SIGN { SIGN_NONE = 0, SIGN_SUN, SIGN_LAMP, SIGN_CAMERA } E_SIGN;
+typedef enum E_SIGN { SIGN_NONE = 0, SIGN_SUN, SIGN_LAMP, SIGN_CAMERA, SIGN_SOUND, SIGN_COUNT } E_SIGN;
 
 // Which one an entity has, because nothing else shows where it is.
 static E_SIGN sign_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     if (yworld_has(tree->world, entity, tree->directional_light)) return SIGN_SUN;
     if (yworld_has(tree->world, entity, tree->point_light)) return SIGN_LAMP;
-    return yworld_has(tree->world, entity, tree->camera) ? SIGN_CAMERA : SIGN_NONE;
+    if (yworld_has(tree->world, entity, tree->camera)) return SIGN_CAMERA;
+    // A model that makes a sound can be seen.
+    return yworld_has(tree->world, entity, tree->audio_source) && !yworld_has(tree->world, entity, tree->mesh_instance) ? SIGN_SOUND : SIGN_NONE;
 }
 
 typedef struct SIGN_PLACE {
@@ -277,9 +279,9 @@ typedef struct SIGN_PLACE {
 static u32 signs_find(const EDITOR* editor, SIGN_PLACE out_signs[SIGNS_MAX]) {
     const SCENE_TREE* tree = editor->scene_tree;
     const EDITOR_VIEW* view = &editor->viewport.view;
-    const COMPONENT_ID types[3] = {tree->directional_light, tree->point_light, tree->camera};
+    const COMPONENT_ID types[SIGN_COUNT - 1] = {tree->directional_light, tree->point_light, tree->camera, tree->audio_source};
     u32 count = 0;
-    for (u32 type = 0; type < 3; ++type) {
+    for (u32 type = 0; type < SIGN_COUNT - 1; ++type) {
         YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {types[type], tree->world_transform}});
         while (yquery_next(&query)) {
             const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
@@ -304,7 +306,7 @@ static u32 signs_find(const EDITOR* editor, SIGN_PLACE out_signs[SIGNS_MAX]) {
 
 // Over the picture, whose corner is at x and y in the parent.
 static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count, f32 x, f32 y) {
-    static const char* const icons[] = {"", UI_ICON_SUN, UI_ICON_LIGHTBULB, UI_ICON_VIDEO};
+    static const char* const icons[SIGN_COUNT] = {"", UI_ICON_SUN, UI_ICON_LIGHTBULB, UI_ICON_VIDEO, UI_ICON_VOLUME_2};
     const PANEL_VIEWPORT_STATE* state = &editor->viewport;
     const EDITOR_GIZMO* gizmo = &editor->gizmo;
     const f32 scale = state->ui_scale;
@@ -906,6 +908,12 @@ static void selected_draw(const EDITOR* editor, ENTITY_HANDLE entity) {
     }
     const CAMERA_COMP* camera = yworld_get(tree->world, entity, tree->camera);
     if (camera) camera_lines_draw(&world->matrix, camera, &styles[1]);
+    // Where it has its full volume, and from where on it isn't heard.
+    const AUDIO_SOURCE_COMP* source = yworld_get(tree->world, entity, tree->audio_source);
+    if (source && source->is_3d) for (u32 i = 0; i < 2; ++i) {
+        if (source->min_distance > 0.0f) debug_sphere(position, source->min_distance, &styles[i]);
+        if (source->max_distance > source->min_distance) debug_sphere(position, source->max_distance, &styles[i]);
+    }
 }
 
 // What the selection and everything below it collides with: green, and areas violet.

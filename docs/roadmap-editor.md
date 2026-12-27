@@ -91,7 +91,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.

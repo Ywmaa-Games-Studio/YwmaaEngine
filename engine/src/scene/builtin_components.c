@@ -106,6 +106,24 @@ YPROPERTY_STRUCT(CHARACTER_CONTROLLER_COMP, CHARACTER_CONTROLLER_COMP_DEFAULT,
     YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, air_time, YPROP_INSPECT | YPROP_READONLY, .max = INFINITY, .tooltip = YHELP("How many seconds ago it stood on something. 0 on the ground and while floating")));
 //END Physics
 
+//START Sound
+static const YENUM_VALUE audio_falloffs[] = {YENUM("natural", AUDIO_FALLOFF_NATURAL, .label = "Natural"), YENUM("linear", AUDIO_FALLOFF_LINEAR, .label = "Linear")};
+YPROPERTY_STRUCT(AUDIO_SOURCE_COMP, AUDIO_SOURCE_COMP_DEFAULT,
+    YPROPERTY_ASSET_ID(AUDIO_SOURCE_COMP, sound, YPROP_ALL, .asset_type = ASSET_TYPE_AUDIO, .tooltip = YHELP("A .wav, .flac, .ogg or .mp3 file")),
+    YPROPERTY_F32(AUDIO_SOURCE_COMP, volume, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("1: as in the file. 0: silent")),
+    YPROPERTY_F32(AUDIO_SOURCE_COMP, pitch, YPROP_ALL, .min = 0.0625, .max = 8.0, .step = 0.05, .tooltip = YHELP("2: an octave higher, and twice as fast")),
+    YPROPERTY_BOOL(AUDIO_SOURCE_COMP, is_looping, YPROP_ALL, .label = "Looping", .tooltip = YHELP("From the beginning again after the end")),
+    YPROPERTY_BOOL(AUDIO_SOURCE_COMP, plays_at_start, YPROP_ALL, .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")),
+    YPROPERTY_BOOL(AUDIO_SOURCE_COMP, is_3d, YPROP_ALL, .label = "3D", .tooltip = YHELP("It comes from where the entity is, and is quieter farther away. Without, it is the same everywhere, such as music")),
+    YPROPERTY_ENUM(AUDIO_SOURCE_COMP, falloff, audio_falloffs, YPROP_ALL, .tooltip = YHELP("Natural: half as loud at twice the distance. Linear: evenly quieter up to the maximal distance")),
+    YPROPERTY_F32(AUDIO_SOURCE_COMP, min_distance, YPROP_ALL, .max = INFINITY, .step = 0.1, .tooltip = YHELP("In meters. Up to here it has its full volume")),
+    YPROPERTY_F32(AUDIO_SOURCE_COMP, max_distance, YPROP_ALL, .max = INFINITY, .step = 1.0, .tooltip = YHELP("In meters. From here on it isn't heard. 0: it is never too far")),
+    YPROPERTY_U32(AUDIO_SOURCE_COMP, max_voices, YPROP_ALL, .min = 1.0, .max = 64.0, .tooltip = YHELP("How many of it can be heard at once if it is played again before it ends. 1: it begins again")));
+
+YPROPERTY_STRUCT(AUDIO_LISTENER_COMP, AUDIO_LISTENER_COMP_DEFAULT,
+    YPROPERTY_BOOL(AUDIO_LISTENER_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Whether it hears in place of the camera")));
+//END Sound
+
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),
     .name = YSTRUCT_OF(NAME_COMP),
@@ -119,4 +137,6 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .collider = YSTRUCT_OF(COLLIDER_COMP),
     .trigger_area = YSTRUCT_OF(TRIGGER_AREA_COMP),
     .character_controller = YSTRUCT_OF(CHARACTER_CONTROLLER_COMP),
+    .audio_source = YSTRUCT_OF(AUDIO_SOURCE_COMP),
+    .audio_listener = YSTRUCT_OF(AUDIO_LISTENER_COMP),
 };

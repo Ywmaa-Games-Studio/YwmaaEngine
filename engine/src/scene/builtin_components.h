@@ -233,6 +233,48 @@ typedef struct CHARACTER_CONTROLLER_COMP {
 } CHARACTER_CONTROLLER_COMP;
 //END Physics
 
+//START Sound (scene/scene_audio.h)
+typedef enum E_AUDIO_FALLOFF {
+    AUDIO_FALLOFF_NATURAL,  // Half as loud at twice the distance.
+    AUDIO_FALLOFF_LINEAR,   // Evenly, from min_distance to max_distance.
+} E_AUDIO_FALLOFF;
+
+/**
+ * @brief "AudioSource": a sound that is heard from where the entity is, or everywhere, such as music. It plays at the start, or when
+ * the game says scene_audio_play. Everything here but `sound` can be changed while it plays, without tree->dirty.
+ */
+typedef struct AUDIO_SOURCE_COMP {
+    /** @brief A .wav, .flac, .ogg or .mp3 file. */
+    ASSET_ID sound;
+    /** @brief 1: as in the file. 0: silent, and the time goes on. */
+    f32 volume;
+    /** @brief 2: an octave higher, in half the time. From 1/16 to 8. */
+    f32 pitch;
+    /** @brief From the beginning again after the end. */
+    b8 is_looping;
+    /** @brief When the game starts, or when the entity is made. */
+    b8 plays_at_start;
+    /** @brief Quieter when it is farther away, and from the side where it is. Without it, or without a Transform, it is the same everywhere. */
+    b8 is_3d;
+    E_AUDIO_FALLOFF falloff;
+    /** @brief In meters. Up to here it has its full volume. */
+    f32 min_distance;
+    /** @brief In meters. From here on it isn't heard, and costs next to nothing. 0: it is never too far. */
+    f32 max_distance;
+    /** @brief How many of it can be heard at once if it is played again before it ends. 1: it begins again. */
+    u32 max_voices;
+} AUDIO_SOURCE_COMP;
+
+/**
+ * @brief "AudioListener": hears in place of the camera, such as a character that the camera looks at from far away. Its right ear is
+ * at the entity's +X side. It needs a Transform.
+ */
+typedef struct AUDIO_LISTENER_COMP {
+    /** @brief If several are active, one is used until it isn't anymore. */
+    b8 is_active;
+} AUDIO_LISTENER_COMP;
+//END Sound
+
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only
 // some fields. The other components start with zeros.
 #define TRANSFORM_COMP_DEFAULT ((TRANSFORM_COMP){.rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}})
@@ -242,4 +284,6 @@ typedef struct CHARACTER_CONTROLLER_COMP {
 #define RIGID_BODY_COMP_DEFAULT ((RIGID_BODY_COMP){.linear_damping = 0.05f, .angular_damping = 0.05f, .gravity_factor = 1.0f})
 #define COLLIDER_COMP_DEFAULT ((COLLIDER_COMP){.size = {{{1, 1, 1}}}, .radius = 0.5f, .height = 2.0f, .density = 1000.0f, .friction = 0.5f, .layer = 1U, .mask = 0xFFFFFFFFU})
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})
+#define AUDIO_SOURCE_COMP_DEFAULT ((AUDIO_SOURCE_COMP){.volume = 1.0f, .pitch = 1.0f, .is_3d = true, .min_distance = 1.0f, .max_distance = 50.0f, .max_voices = 1})
+#define AUDIO_LISTENER_COMP_DEFAULT ((AUDIO_LISTENER_COMP){.is_active = true})
 #define CHARACTER_CONTROLLER_COMP_DEFAULT ((CHARACTER_CONTROLLER_COMP){.height = 1.8f, .radius = 0.3f, .slope_limit = 45.0f, .step_height = 0.3f, .gravity_factor = 1.0f, .up = {{{0, 1, 0}}}, .mass = 70.0f, .push_force = 300.0f, .layer = 1U, .mask = 0xFFFFFFFFU, .is_solid = true, .turns_with_ground = true})

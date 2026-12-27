@@ -2,6 +2,7 @@
 // The testbed's world: a scene tree (scene/scene_tree.h) filled from the scenes in assets/scenes, and what moves in it.
 
 #include <defines.h>
+#include <scene/scene_audio.h>
 #include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
 #include <systems/light_system.h>
@@ -23,7 +24,11 @@ typedef struct GAME_WORLD {
     CHARACTER_COURSE course;
     ENTITY_HANDLE flags;
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
+    SCENE_AUDIO* audio;
 } GAME_WORLD;
+
+/** @brief The asset "res://sounds/<name>.wav". */
+ASSET_ID game_world_sound_find(const char* name);
 
 b8 game_world_load_main(struct TESTBED_GAME_STATE* state);
 /** @brief A town of boxes around the camera, for benchmarks with many meshes. */

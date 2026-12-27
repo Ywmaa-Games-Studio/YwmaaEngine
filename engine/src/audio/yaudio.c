@@ -20,6 +20,7 @@ typedef enum E_COMMAND {
     COMMAND_VOICE_STOP,
     COMMAND_VOICE_GAIN,
     COMMAND_VOICE_PAN,
+    COMMAND_VOICE_PLACE,
     COMMAND_VOICE_FREQUENCY,
     COMMAND_VOICE_PITCH,
     COMMAND_VOICE_LOOPING,
@@ -31,7 +32,13 @@ typedef struct COMMAND {
     E_COMMAND type;
     YAUDIO_VOICE_HANDLE voice;
     f32 value;
-    u64 frame;
+    union {
+        u64 frame;
+        struct {
+            f32 pan;
+            u32 ramp_frames;
+        } place;
+    };
 } COMMAND;
 
 // How a voice begins. The owner writes it before COMMAND_VOICE_PLAY and leaves it alone until the voice has ended, so commands
@@ -77,6 +84,7 @@ struct VOICE {
     u64 frame;            // where it is: in the clip, or since the stream's last jump
     f64 fraction;
     b8 is_looping;
+    b8 is_mono;
     YAUDIO_STREAM* stream;
     u32 stream_serial;
     u64 stream_base;     // where in the file `frame` 0 is
@@ -119,7 +127,7 @@ static void voice_ramp_to_volume(const YAUDIO_CONTEXT* context, VOICE* voice, u3
         ramp_to(&voice->channels[0], voice->gain, frames);
         return;
     }
-    if (voice->clip_channels == 2) {
+    if (voice->clip_channels == 2 && !voice->is_mono) {
         // It has its own middle. The side it moves away from gets quieter.
         ramp_to(&voice->channels[0], voice->gain * (voice->pan > 0.0f ? 1.0f - voice->pan : 1.0f), frames);
         ramp_to(&voice->channels[1], voice->gain * (voice->pan < 0.0f ? 1.0f + voice->pan : 1.0f), frames);
@@ -165,6 +173,7 @@ static void command_run(YAUDIO_CONTEXT* context, const COMMAND* command) {
         voice->stream = start->stream;
         voice->is_waiting = voice->stream != 0;
         voice->is_looping = desc->is_looping;
+        voice->is_mono = desc->is_mono;
         voice->cut_gain.value = voice->cut_gain.target = 1.0f;
         voice->frame = desc->start_frame;
         if (voice->samples && voice->is_looping) voice->frame %= voice->sample_frames;
@@ -194,6 +203,11 @@ static void command_run(YAUDIO_CONTEXT* context, const COMMAND* command) {
         case COMMAND_VOICE_PAN:
             voice->pan = command->value;
             voice_ramp_to_volume(context, voice, YAUDIO_RAMP_FRAMES);
+            break;
+        case COMMAND_VOICE_PLACE:
+            voice->gain = command->value;
+            voice->pan = command->place.pan;
+            voice_ramp_to_volume(context, voice, command->place.ramp_frames);
             break;
         case COMMAND_VOICE_FREQUENCY:
             voice->phase_step = (f64)command->value / context->sample_rate;
@@ -364,6 +378,9 @@ static void voice_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32* out, u32 frame
             // Silent already, so there is nothing to fade out.
             if (voice->state == VOICE_FADING_OUT) voice->state = VOICE_ENDED;
             return;
+        }
+        if (voice->is_mono && voice->clip_channels == 2) {
+            for (u32 i = 0; i < frame_count; ++i) frames[i][0] = frames[i][1] = 0.5f * (frames[i][0] + frames[i][1]);
         }
     } else {
         for (u32 i = 0; i < frame_count; ++i) {
@@ -719,6 +736,20 @@ b8 yaudio_voice_pan_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 
     return desc || voice_command(context, COMMAND_VOICE_PAN, voice, pan);
 }
 
+b8 yaudio_voice_place_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 gain, f32 pan, f32 seconds) {
+    if (!gain_is_valid(gain) || !pan_is_valid(pan) || !(seconds >= 0.0f) || !yaudio_voice_is_active(context, voice)) return false;
+    YAUDIO_VOICE_DESC* desc = waiting_desc(context, voice);
+    if (desc) {
+        desc->gain = gain;
+        desc->pan = pan;
+        return true;
+    }
+    // Never so fast that it clicks, and a long frame doesn't make it lag behind for long.
+    const f32 frames = (seconds < 0.25f ? seconds : 0.25f) * (f32)context->sample_rate;
+    const COMMAND command = {.type = COMMAND_VOICE_PLACE, .voice = voice, .value = gain, .place = {pan, frames > (f32)YAUDIO_RAMP_FRAMES ? (u32)frames : YAUDIO_RAMP_FRAMES}};
+    return command_push(context, &command);
+}
+
 b8 yaudio_voice_frequency_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 frequency) {
     return context && frequency_is_valid(context, frequency) && !voice_is_clip(context, voice) && voice_command(context, COMMAND_VOICE_FREQUENCY, voice, frequency);
 }
@@ -791,6 +822,9 @@ void yaudio_stats(const YAUDIO_CONTEXT* context, YAUDIO_STATS* out_stats) {
     if (!context) return;
     out_stats->frames_rendered = atomic_load_explicit(&context->frames_rendered, memory_order_relaxed);
     out_stats->voices_used = context->voices_used;
+    out_stats->voices_max = context->max_voices;
+    out_stats->streams_max = context->max_streams;
+    for (u32 i = 0; i < context->max_streams; ++i) out_stats->streams_used += context->streams[i].is_used;
     out_stats->commands_dropped = context->commands_dropped;
     out_stats->stream_gaps = atomic_load_explicit(&context->stream_gaps, memory_order_relaxed);
 }

@@ -109,6 +109,8 @@ typedef struct GAME {
     struct PLUGIN_SCHEDULE* fixed_schedule;
     // How many steps there have been.
     u64 step;
+    // Plays the AudioSources (scene/scene_audio.h): scene_audio_play(game->audio, entity).
+    struct SCENE_AUDIO* audio;
 } GAME;
 ```
 

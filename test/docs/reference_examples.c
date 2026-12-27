@@ -10,6 +10,8 @@
 #include <input/input.h>
 #include <math/ymath.h>
 #include <memory/yheap.h>
+#include <renderer/camera.h>
+#include <scene/scene_audio.h>
 #include <scene/scene_file.h>
 #include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
@@ -231,6 +233,28 @@ scene_physics_step(physics);
 }
 //END scene/scene_physics.h
 
+//START scene/scene_audio.h
+static u8 audio_run(void) {
+    SCENE_TREE* tree = scene_tree_create(0);
+    Camera eye = camera_create();
+    Camera* camera = &eye;
+    const f32 delta_time = 0.05f;
+    const ENTITY_HANDLE door = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->audio_source, 0}}, 2);
+SCENE_AUDIO* audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = tree, .camera = camera});
+
+// Every frame, after scene_tree_update.
+scene_audio_update(audio, delta_time);
+
+// From the game's code, for an entity with an AudioSource:
+scene_audio_play(audio, door);
+    // It has no sound. docs/scripting/sound.md has some.
+    expect_to_be_false(scene_audio_is_playing(audio, door));
+    scene_audio_destroy(audio);
+    scene_tree_destroy(tree);
+    return true;
+}
+//END scene/scene_audio.h
+
 u8 docs_reference_examples_run(void) {
-    return physics_run() && game_runs() && worlds_run() && trees_run();
+    return physics_run() && audio_run() && game_runs() && worlds_run() && trees_run();
 }

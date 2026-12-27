@@ -350,6 +350,7 @@ static b8 models(void) {
     return true;
 }
 
+#if defined(YAUDIO_MINIAUDIO)
 static b8 sound_write(const char* path, u32 frame_count) {
     struct {
         u32 header[11];
@@ -403,6 +404,7 @@ static b8 sounds(void) {
     yfree(console);
     return ok;
 }
+#endif
 //END The engine's kinds, without a renderer
 
 static u8 run(b8 (*test)(void)) {
@@ -418,14 +420,18 @@ static u8 assets_need_no_memory_once_loaded(void) { return run(check_no_allocati
 static u8 assets_come_back_with_the_renderer(void) { return run(renderer_restart); }
 static u8 assets_change_with_their_files(void) { return run(changed_files); }
 static u8 models_need_no_renderer(void) { return run(models); }
+#if defined(YAUDIO_MINIAUDIO)
 static u8 sounds_keep_their_clip(void) { return run(sounds); }
+#endif
 
 void asset_system_register_tests(void) {
     test_manager_register_test(assets_are_found_and_counted, "Assets are loaded once under all their names, and handles of gone ones lead nowhere");
     test_manager_register_test(assets_need_no_memory_once_loaded, "Loaded assets need no allocations");
     test_manager_register_test(assets_come_back_with_the_renderer, "Assets come back when the renderer starts again");
     test_manager_register_test(models_need_no_renderer, "A model is loaded once, without a renderer, and again when its file changes");
+#if defined(YAUDIO_MINIAUDIO)  // Without it, sound files are not read.
     test_manager_register_test(sounds_keep_their_clip, "A sound can be played before it is loaded, and keeps its clip when its file changes");
+#endif
 #if !defined(YASSETS_COOKED_ONLY)
     test_manager_register_test(assets_change_with_their_files, "Assets are loaded again when their files change or move, and broken ones leave the old");
 #endif

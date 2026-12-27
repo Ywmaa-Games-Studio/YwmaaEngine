@@ -155,6 +155,7 @@ void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, ch
     else if (yworld_has(tree->world, entity, tree->point_light)) fallback = "Point Light";
     else if (yworld_has(tree->world, entity, tree->mesh_instance)) fallback = "Mesh";
     else if (yworld_has(tree->world, entity, tree->sky)) fallback = "Sky";
+    else if (yworld_has(tree->world, entity, tree->audio_source)) fallback = "Sound";
     if (fallback) {
         string_ncopy(out_buf, fallback, capacity - 1u);
         out_buf[capacity - 1u] = 0;

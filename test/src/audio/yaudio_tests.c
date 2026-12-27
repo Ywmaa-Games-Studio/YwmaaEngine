@@ -611,7 +611,39 @@ static u8 two_threads(void) {
     return true;
 }
 
+// Volume and pan at once, evenly in the time that was asked for, and a stereo clip as one sound.
+static u8 voices_move_evenly(void) {
+    YAUDIO_CONTEXT* audio = yaudio_create(0);
+    i16 sides[2000][2];
+    for (u32 i = 0; i < 2000; ++i) {
+        sides[i][0] = 16384;
+        sides[i][1] = 0;
+    }
+    YAUDIO_CLIP_HANDLE clip;
+    YAUDIO_VOICE_HANDLE voice;
+    expect_to_be_true(yaudio_clip_create(audio, sides[0], 2000, 2, RATE, &clip));
+    expect_to_be_true(yaudio_voice_play(audio, &(YAUDIO_VOICE_DESC){.source = YAUDIO_SOURCE_CLIP, .clip = clip, .gain = 1.0f, .pan = -1.0f, .is_mono = true, .is_looping = true}, &voice));
+    expect_to_be_true(yaudio_render_frames(audio, samples, 1280));
+    expect_to_be_true(fabsf(samples[2558] - 0.25f) < 0.0001f && fabsf(samples[2559]) < 0.0001f);
+    expect_to_be_true(yaudio_voice_place_set(audio, voice, 0.5f, 1.0f, 0.1f));
+    expect_to_be_true(yaudio_render_frames(audio, samples, 6000));
+    for (u32 i = 0; i < 4800; ++i) {
+        const f32 way = (f32)(i + 1) / 4800.0f;
+        expect_to_be_true(fabsf(samples[i * 2] - 0.25f * (1.0f - way)) < 0.0005f && fabsf(samples[i * 2 + 1] - 0.125f * way) < 0.0005f);
+    }
+    expect_to_be_true(fabsf(samples[11998]) < 0.0001f && fabsf(samples[11999] - 0.125f) < 0.0001f);
+    expect_to_be_false(yaudio_voice_place_set(audio, voice, NAN, 0.0f, 0.1f));
+    expect_to_be_false(yaudio_voice_place_set(audio, voice, 1.0f, 2.0f, 0.1f));
+    expect_to_be_false(yaudio_voice_place_set(audio, voice, 1.0f, 0.0f, NAN));
+    YAUDIO_STATS stats;
+    yaudio_stats(audio, &stats);
+    expect_to_be_true(stats.voices_max == YAUDIO_DEFAULT_MAX_VOICES && stats.streams_max == YAUDIO_DEFAULT_MAX_STREAMS && !stats.streams_used);
+    yaudio_destroy(audio);
+    return true;
+}
+
 void yaudio_register_tests(void) {
+    test_manager_register_test(voices_move_evenly, "Audio: volume and pan move evenly, and a stereo clip moves as one.");
     test_manager_register_test(sine_is_exact_without_allocating, "Audio: a sine is exact, and mixing allocates nothing.");
     test_manager_register_test(result_does_not_depend_on_size_of_requests, "Audio: the result doesn't depend on how many frames are asked for.");
     test_manager_register_test(voices_end_and_their_handles_with_them, "Audio: voices end, and old handles don't reach new voices.");

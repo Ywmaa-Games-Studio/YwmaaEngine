@@ -18,7 +18,7 @@ Pure C Frontend & Plugin ABI (zero-global instantiable worlds, generational hand
   │     │     ymemory/YHEAP allocator · TempAllocator · job_system adapter
   │     │     JPH_CROSS_PLATFORM_DETERMINISTIC · binary SaveState / RestoreState
   │     ├── none stub (-Dphysics=none, automatic on YPLATFORM_NONE)
-  │     └── future backends (minimal C solver, or Featherstone/MuJoCo robotics plugin)
+  │     └── future backends (Box3D for many bodies, MuJoCo for robotics, or a minimal C solver)
   └── YPHYSICS2D_WORLD / YPHYSICS2D_PLUGIN (2D)
         ├── physics_box2d (default: Box2D v3, MIT, pure C11, SIMD, deterministic)
         └── none stub (-Dphysics2d=none, automatic on YPLATFORM_NONE)
@@ -122,11 +122,18 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 - **Vehicles:** raycast & wheeled vehicle controllers (suspension, tire friction, gears, drift) via Jolt's vehicle constraint.
 - **Active ragdolls & animation blending:** physical animations, hit reactions, and smooth ragdoll ↔ keyframe clip blending.
 - **Soft bodies & cloth:** Jolt soft-body simulation (flags, capes, deformable props) with GPU vertex buffer updates.
-- **Robotics & RL extensions:** Featherstone articulated multi-body solver (or optional MuJoCo-style plugin behind `YPHYSICS_PLUGIN`), joint torque/PD actuators, contact force / IMU sensors, and GPU-batched simulation.
+- **Robotics & RL extensions:** Featherstone articulated multi-body solver (or MuJoCo as an optional backend behind `YPHYSICS_PLUGIN`, the first choice for robotics: accurate joints and motors, a C interface, Apache 2.0), joint torque/PD actuators, contact force / IMU sensors, and GPU-batched simulation.
+- **Box3D as a second 3D backend (optional):** [Box3D](https://github.com/erincatto/box3d) by the author of Box2D, C17, MIT, beside Jolt, which stays the default. For scenes with very many moving bodies.
+  - **Why:** 1.3 to 8 times as fast as Jolt in two tests by others ([kiln](https://github.com/SeoJunLee-code/kiln/pull/277), [Godot Rapier](https://godot.rapier.rs/blog/v0-35-0/)); not measured here. Its library compiles with our Zig for Linux, Windows, ARM64 Linux and WebAssembly (2026-12-28); it hasn't been run.
+  - **Start when:** steps 5 to 8 are done. First a trial with only bodies, shapes and rays, measured against Jolt on the PC, the phone and the Quest.
+  - **Finish it only if** it is clearly faster there, and it has a public way to save and restore a world. In December 2026 it has none, so no rollback and no fast resets.
+  - **Missing in it:** cloth and soft bodies, complete vehicles, real cylinders (a hull with up to 32 sides), and a finished character controller, which we would write ourselves. Meshes and its compound shape are only for static bodies; a moving body has several shapes instead.
+  - **Watch out:** 128 worlds by default (we allow 1,024), making and destroying worlds needs a lock, and cooked collision files are different for each backend. Every later feature has to be written and tested twice. So keep Jolt's types out of the interfaces for joints, cooking and snapshots.
 - **Minimal pure-C solver (optional):** tiny zero-C++ collision/rigid-body backend behind `YPHYSICS_PLUGIN` for ultra-constrained targets if needed.
 
 ## Decisions
 
+- **Jolt stays the default; Box3D and MuJoCo are possible second backends** (owner, 2026-12-28): Box3D for many moving bodies, under the conditions in the backlog, MuJoCo for robotics and AI training.
 - **A character is told its `velocity`, as in Godot** (owner, 2026-12-27), by its component and moved in the step, so systems on several cores can write it. A function that moves one character alone comes with networking.
 - **Much is built in, and each part can be switched off** (owner, 2026-12-27): gravity, crouching, pushing, being solid, turning along. Jumping isn't: it is one line of the game, and coyote time and double jumps are three more, with `air_time`.
 - **Physics of a scene is an object beside its tree** (owner, 2026-12-27): `SCENE_PHYSICS`. A game has one, a server or a simulation can step it without frames, an editor has none.

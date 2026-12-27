@@ -68,7 +68,7 @@ Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YW
 Planned in [roadmap-editor.md](roadmap-editor.md) (Godot-style single downloadable `ywmaa` Editor/Runner binary built exclusively on `ywmaa_ui`, `project.yproj`, crash-isolated `ywmaa --run` Play, in-process cooker/`.ypak`/APK v2 signer + pre-compiled zero-compiler Export Templates, optional Pro/Native `zig` tier for `game_lib`/AOT/static linking, `-Deditor=true` embedded mode, post-v0.1 Remote Inspector).
 
 - Scene view with move, rotate and scale handles, an object tree, a property panel and an asset browser **(G)**; undo for everything **(G)**
-- Running the game inside the editor, and changing it from outside while it runs **(G)**: steps 13 and 7 of the [editor](roadmap-editor.md)
+- Running the game inside the editor, and changing it from outside while it runs **(G)**: steps 13, 7 and 17 of the [editor](roadmap-editor.md)
 - Project creation and export for every platform **(G)**
 - *Already there:* docking, tables, menus, color picker, curve editor and node graph in the UI, a mock-up of the editor in the testbed, picking, and reloading of game code
 - *Needs first:* the scene format, debug lines, and drawing a camera into a texture

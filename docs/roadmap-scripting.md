@@ -145,6 +145,7 @@ Each step fits roughly one session. What exists already, the C and Zig library, 
 ### 2. Native C / Zig `game_lib` Backend Formalization
 - **Scope:** Formalize the existing hot-reloadable `game_lib` workflow behind `SCRIPT_BACKEND` with API version checks, clean unregister-before-unload, reflected custom component discovery for the Editor, and zero-overhead direct tick scheduling.
 - **Already there:** the interface with its version (`engine/src/core/game_lib.h`: `<name>_create` and `types_register`), loading it again in the editor ([editor-history.md](editor-history.md#the-games-library)), and running its code in Play with `start`, `update`, `stop` and systems on several cores (`engine/src/core/game_run.h`, [editor-history.md](editor-history.md#the-games-code)). New functions go at the end of `GAME_LIB`.
+- **In a running game:** changing to a new library during Play is step 17 of the [editor](roadmap-editor.md#17-post-v01-live-sync-edit-while-the-game-runs). Whichever is done first, both use the same code for it.
 - **Files:** `engine/src/scripting/script_native.{h,c}`, updates to `editor_lib/src/editor_game_lib.c` and `testbed_lib`.
 - **Watch out:** Ensure static/global data leaks or lingering event listeners are rejected or cleaned up cleanly on reload.
 - **Done when:** Hot-reloading `testbed_lib` / sample `game_lib` runs cleanly through `SCRIPT_BACKEND` with version mismatch protection and zero leaks under `YMEMORY_DEBUG=1`.

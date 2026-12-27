@@ -91,7 +91,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -185,6 +185,17 @@ As Godot has it: projects are made, edited, played and exported on the phone or 
 - **Files:** `engine/src/platform/android/`, `platform_process.{h,c}`, `editor_play.c`, `editor_scene_io.c`, `editor/src/`, `android/`, `build.zig`.
 - **Watch out:** Android ends programs in the background without asking, also the editor while the game is played: everything unsaved goes to the recovery file before that.
 - **Done when:** on a phone without a PC, a new project gets a scene and a script, is played, survives a crash of the game, and is installed as an app of its own.
+
+### 17. (Post-v0.1) Live Sync: Edit While the Game Runs
+As Godot's "Synchronize Scene Changes" and "Synchronize Script Changes": two switches in the menu of Play. The scene part needs the connection of step 7 and comes best right after it. The code part doesn't need it and can come earlier.
+- **Scope:**
+  - **Scene:** what is edited in the open scene also happens in the running game: values, entities and components added or removed, another parent or name, and undo and redo of all that. The Remote Inspector of step 7 is the other direction: it changes only the game, and a change has to be kept to reach the scene.
+  - **Code:** when the project's `game_lib` was built again, the running game changes to it between two frames, without a new start. Components keep their values by the names of their fields, as in the editor. If the new library can't be used, the old one goes on and the console says why.
+  - **Assets** are read again already when their files change ([how](assets-history.md)). Check it in a project that is played.
+- **Find out first:** what happens to `game->state` when its struct has changed: a new function in `GAME_LIB` that takes the old state over, or `stop` and `start` with the scene left as it is.
+- **Files:** `engine/src/core/{remote_inspector,game_run,game_lib}.{h,c}`, `editor/src/run.c`, `editor_lib/src/editor_play.{h,c}`.
+- **Watch out:** A value that the game changes itself, such as the position of a moving body, is only overwritten when it is edited, never by a whole scene sent again. Edits of entities that the game has deleted are skipped, and entities it spawned stay. A moved entity with physics needs its body moved too. Before a library goes, its systems leave the `PLUGIN_SCHEDULE`, its jobs are finished, and no pointer to its functions or texts is left. Not in exported games.
+- **Done when:** while a game is played, an entity is added, moved, given another parent and deleted in the editor, each with undo, and the game shows it at once without losing its own changes. A changed `update` runs after a build with the same component values, a library that can't be used changes nothing, and 60 changes of the library in a Debug build leak nothing.
 
 ## Later / Backlog
 

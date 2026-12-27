@@ -16,6 +16,7 @@ typedef struct BUILTIN_PROPERTIES {
     const YSTRUCT_DESC* rigid_body;
     const YSTRUCT_DESC* collider;
     const YSTRUCT_DESC* trigger_area;
+    const YSTRUCT_DESC* character_controller;
 } BUILTIN_PROPERTIES;
 
 extern const BUILTIN_PROPERTIES builtin_properties;

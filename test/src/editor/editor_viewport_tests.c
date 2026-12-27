@@ -514,6 +514,18 @@ static u8 collider_lines_show_what_collides(void) {
     collider_lines_begin(lines);
     collider_lines_draw(lines, tree, host.child, &style);
     expect_should_be(BOX_LINES, debug_lines_count());
+    // A character is a capsule on its feet, twice as large as its parent, and its Collider isn't used.
+    expect_to_be_true(yworld_add(tree->world, host.child, tree->character_controller, 0));
+    debug_lines_clear();
+    collider_lines_begin(lines);
+    collider_lines_draw(lines, tree, host.child, &style);
+    expect_should_be(BOX_LINES != 0U, debug_lines_count() > BOX_LINES);
+    f32 lowest = 100.0f, highest = -100.0f, widest = 0.0f;
+    for (u32 i = 0; i < debug_lines_count(); ++i) {
+        const Vector3 at = Vector3_sub(debug_lines_vertices()[i * 4].from, middle);
+        lowest = YMIN(lowest, at.y), highest = YMAX(highest, at.y), widest = YMAX(widest, yabs(at.x));
+    }
+    if (BOX_LINES) expect_to_be_true(yabs(lowest) < 0.001f && yabs(highest - 3.6f) < 0.001f && yabs(widest - 0.6f) < 0.01f);
     debug_lines_clear();
     collider_lines_destroy(lines);
     host_end(&host);

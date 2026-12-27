@@ -1,6 +1,6 @@
 # Physics
 
-Things fall, bump into each other and roll away, without code. Three components do that. Your code pushes them, and hears who comes into an area.
+Things fall, bump into each other and roll away, without code. Three components do that. For somebody who walks there is a fourth one, with [a page of its own](characters.md). Your code pushes them, and hears who comes into an area.
 
 | Component | What it makes of an entity |
 |---|---|
@@ -154,4 +154,4 @@ What it found is in `hit`: the entity, where, and how far away.
 
 More: [Physics](reference/physics.md) has all functions.
 
-Next: [Systems on several cores](systems.md).
+Next: [Characters](characters.md).

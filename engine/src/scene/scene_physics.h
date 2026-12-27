@@ -1,5 +1,5 @@
 #pragma once
-// The physics of a SCENE_TREE: its RigidBody, Collider and TriggerArea components come to life (builtin_components.h). It is
+// The physics of a SCENE_TREE: its RigidBody, Collider, TriggerArea and CharacterController components come to life (builtin_components.h). It is
 // beside the tree, and whoever runs the tree also runs this: core/game_run.h does it for a game. An editor has none.
 //
 //     SCENE_PHYSICS* physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = tree});
@@ -15,6 +15,8 @@
 // - A Transform of a dynamic body that was written puts it there, without giving it speed. That of a kinematic one is where it
 //   goes in the next step, pushing others out of its way.
 // - After a step, Transform and the velocities of a RigidBody have what the physics made of them.
+// - Characters are moved in each step, before the bodies. Their components are read each time, without the tag. A Transform that
+//   was written puts a character there. Only turned, it is drawn like that at once, so a player's view can turn in every frame.
 // - Transform is where a body really is. It is drawn a bit behind, between the last two steps: that is WorldTransform.
 //
 // Built with -Dphysics=none, everything here works, and nothing moves.
@@ -73,7 +75,7 @@ typedef enum E_PHYSICS_EVENT {
 typedef struct PHYSICS_AREA_EVENT {
     E_PHYSICS_EVENT kind;
     ENTITY_HANDLE area;
-    /** @brief The entity with the RigidBody, or with the Collider if it has none. */
+    /** @brief The entity with the RigidBody or the CharacterController, or with the Collider if it has none. */
     ENTITY_HANDLE body;
 } PHYSICS_AREA_EVENT;
 
@@ -109,6 +111,22 @@ YAPI b8 scene_physics_impulse_add_at(SCENE_PHYSICS* physics, ENTITY_HANDLE entit
 YAPI b8 scene_physics_velocity_set(SCENE_PHYSICS* physics, ENTITY_HANDLE entity, Vector3 linear, Vector3 angular);
 /** @brief For a kinematic body whose Transform was just written: it is there at once, and pushes nothing on the way. */
 YAPI b8 scene_physics_teleport(SCENE_PHYSICS* physics, ENTITY_HANDLE entity);
+
+/** @brief What a CharacterController stands on, or slides down if it is too steep. */
+typedef struct PHYSICS_CHARACTER_GROUND {
+    /** @brief As in PHYSICS_AREA_EVENT.body. ENTITY_HANDLE_INVALID if it is gone. */
+    ENTITY_HANDLE entity;
+    Vector3 position;
+    Vector3 normal;
+    /** @brief How fast the ground moves there, in m/s. */
+    Vector3 velocity;
+    b8 is_too_steep;
+} PHYSICS_CHARACTER_GROUND;
+
+/** @brief False if it is in the air, floats, or there was no step yet. */
+YAPI b8 scene_physics_character_ground(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity, PHYSICS_CHARACTER_GROUND* out_ground);
+/** @brief How high it is now, in meters with the entity's scale. More than its component says: there is no room to stand up. 0 if it isn't a character. */
+YAPI f32 scene_physics_character_height(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity);
 
 typedef struct PHYSICS_RAY_HIT {
     /** @brief As in PHYSICS_AREA_EVENT.body. */

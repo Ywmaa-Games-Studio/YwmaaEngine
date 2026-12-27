@@ -16,6 +16,10 @@
 
 //START Pieces
 
+static f32 size_get(f32 size) {
+    return YMAX(yabs(size), SIZE_MIN);
+}
+
 PLACE_PARTS place_parts_get(const Matrice4* matrix) {
     const f32* m = matrix->data;
     Vector3 rows[3];
@@ -60,18 +64,28 @@ PLACE_PARTS place_parts_get(const Matrice4* matrix) {
     return parts;
 }
 
+void character_size_get(const CHARACTER_CONTROLLER_COMP* character, const Matrice4* place, f32* out_height, f32* out_radius) {
+    const Vector3 scale = place_parts_get(place).scale;
+    *out_radius = size_get(character->radius * YMAX(yabs(scale.x), yabs(scale.z)));
+    *out_height = YMAX(size_get(character->height * scale.y), *out_radius * 2.0f);
+}
+
+Vector3 character_up_get(const CHARACTER_CONTROLLER_COMP* character) {
+    const f32 length = Vector3_length(character->up);
+    return length > 0.0001f && length < INFINITY ? Vector3_multiply_scalar(character->up, 1.0f / length) : (Vector3){{{0, 1, 0}}};
+}
+
+b8 collider_is_group(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    return yworld_has(tree->world, entity, tree->rigid_body) || yworld_has(tree->world, entity, tree->trigger_area) || yworld_has(tree->world, entity, tree->character_controller);
+}
+
 ENTITY_HANDLE collider_owner_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     for (ENTITY_HANDLE above = entity; entity_handle_is_valid(above);) {
-        const b8 is_group = yworld_has(tree->world, above, tree->rigid_body) || yworld_has(tree->world, above, tree->trigger_area);
-        if (is_group && yworld_has(tree->world, above, tree->transform)) return above;
+        if (collider_is_group(tree, above) && yworld_has(tree->world, above, tree->transform)) return above;
         const HIERARCHY_COMP* links = yworld_get(tree->world, above, tree->hierarchy);
         above = links ? links->parent : ENTITY_HANDLE_INVALID;
     }
     return entity;
-}
-
-static f32 size_get(f32 size) {
-    return YMAX(yabs(size), SIZE_MIN);
 }
 
 b8 collider_piece_create(const COLLIDER_COMP* collider, const MESH_INSTANCE_COMP* instance, const Matrice4* place, b8 has_no_meshes, COLLIDER_PIECE* out_piece, u32* out_flags) {

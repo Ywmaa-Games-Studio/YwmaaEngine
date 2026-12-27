@@ -82,6 +82,7 @@
 #include "resources/texture_compress_tests.h"
 #include "resources/animation_tests.h"
 #include "physics/yphysics_tests.h"
+#include "physics/yphysics_character_tests.h"
 #include "resources/image_png_tests.h"
 #include "resources/material_tests.h"
 

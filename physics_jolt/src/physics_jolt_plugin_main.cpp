@@ -41,6 +41,12 @@ BodySlot* body_find(World* world, YPHYS_BODY_HANDLE body) {
     return slot.generation == body.generation ? &slot : nullptr;
 }
 
+// A character's body is moved by the character alone.
+static BodySlot* free_body_find(World* world, YPHYS_BODY_HANDLE body) {
+    BodySlot* slot = body_find(world, body);
+    return slot && !slot->is_character ? slot : nullptr;
+}
+
 // Contacts take by far the most. About twice what 512 boxes in a pile used.
 static u64 scratch_size_get(const YPHYSICS_WORLD_CONFIG* config) {
     if (config->scratch_size) return config->scratch_size;
@@ -196,7 +202,7 @@ static void neighbours_wake(JPH::BodyInterface& bodies, const JPH::BodyID& id) {
 
 static b8 body_destroy(void* memory, YPHYS_BODY_HANDLE body) {
     World* world = static_cast<World*>(memory);
-    BodySlot* slot = body_find(world, body);
+    BodySlot* slot = free_body_find(world, body);
     if (!slot) return false;
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
     if (world->layer_table.GetKind(slot->layer) == LayerTable::cBody) neighbours_wake(bodies, slot->id);
@@ -229,9 +235,9 @@ static b8 body_state_get(void* memory, YPHYS_BODY_HANDLE body, YPHYS_BODY_STATE*
 
 static b8 body_transform_set(void* memory, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation) {
     World* world = static_cast<World*>(memory);
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     if (!slot) return false;
-    const bool is_sensor = world->layer_table.GetKind(slot->layer) != LayerTable::cBody;
+    const bool is_sensor = LayerTable::sIsSensor(world->layer_table.GetKind(slot->layer));
     if (!is_sensor) neighbours_wake(world->system.GetBodyInterface(), slot->id);
     // Jolt ignores the wish to wake up a static body.
     world->system.GetBodyInterface().SetPositionAndRotation(slot->id, JPH::RVec3(to_jolt(position)), to_jolt(rotation), JPH::EActivation::Activate);
@@ -240,7 +246,7 @@ static b8 body_transform_set(void* memory, YPHYS_BODY_HANDLE body, Vector3 posit
 
 static b8 body_velocity_set(void* memory, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular) {
     World* world = static_cast<World*>(memory);
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     if (!slot) return false;
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
     if (bodies.GetMotionType(slot->id) == JPH::EMotionType::Static) return false;
@@ -258,7 +264,7 @@ static b8 body_user_data_get(void* memory, YPHYS_BODY_HANDLE body, u64* out_user
 
 // Null if there is none, or it is of another type.
 static const BodySlot* body_find_of_type(World* world, YPHYS_BODY_HANDLE body, JPH::EMotionType type) {
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     return slot && world->system.GetBodyInterface().GetMotionType(slot->id) == type ? slot : nullptr;
 }
 
@@ -298,7 +304,7 @@ static b8 body_impulse_add_at(void* memory, YPHYS_BODY_HANDLE body, Vector3 impu
 
 static b8 body_awake_set(void* memory, YPHYS_BODY_HANDLE body, b8 is_awake) {
     World* world = static_cast<World*>(memory);
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
     JPH::BodyInterface& bodies = world->system.GetBodyInterface();
     if (is_awake) {
@@ -311,7 +317,7 @@ static b8 body_awake_set(void* memory, YPHYS_BODY_HANDLE body, b8 is_awake) {
 
 static b8 body_layers_set(void* memory, YPHYS_BODY_HANDLE body, u32 layer, u32 mask) {
     World* world = static_cast<World*>(memory);
-    BodySlot* slot = body_find(world, body);
+    BodySlot* slot = free_body_find(world, body);
     if (!slot) return false;
     const bool is_moving = LayerTable::sIsMoving(slot->layer);
     JPH::ObjectLayer jolt_layer;
@@ -339,7 +345,7 @@ static b8 body_material_set(void* memory, YPHYS_BODY_HANDLE body, f32 friction, 
 // Calls change(body) with a body that isn't static, and wakes it up. False for others.
 template <class Change>
 static bool moving_body_change(World* world, YPHYS_BODY_HANDLE body, const Change& change) {
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
     {
         JPH::BodyLockWrite lock(world->system.GetBodyLockInterface(), slot->id);
@@ -376,7 +382,7 @@ static b8 body_mass_set(void* memory, YPHYS_BODY_HANDLE body, f32 mass) {
 
 static b8 body_continuous_set(void* memory, YPHYS_BODY_HANDLE body, b8 is_continuous) {
     World* world = static_cast<World*>(memory);
-    const BodySlot* slot = body_find(world, body);
+    const BodySlot* slot = free_body_find(world, body);
     if (!slot || !LayerTable::sIsMoving(slot->layer)) return false;
     world->system.GetBodyInterface().SetMotionQuality(slot->id, is_continuous ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete);
     return true;
@@ -422,5 +428,6 @@ b8 physics_jolt_create(void* out_interface) {
     queries_register(plugin);
     contacts_register(plugin);
     lines_register(plugin);
+    characters_register(plugin);
     return true;
 }

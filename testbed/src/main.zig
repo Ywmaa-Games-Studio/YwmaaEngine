@@ -23,6 +23,7 @@ extern fn engine_render_thread_mode_set(mode: u32) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_look_demo_set(enabled: bool) void;
+extern fn engine_character_course_set(enabled: bool) void;
 extern fn engine_material_look_set(name: [*:0]const u8) bool;
 extern fn engine_light_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
@@ -106,6 +107,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("debug_lines")) {
         engine_debug_lines_set(true);
+    }
+    if (android_extra_bool("character_course")) {
+        engine_character_course_set(true);
     }
     if (android_extra_bool("look_demo")) {
         engine_look_demo_set(true);
@@ -328,6 +332,9 @@ pub fn main(init: std.process.Init) !void {
             engine_moving_camera_set(true);
         } else if (std.mem.eql(u8, arg, "--debug-lines")) {
             engine_debug_lines_set(true);
+        } else if (std.mem.eql(u8, arg, "--character-course")) {
+            // Stairs, slopes and platforms, to walk through.
+            engine_character_course_set(true);
         } else if (std.mem.eql(u8, arg, "--look-demo")) {
             engine_look_demo_set(true);
         } else if (std.mem.startsWith(u8, arg, "--look=")) {

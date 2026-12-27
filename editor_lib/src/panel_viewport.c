@@ -917,7 +917,7 @@ static void colliders_draw(EDITOR* editor) {
     for (u32 i = 0; i < editor->selection.count && left; ++i) {
         const ENTITY_HANDLE root = editor->selection.entities[i];
         for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity) && left; entity = scene_tree_next(tree, root, entity)) {
-            if (!yworld_has(tree->world, entity, tree->collider)) continue;
+            if (!yworld_has(tree->world, entity, tree->collider) && !yworld_has(tree->world, entity, tree->character_controller)) continue;
             if (!state->collider_lines) state->collider_lines = collider_lines_create();
             if (!state->collider_lines) return;
             --left;

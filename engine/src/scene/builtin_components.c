@@ -85,6 +85,25 @@ YPROPERTY_STRUCT(TRIGGER_AREA_COMP, TRIGGER_AREA_COMP_DEFAULT,
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Switched off, everything in it goes out")),
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, detects_static, YPROP_ALL, .tooltip = YHELP("Also what stands still, such as walls. Costs more")),
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, reports_stay, YPROP_ALL, .tooltip = YHELP("Also tells in every step who is still inside")));
+
+static const YENUM_VALUE character_motions[] = {YENUM("walking", CHARACTER_WALKING, .label = "Walking"), YENUM("floating", CHARACTER_FLOATING, .label = "Floating")};
+YPROPERTY_STRUCT(CHARACTER_CONTROLLER_COMP, CHARACTER_CONTROLLER_COMP_DEFAULT,
+    YPROPERTY_VEC3(CHARACTER_CONTROLLER_COMP, velocity, YPROP_ALL, .tooltip = YHELP("In m/s. The game's code writes how fast it should go, and reads what walls left of it")),
+    YPROPERTY_ENUM(CHARACTER_CONTROLLER_COMP, motion, character_motions, YPROP_ALL, .tooltip = YHELP("Walking: with gravity, slopes and steps. Floating: for flying, swimming and space")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, height, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("In meters, all of it. The entity is at its feet. A smaller one while the game runs is crouching")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, radius, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("In meters. Half as wide as it is")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, slope_limit, YPROP_ALL, .max = 90.0, .step = 1.0, .tooltip = YHELP("In degrees. It can't walk up what is steeper, and slides down there")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, step_height, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("In meters. It walks up and down stairs with steps of up to this height")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, gravity_factor, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.1, .tooltip = YHELP("Times the gravity. 0: the game's code does the falling")),
+    YPROPERTY_VEC3(CHARACTER_CONTROLLER_COMP, up, YPROP_ALL, .tooltip = YHELP("Where its head is. Gravity pulls it the other way, such as for walking around a planet")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, mass, YPROP_ALL, .max = INFINITY, .tooltip = YHELP("In kg: how hard it presses on what it stands on")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, push_force, YPROP_ALL, .max = INFINITY, .step = 10.0, .tooltip = YHELP("In newtons: how hard it pushes things out of its way. 0: they are like walls")),
+    YPROPERTY_FLAGS(CHARACTER_CONTROLLER_COMP, layer, layers, YPROP_ALL, .tooltip = YHELP("What it is. Usually one of them")),
+    YPROPERTY_FLAGS(CHARACTER_CONTROLLER_COMP, mask, layers, YPROP_ALL, .tooltip = YHELP("The layers that it collides with. Both sides have to want it")),
+    YPROPERTY_BOOL(CHARACTER_CONTROLLER_COMP, is_solid, YPROP_ALL, .label = "Solid", .tooltip = YHELP("Others bump into it, and rays hit it. Without, only a TriggerArea notices it")),
+    YPROPERTY_BOOL(CHARACTER_CONTROLLER_COMP, turns_with_ground, YPROP_ALL, .tooltip = YHELP("On a turning platform, it turns with it")),
+    YPROPERTY_BOOL(CHARACTER_CONTROLLER_COMP, is_on_ground, YPROP_INSPECT | YPROP_READONLY, .label = "On ground", .tooltip = YHELP("Whether it stands on something, while the game runs")),
+    YPROPERTY_F32(CHARACTER_CONTROLLER_COMP, air_time, YPROP_INSPECT | YPROP_READONLY, .max = INFINITY, .tooltip = YHELP("How many seconds ago it stood on something. 0 on the ground and while floating")));
 //END Physics
 
 const BUILTIN_PROPERTIES builtin_properties = {
@@ -99,4 +118,5 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .rigid_body = YSTRUCT_OF(RIGID_BODY_COMP),
     .collider = YSTRUCT_OF(COLLIDER_COMP),
     .trigger_area = YSTRUCT_OF(TRIGGER_AREA_COMP),
+    .character_controller = YSTRUCT_OF(CHARACTER_CONTROLLER_COMP),
 };

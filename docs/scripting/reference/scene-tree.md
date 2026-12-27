@@ -61,6 +61,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID unseen;  // A sparse tag: was dirty, and the physics haven't looked at it yet.
     COMPONENT_ID moved;   // A sparse tag: as dirty, but the physics know of it.
     struct SCENE_PHYSICS* physics;
+    COMPONENT_ID character_controller;
 } SCENE_TREE;
 ```
 

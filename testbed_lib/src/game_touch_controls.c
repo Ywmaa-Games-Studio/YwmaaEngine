@@ -91,8 +91,12 @@ void game_touch_controls_update(APPLICATION* game_instance, f32 delta_time) {
                 stick_x /= length;
                 stick_y /= length;
             }
-            camera_move_forward(state->world_camera, -stick_y * move_speed * delta_time);
-            camera_move_right(state->world_camera, stick_x * move_speed * delta_time);
+            if (character_course_is_active(state)) {
+                character_course_input(state, (Vector2){{{stick_x, -stick_y}}}, 0.0f, false, false);
+            } else {
+                camera_move_forward(state->world_camera, -stick_y * move_speed * delta_time);
+                camera_move_right(state->world_camera, stick_x * move_speed * delta_time);
+            }
         } else if (current.id == touch->look_touch_id) {
             INPUT_TOUCH previous;
             if (!input_get_previous_touch(current.id, &previous)) {

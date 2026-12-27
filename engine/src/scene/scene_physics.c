@@ -21,6 +21,7 @@ typedef enum BODY_KIND {
     BODY_KIND_KINEMATIC,
     BODY_KIND_DYNAMIC,
     BODY_KIND_AREA,
+    BODY_KIND_CHARACTER,
 } BODY_KIND;
 
 typedef struct PLACE {
@@ -42,8 +43,22 @@ typedef enum BODY_LIST {
     LIST_KINEMATIC,  // Kinematic ones that move, or did in the last step.
     LIST_FORCED,     // With a constant force.
     LIST_FOLLOWERS,  // Below another body.
+    LIST_CHARACTERS,
     LIST_COUNT,
 } BODY_LIST;
+
+typedef struct CHARACTER {
+    YPHYS_CHARACTER_HANDLE handle;
+    YPHYS_CHARACTER_DESC desc;  // What the physics know.
+    Matrice4 scale;
+    YPHYS_CHARACTER_STATE state;  // After the last step.
+    u32 first_carried;  // In `carried`: what is below it.
+} CHARACTER;
+
+typedef struct CARRIED {
+    YPHYS_BODY_HANDLE body;
+    u32 next;
+} CARRIED;
 
 typedef struct BODY {
     ENTITY_HANDLE entity;  // Invalid: unused, and `next_free` is the next one.
@@ -53,7 +68,7 @@ typedef struct BODY {
     u8 kind;
     b8 has_target;   // Kinematic: it goes to `place` in the next step.
     b8 is_teleport;  // The next change of its Transform isn't a movement.
-    b8 is_resting;   // Dynamic: it sleeps, and its last place is known.
+    b8 is_resting;   // Dynamic: it sleeps, and its last place is known. Character: it stands still.
     b8 has_parent;   // Something above it has a Transform that isn't at 0.
     b8 is_parent_mirrored;
     b8 reports_stay;
@@ -64,6 +79,7 @@ typedef struct BODY {
 
     YPHYS_BODY_HANDLE body;
     COLLIDER_SHAPE* shape;
+    CHARACTER* character;  // `body` is then its own, which others notice.
     BODY_SETTINGS settings;
     Vector3 constant_force;
     // What the components had when they were last looked at or written, to know what somebody else changed.
@@ -71,13 +87,13 @@ typedef struct BODY {
     Vector3 seen_linear, seen_angular;
 
     PLACE place;     // In the world, after the last step.
-    PLACE from, to;  // Drawn between these. Dynamic: in the world. Kinematic: as in its Transform.
+    PLACE from, to;  // Drawn between these. Dynamic and characters: in the world. Kinematic: as in its Transform.
     Matrice4 parent;  // Only with has_parent, as the next two.
     Matrice4 parent_inverse;
     Quaternion parent_rotation;
 } BODY;
 
-enum { WARNED_NO_COLLIDER = 1, WARNED_NO_TRANSFORM = 2, WARNED_MESH = 4, WARNED_SHEARED = 8, WARNED_AREA = 16 };
+enum { WARNED_NO_COLLIDER = 1, WARNED_NO_TRANSFORM = 2, WARNED_MESH = 4, WARNED_SHEARED = 8, WARNED_AREA = 16, WARNED_CHARACTER = 32, WARNED_CHARACTER_SHAPE = 64 };
 
 typedef struct PAIR {
     u32 a, b;  // Bodies. In an area's pair, a is the area.
@@ -120,6 +136,8 @@ struct SCENE_PHYSICS {
     BUFFER marked;   // ENTITY_HANDLE
     BUFFER pieces;   // COLLIDER_PIECE
     BUFFER members;  // ENTITY_HANDLE: the Colliders of a body
+    BUFFER carried;  // CARRIED
+    BUFFER ignored;  // YPHYS_BODY_HANDLE
 
     BUFFER pairs[2];  // PAIR
     u32 pairs_now;    // Which of the two is that of the last step.
@@ -272,10 +290,6 @@ static void parent_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, b8 i
 
 //START Which Colliders are one body
 
-static b8 is_group(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
-    return yworld_has(tree->world, entity, tree->rigid_body) || yworld_has(tree->world, entity, tree->trigger_area);
-}
-
 static BODY* body_from_link(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity, COMPONENT_ID link_type) {
     const PHYSICS_LINK_COMP* link = yworld_get(physics->tree->world, entity, link_type);
     if (!link || link->body >= physics->body_capacity) return 0;
@@ -330,7 +344,7 @@ static void entity_look(SCENE_PHYSICS* physics, ENTITY_HANDLE entity) {
         const BODY* body = body_from_link(physics, entity, links[i]);
         if (body) list_add(physics, LIST_TOUCHED, (u32)(body - physics->bodies));
     }
-    if (is_group(tree, entity)) entity_touch(physics, entity);
+    if (collider_is_group(tree, entity)) entity_touch(physics, entity);
     if (yworld_has(tree->world, entity, tree->collider)) {
         const ENTITY_HANDLE owner = collider_owner_get(tree, entity);
         entity_touch(physics, owner);
@@ -352,9 +366,9 @@ static void marked_collect(SCENE_PHYSICS* physics, COMPONENT_ID tag, COMPONENT_I
     while (yquery_next(&query)) {
         const HIERARCHY_COMP* links = yquery_column(&query, tree->hierarchy);
         // Most of what moves in a game has nothing to do with physics.
-        const COMPONENT_ID types[] = {tree->physics_body, tree->physics_collider, tree->rigid_body, tree->collider, tree->trigger_area};
+        const COMPONENT_ID types[] = {tree->physics_body, tree->physics_collider, tree->rigid_body, tree->collider, tree->trigger_area, tree->character_controller};
         b8 is_relevant = false;
-        for (u32 i = 0; i < 5; ++i) is_relevant |= yquery_column(&query, types[i]) != 0;
+        for (u32 i = 0; i < 6; ++i) is_relevant |= yquery_column(&query, types[i]) != 0;
         for (u32 i = 0; i < query.count; ++i) {
             if (is_relevant || (links && entity_handle_is_valid(links[i].first_child))) BUFFER_ADD(&physics->marked, ENTITY_HANDLE, query.entities[i]);
         }
@@ -382,7 +396,13 @@ static void warn(BODY* body, const SCENE_TREE* tree, u8 warning, const char* tex
 
 static void physics_body_remove(SCENE_PHYSICS* physics, u32 index) {
     BODY* body = &physics->bodies[index];
-    if (body->body.generation) yphysics_body_destroy(physics->shapes.world, body->body);
+    if (body->character) {
+        yphysics_character_destroy(physics->shapes.world, body->character->handle);
+        yfree(body->character);
+        body->character = 0;
+    } else if (body->body.generation) {
+        yphysics_body_destroy(physics->shapes.world, body->body);
+    }
     collider_shape_release(&physics->shapes, body->shape);
     body->body = (YPHYS_BODY_HANDLE){0};
     body->shape = 0;
@@ -391,6 +411,7 @@ static void physics_body_remove(SCENE_PHYSICS* physics, u32 index) {
     list_remove(physics, LIST_KINEMATIC, index);
     list_remove(physics, LIST_FORCED, index);
     list_remove(physics, LIST_MOVING, index);
+    list_remove(physics, LIST_CHARACTERS, index);
     // Then it is drawn where its Transform says.
     if (yworld_is_alive(physics->tree->world, body->entity)) yworld_remove(physics->tree->world, body->entity, physics->tree->drawn_transform);
 }
@@ -465,7 +486,7 @@ static void members_collect(SCENE_PHYSICS* physics, ENTITY_HANDLE owner, b8 only
     for (;;) {
         const HIERARCHY_COMP* links = yworld_get(tree->world, entity, tree->hierarchy);
         const b8 is_owner = entity_handle_equals(entity, owner);
-        const b8 is_other = !is_owner && is_group(tree, entity) && yworld_has(tree->world, entity, tree->transform);
+        const b8 is_other = !is_owner && collider_is_group(tree, entity) && yworld_has(tree->world, entity, tree->transform);
         if (!is_other && yworld_has(tree->world, entity, tree->collider)) BUFFER_ADD(&physics->members, ENTITY_HANDLE, entity);
         if (only_itself || !links) return;
         if (!is_other && entity_handle_is_valid(links->first_child)) {
@@ -558,6 +579,75 @@ static void transform_write(SCENE_PHYSICS* physics, BODY* body, PLACE local) {
     yworld_add(tree->world, body->entity, tree->moved, 0);
 }
 
+// These go their own way, whatever is above them.
+static b8 is_free(u8 kind) {
+    return kind == BODY_KIND_DYNAMIC || kind == BODY_KIND_CHARACTER;
+}
+
+//START Characters
+
+static YPHYS_CHARACTER_DESC character_desc_get(const BODY* body, u32 index, const CHARACTER_CONTROLLER_COMP* component, const Matrice4* scale) {
+    YPHYS_CHARACTER_DESC desc;
+    yzero_memory(&desc, sizeof(desc));  // It is compared with memcmp.
+    character_size_get(component, scale, &desc.height, &desc.radius);
+    desc.up = character_up_get(component);
+    desc.slope_limit = deg_to_rad(YMIN(at_least_0(component->slope_limit), 90.0f));
+    desc.step_height = at_least_0(component->step_height);
+    desc.mass = at_least_0(component->mass);
+    desc.push_force = at_least_0(component->push_force);
+    desc.is_solid = component->is_solid;
+    desc.has_layers = true;
+    desc.layer = component->layer;
+    desc.mask = component->mask;
+    desc.user_data = (u64)body->serial << 32 | index;
+    return desc;
+}
+
+static void character_state_take(SCENE_PHYSICS* physics, CHARACTER* character) {
+    if (!yphysics_character_state_get(physics->shapes.world, character->handle, &character->state)) yzero_memory(&character->state, sizeof(character->state));
+}
+
+// `turn`: only turned by somebody, so it doesn't jump to another place.
+static void character_refresh(SCENE_PHYSICS* physics, u32 index, const CHARACTER_CONTROLLER_COMP* component, const Matrice4* scale, b8 has_moved, b8 is_only_turned, Quaternion old_rotation) {
+    BODY* body = &physics->bodies[index];
+    if (!world_ensure(physics)) {
+        physics_body_remove(physics, index);
+        return;
+    }
+    if (!body->character) {
+        CHARACTER* character = yallocate_aligned(sizeof(CHARACTER), _Alignof(CHARACTER), MEMORY_TAG_PHYSICS);
+        if (!character) return;
+        yzero_memory(character, sizeof(*character));
+        character->desc = character_desc_get(body, index, component, scale);
+        YPHYS_CHARACTER_DESC desc = character->desc;
+        desc.position = body->place.position;
+        if (!yphysics_character_create(physics->shapes.world, &desc, &character->handle)) {
+            yfree(character);
+            if (!physics->is_full) PRINT_ERROR("A character of the scene can't be created. If there are too many bodies, max_bodies has to be higher. The others aren't in the log.");
+            physics->is_full = true;
+            return;
+        }
+        body->character = character;
+        body->kind = BODY_KIND_CHARACTER;
+        yphysics_character_body_get(physics->shapes.world, character->handle, &body->body);
+        character_state_take(physics, character);
+        list_add(physics, LIST_CHARACTERS, index);
+        body->from = body->to = body->place;
+    } else if (is_only_turned) {
+        if (!physics->is_in_step) body->from.rotation = unit(Quaternion_multiply(Quaternion_multiply(body->place.rotation, Quaternion_conjugate(old_rotation)), body->from.rotation));
+        body->to.rotation = body->place.rotation;
+    } else if (has_moved) {
+        yphysics_character_position_set(physics->shapes.world, body->character->handle, body->place.position);
+        character_state_take(physics, body->character);
+        body->from = body->to = body->place;
+    }
+    body->character->scale = *scale;
+    body->is_resting = false;
+    list_add(physics, LIST_MOVING, index);
+}
+
+//END Characters
+
 // Brings a body up to date with the components.
 static void body_refresh(SCENE_PHYSICS* physics, u32 index) {
     const SCENE_TREE* tree = physics->tree;
@@ -570,17 +660,24 @@ static void body_refresh(SCENE_PHYSICS* physics, u32 index) {
     const RIGID_BODY_COMP* rigid = yworld_get(tree->world, entity, tree->rigid_body);
     const TRIGGER_AREA_COMP* area = yworld_get(tree->world, entity, tree->trigger_area);
     const TRANSFORM_COMP* transform = yworld_get(tree->world, entity, tree->transform);
-    const b8 is_owner = (rigid || area) && transform;
-    if (!rigid && !area && (!yworld_has(tree->world, entity, tree->collider) || !entity_handle_equals(collider_owner_get(tree, entity), entity))) {
+    const CHARACTER_CONTROLLER_COMP* character = yworld_get(tree->world, entity, tree->character_controller);
+    const b8 is_owner = (rigid || area || character) && transform;
+    if (!rigid && !area && !character && (!yworld_has(tree->world, entity, tree->collider) || !entity_handle_equals(collider_owner_get(tree, entity), entity))) {
         body_release(physics, index);
         return;
     }
-    if ((rigid || area) && !transform) {
-        warn(body, tree, WARNED_NO_TRANSFORM, "it needs a Transform. Without, its RigidBody or TriggerArea does nothing.");
+    if ((rigid || area || character) && !transform) {
+        warn(body, tree, WARNED_NO_TRANSFORM, "it needs a Transform. Without, its RigidBody, TriggerArea or CharacterController does nothing.");
         if (!yworld_has(tree->world, entity, tree->collider) || !entity_handle_equals(collider_owner_get(tree, entity), entity)) {
             physics_body_remove(physics, index);
             return;
         }
+        rigid = 0;
+        area = 0;
+        character = 0;
+    }
+    if (character && (rigid || area)) {
+        warn(body, tree, WARNED_CHARACTER, "it has a CharacterController and also a RigidBody or a TriggerArea, and only the first one works. Put the others on an entity below it.");
         rigid = 0;
         area = 0;
     }
@@ -593,9 +690,12 @@ static void body_refresh(SCENE_PHYSICS* physics, u32 index) {
 
     //START Where it is
     BODY_KIND kind = BODY_KIND_STATIC;
-    if (area) kind = area->is_active ? BODY_KIND_AREA : BODY_KIND_NONE;
+    if (character) kind = BODY_KIND_CHARACTER;
+    else if (area) kind = area->is_active ? BODY_KIND_AREA : BODY_KIND_NONE;
     else if (rigid && rigid->type == RIGID_BODY_DYNAMIC) kind = BODY_KIND_DYNAMIC;
     else if (rigid && rigid->type == RIGID_BODY_KINEMATIC) kind = BODY_KIND_KINEMATIC;
+
+    if (body->kind != BODY_KIND_NONE && (body->kind == BODY_KIND_CHARACTER) != (kind == BODY_KIND_CHARACTER)) physics_body_remove(physics, index);
 
     Matrice4 parent;
     parent_matrix_get(tree, entity, false, &parent);
@@ -603,18 +703,20 @@ static void body_refresh(SCENE_PHYSICS* physics, u32 index) {
     const HIERARCHY_COMP* links = yworld_get(tree->world, entity, tree->hierarchy);
     body->depth = links ? links->depth : 0;
     b8 is_follower = false;
-    for (ENTITY_HANDLE above = parent_entity(tree, entity); (rigid || area) && entity_handle_is_valid(above) && !is_follower; above = parent_entity(tree, above)) {
-        is_follower = yworld_has(tree->world, above, tree->rigid_body);
+    for (ENTITY_HANDLE above = parent_entity(tree, entity); is_owner && entity_handle_is_valid(above) && !is_follower; above = parent_entity(tree, above)) {
+        is_follower = yworld_has(tree->world, above, tree->rigid_body) || yworld_has(tree->world, above, tree->character_controller);
     }
     list_set(physics, LIST_FOLLOWERS, index, is_follower);
 
     const b8 is_new = body->kind == BODY_KIND_NONE;
     const PLACE local = {now.position, unit(now.rotation)};
     const b8 local_moved = memcmp(&now.position, &body->seen.position, sizeof(Vector3)) != 0 || memcmp(&now.rotation, &body->seen.rotation, sizeof(Quaternion)) != 0;
+    const Quaternion old_rotation = body->place.rotation;
+    const b8 is_only_turned = !is_new && !parent_moved && memcmp(&now.position, &body->seen.position, sizeof(Vector3)) == 0;
     b8 has_moved = is_new || local_moved;
     if (!has_moved && parent_moved) {
         // Below another body, a dynamic one goes its own way.
-        if (is_follower && kind == BODY_KIND_DYNAMIC && body->kind == BODY_KIND_DYNAMIC) transform_write(physics, body, place_to_local(body, body->place));
+        if (is_follower && is_free(kind) && body->kind == kind) transform_write(physics, body, place_to_local(body, body->place));
         else has_moved = true;
     }
     if (has_moved) {
@@ -629,6 +731,11 @@ static void body_refresh(SCENE_PHYSICS* physics, u32 index) {
     //START Its shape
     const Matrice4 scale = scale_get(body, &now);
     members_collect(physics, entity, !is_owner);
+    if (character) {
+        if (physics->members.count) warn(body, tree, WARNED_CHARACTER_SHAPE, "the shape of a CharacterController is always its capsule, so the Colliders on it and below it do nothing. One below it works with a RigidBody (Kinematic) or a TriggerArea of its own.");
+        character_refresh(physics, index, character, &scale, has_moved, has_moved && is_only_turned, old_rotation);
+        return;
+    }
     BODY_SETTINGS settings = {.gravity_factor = 1.0f};
     physics->pieces.count = 0;
     for (u32 i = 0; i < physics->members.count; ++i) {
@@ -738,6 +845,7 @@ static void changes_take(SCENE_PHYSICS* physics) {
     SCENE_TREE* tree = physics->tree;
     mark_new(physics, tree->rigid_body, tree->physics_body);
     mark_new(physics, tree->trigger_area, tree->physics_body);
+    mark_new(physics, tree->character_controller, tree->physics_body);
     mark_new(physics, tree->collider, tree->physics_collider);
     physics->marked.count = 0;
     marked_collect(physics, tree->dirty, 0);
@@ -819,6 +927,71 @@ static void forces_before_step(SCENE_PHYSICS* physics, f32 seconds) {
     }
 }
 
+// What is below a character goes with it, so it can't be in its way.
+static void carried_find(SCENE_PHYSICS* physics) {
+    const SCENE_TREE* tree = physics->tree;
+    const BUFFER* characters = &physics->lists[LIST_CHARACTERS];
+    for (u32 i = 0; i < characters->count; ++i) physics->bodies[((const u32*)characters->items)[i]].character->first_carried = NO_BODY;
+    physics->carried.count = 0;
+    const BUFFER* followers = &physics->lists[LIST_FOLLOWERS];
+    for (u32 i = 0; i < followers->count; ++i) {
+        const BODY* body = &physics->bodies[((const u32*)followers->items)[i]];
+        if (!body->body.generation || body->kind == BODY_KIND_AREA) continue;
+        for (ENTITY_HANDLE above = parent_entity(tree, body->entity); entity_handle_is_valid(above); above = parent_entity(tree, above)) {
+            const BODY* carrier = body_from_link(physics, above, tree->physics_body);
+            if (!carrier || !carrier->character) continue;
+            const u32 at = physics->carried.count;
+            BUFFER_ADD(&physics->carried, CARRIED, (CARRIED){body->body, carrier->character->first_carried});
+            if (physics->carried.count > at) carrier->character->first_carried = at;
+        }
+    }
+}
+
+// After the platforms know where they go, and before they are there.
+static void characters_move(SCENE_PHYSICS* physics, f32 seconds) {
+    const SCENE_TREE* tree = physics->tree;
+    const YPHYSICS_WORLD world = physics->shapes.world;
+    const BUFFER* characters = &physics->lists[LIST_CHARACTERS];
+    if (!characters->count) return;
+    carried_find(physics);
+    const f32 gravity = physics->config.has_gravity ? Vector3_length(physics->config.gravity) : 9.81f;
+    for (u32 i = 0; i < characters->count; ++i) {
+        const u32 index = ((const u32*)characters->items)[i];
+        BODY* body = &physics->bodies[index];
+        CHARACTER* character = body->character;
+        CHARACTER_CONTROLLER_COMP* component = yworld_get(tree->world, body->entity, tree->character_controller);
+        if (!component) continue;
+        const YPHYS_CHARACTER_DESC desc = character_desc_get(body, index, component, &character->scale);
+        if (memcmp(&desc, &character->desc, sizeof(desc)) != 0 && yphysics_character_settings_set(world, character->handle, &desc)) character->desc = desc;
+
+        physics->ignored.count = 0;
+        for (u32 at = character->first_carried; at != NO_BODY; at = ((const CARRIED*)physics->carried.items)[at].next) {
+            BUFFER_ADD(&physics->ignored, YPHYS_BODY_HANDLE, ((const CARRIED*)physics->carried.items)[at].body);
+        }
+        const f32 factor = is_number(component->gravity_factor) ? component->gravity_factor : 1.0f;
+        const YPHYS_CHARACTER_MOVE move = {
+            .velocity = only_numbers(component->velocity),
+            .gravity = Vector3_multiply_scalar(desc.up, -gravity * factor),
+            .is_floating = component->motion == CHARACTER_FLOATING,
+            .ignored = physics->ignored.items,
+            .ignored_count = physics->ignored.count,
+        };
+        if (!yphysics_character_move(world, character->handle, &move, seconds, &character->state)) continue;
+        const YPHYS_CHARACTER_STATE* state = &character->state;
+        component->velocity = state->velocity;
+        component->is_on_ground = state->is_on_ground;
+        component->air_time = state->is_on_ground || state->is_floating ? 0.0f : at_least_0(component->air_time) + seconds;
+
+        PLACE place = {state->position, body->place.rotation};
+        if (component->turns_with_ground && state->turn != 0.0f) place.rotation = unit(Quaternion_multiply(Quaternion_from_axis_angle(desc.up, state->turn, true), place.rotation));
+        body->is_resting = places_equal(&place, &body->place);
+        if (body->is_resting) continue;
+        body->place = body->to = place;
+        list_add(physics, LIST_MOVING, index);
+        if (body->at[LIST_FOLLOWERS] == NOT_IN_LIST) transform_write(physics, body, place_to_local(body, place));
+    }
+}
+
 static void state_take(SCENE_PHYSICS* physics, u32 index, const YPHYS_BODY_STATE* state) {
     const SCENE_TREE* tree = physics->tree;
     BODY* body = &physics->bodies[index];
@@ -840,8 +1013,9 @@ static void states_take(SCENE_PHYSICS* physics) {
             const u32 index = (u32)awake[i].user_data;
             BODY* body = &physics->bodies[index];
             body->awake_step = physics->step;
+            if (body->kind != BODY_KIND_DYNAMIC) continue;
             body->is_resting = false;
-            if (body->kind == BODY_KIND_DYNAMIC) state_take(physics, index, &awake[i].state);
+            state_take(physics, index, &awake[i].state);
         }
         if (count < AWAKE_BATCH) break;
     }
@@ -869,7 +1043,7 @@ static void followers_move(SCENE_PHYSICS* physics) {
         Matrice4 parent;
         parent_matrix_get(tree, body->entity, false, &parent);
         const b8 has_moved = parent_take(body, &parent);
-        if (body->kind == BODY_KIND_DYNAMIC) {
+        if (is_free(body->kind)) {
             if (has_moved || body->awake_step == physics->step || !body->is_resting) transform_write(physics, body, place_to_local(body, body->place));
             continue;
         }
@@ -995,6 +1169,7 @@ static void step_run(SCENE_PHYSICS* physics) {
     ++physics->step;
     if (physics->has_world) {
         forces_before_step(physics, seconds);
+        characters_move(physics, seconds);
         const u32 flags = yphysics_world_step(physics->shapes.world, seconds, 1);
         if (flags && !physics->warned_full) {
             PRINT_WARNING("Too many bodies touch each other for the physics of this scene, so some fall through others. With a higher max_bodies there is more room.");
@@ -1031,16 +1206,16 @@ static void places_draw(SCENE_PHYSICS* physics, f32 part) {
         BODY* body = &physics->bodies[index];
         const b8 is_there = places_equal(&body->from, &body->to);
         const PLACE place = is_there ? body->to : place_between(body->from, body->to, part);
-        const b8 is_dynamic = body->kind == BODY_KIND_DYNAMIC;
-        if (!is_dynamic || body->at[LIST_FOLLOWERS] == NOT_IN_LIST) drawn_write(physics, body, is_dynamic ? place_to_local(body, place) : place);
-        if (is_there && (is_dynamic ? body->is_resting : body->at[LIST_KINEMATIC] == NOT_IN_LIST)) list_remove(physics, LIST_MOVING, index);
+        const b8 goes_freely = is_free(body->kind);
+        if (!goes_freely || body->at[LIST_FOLLOWERS] == NOT_IN_LIST) drawn_write(physics, body, goes_freely ? place_to_local(body, place) : place);
+        if (is_there && (goes_freely ? body->is_resting : body->at[LIST_KINEMATIC] == NOT_IN_LIST)) list_remove(physics, LIST_MOVING, index);
     }
     // What is above these may be drawn somewhere else than it is.
     followers_sort(physics);
     const BUFFER* followers = &physics->lists[LIST_FOLLOWERS];
     for (u32 i = 0; i < followers->count; ++i) {
         BODY* body = &physics->bodies[((const u32*)followers->items)[i]];
-        if (body->kind != BODY_KIND_DYNAMIC) continue;
+        if (!is_free(body->kind)) continue;
         BODY drawn = {.has_parent = false};
         Matrice4 parent;
         parent_matrix_get(physics->tree, body->entity, true, &parent);
@@ -1069,10 +1244,13 @@ static b8 links_register(SCENE_TREE* tree, SCENE_PHYSICS* physics) {
 }
 
 static void physics_free(SCENE_PHYSICS* physics) {
-    for (u32 i = 0; i < physics->body_capacity; ++i) collider_shape_release(&physics->shapes, physics->bodies[i].shape);
+    for (u32 i = 0; i < physics->body_capacity; ++i) {
+        collider_shape_release(&physics->shapes, physics->bodies[i].shape);
+        if (physics->bodies[i].character) yfree(physics->bodies[i].character);
+    }
     if (physics->has_world) yphysics_world_destroy(physics->shapes.world);
     for (u32 i = 0; i < LIST_COUNT; ++i) buffer_free(&physics->lists[i]);
-    BUFFER* const buffers[] = {&physics->marked, &physics->pieces, &physics->members, &physics->pairs[0], &physics->pairs[1], &physics->area_events, &physics->contact_events};
+    BUFFER* const buffers[] = {&physics->marked, &physics->pieces, &physics->members, &physics->carried, &physics->ignored, &physics->pairs[0], &physics->pairs[1], &physics->area_events, &physics->contact_events};
     for (u32 i = 0; i < sizeof(buffers) / sizeof(buffers[0]); ++i) buffer_free(buffers[i]);
     if (physics->bodies) yfree(physics->bodies);
     yfree(physics);
@@ -1222,7 +1400,7 @@ static BODY* body_find(SCENE_PHYSICS* physics, ENTITY_HANDLE entity) {
             if (!entity_handle_is_valid(body->entity)) body = 0;
         }
         if (body) return body;
-        if (i || is_busy || !(is_group(tree, entity) || yworld_has(tree->world, entity, tree->collider))) return 0;
+        if (i || is_busy || !(collider_is_group(tree, entity) || yworld_has(tree->world, entity, tree->collider))) return 0;
         changes_take(physics);
     }
     return 0;
@@ -1274,6 +1452,24 @@ b8 scene_physics_teleport(SCENE_PHYSICS* physics, ENTITY_HANDLE entity) {
     body->is_teleport = true;
     yworld_add(physics->tree->world, body->entity, physics->tree->dirty, 0);
     return true;
+}
+
+static const BODY* character_find(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity) {
+    const BODY* body = body_from_link(physics, entity, physics->tree->physics_body);
+    return body && body->character ? body : 0;
+}
+
+b8 scene_physics_character_ground(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity, PHYSICS_CHARACTER_GROUND* out_ground) {
+    const BODY* body = character_find(physics, entity);
+    if (!body || (!body->character->state.is_on_ground && !body->character->state.is_sliding)) return false;
+    const YPHYS_CHARACTER_STATE* state = &body->character->state;
+    *out_ground = (PHYSICS_CHARACTER_GROUND){scene_physics_entity_get(physics, state->ground_user_data), state->ground_position, state->ground_normal, state->ground_velocity, state->is_sliding};
+    return true;
+}
+
+f32 scene_physics_character_height(const SCENE_PHYSICS* physics, ENTITY_HANDLE entity) {
+    const BODY* body = character_find(physics, entity);
+    return body ? body->character->state.height : 0.0f;
 }
 
 b8 scene_physics_ray_cast(const SCENE_PHYSICS* physics, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, PHYSICS_RAY_HIT* out_hit) {

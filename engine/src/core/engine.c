@@ -1053,6 +1053,16 @@ b8 engine_moving_camera_get(void) {
     return moving_camera_enabled;
 }
 
+static b8 character_course_enabled = false;
+
+void engine_character_course_set(b8 enabled) {
+    character_course_enabled = enabled;
+}
+
+b8 engine_character_course_get(void) {
+    return character_course_enabled;
+}
+
 static b8 look_demo_enabled = false;
 static E_MATERIAL_LOOK material_look = MATERIAL_LOOK_OF_SHADER;
 

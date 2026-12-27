@@ -248,6 +248,57 @@ static u8 physics(const char* library) {
     return true;
 }
 
+static u8 characters(const char* library) {
+#ifdef YPHYSICS_NONE
+    (void)library;  // Nobody walks.
+#else
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD
+        "[entity id=\"2\" name=\"Floor\" parent=\"1\"]\nTransform = { scale = [40.0, 1.0, 40.0] }\nCollider = {}\n\n"
+        "[entity id=\"3\" name=\"Step\" parent=\"1\"]\nTransform = { position = [0.0, 0.5, -6.0], scale = [4.0, 0.6, 4.0] }\nCollider = {}\n\n"
+        "[entity id=\"4\" name=\"Player\" parent=\"1\"]\nTransform = { position = [0.0, 1.0, 0.0] }\nCharacterController = {}\n"));
+    const SCENE_TREE* tree = played.run.game.tree;
+    const ENTITY_HANDLE player = entity_get(&played, "Player");
+    frames(&played, 5);
+    expect_to_be_true(yabs(place_get(&played, "Player").position.y - 0.5f) < 0.01f);
+    // Forward, and up the step.
+    input_process_key(KEY_W, true);
+    frames(&played, 13);
+    input_process_key(KEY_W, false);
+    expect_to_be_true(yabs(place_get(&played, "Player").position.z + 5.2f) < 0.1f && yabs(place_get(&played, "Player").position.y - 0.8f) < 0.01f);
+    frames(&played, 1);
+    const f32 z = place_get(&played, "Player").position.z;
+    // Two jumps, and no third one.
+    f32 highest = 0.0f;
+    for (u32 i = 0; i < 25; ++i) {
+        if (i == 0 || i == 5 || i == 8) docs_key_press_later(KEY_SPACE, 0);
+        frames(&played, 1);
+        highest = YMAX(highest, place_get(&played, "Player").position.y);
+    }
+    expect_to_be_true(highest > 2.8f && highest < 3.5f && yabs(place_get(&played, "Player").position.y - 0.8f) < 0.01f && yabs(place_get(&played, "Player").position.z - z) < 0.01f);
+    // Higher from the trampoline.
+    ((NAME_COMP*)yworld_get(tree->world, entity_get(&played, "Step"), tree->name))->name = yname_create("Trampoline");
+    docs_key_press_later(KEY_SPACE, 0);
+    for (u32 i = 0; i < 45; ++i) {
+        frames(&played, 1);
+        highest = YMAX(highest, place_get(&played, "Player").position.y);
+    }
+    expect_to_be_true(highest > 5.0f && yabs(place_get(&played, "Player").position.y - 0.8f) < 0.01f);
+    // Crouching and turning.
+    input_process_key(KEY_C, true);
+    input_process_key(KEY_Q, true);
+    frames(&played, 5);
+    expect_to_be_true(yabs(scene_physics_character_height(played.run.game.physics, player) - 1.0f) < 0.001f && yabs(angle_get(&played, "Player") - rad_to_deg(1.5f)) < 0.5f);
+    input_process_key(KEY_C, false);
+    input_process_key(KEY_Q, false);
+    frames(&played, 2);
+    expect_to_be_true(yabs(scene_physics_character_height(played.run.game.physics, player) - 1.8f) < 0.001f);
+    expect_to_be_true(((const CHARACTER_CONTROLLER_COMP*)yworld_get(tree->world, player, tree->character_controller))->is_on_ground);
+    end(&played);
+#endif
+    return true;
+}
+
 static u8 systems(const char* library) {
     PLAYED played;
     expect_to_be_true(play(&played, library, SPINNERS "HEALTH = { now = 90.0 }\nDRIFT = {}\n"));
@@ -288,7 +339,7 @@ static const struct {
     u8 (*run)(const char* library);
 } pages[] = {
     {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
-    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
 

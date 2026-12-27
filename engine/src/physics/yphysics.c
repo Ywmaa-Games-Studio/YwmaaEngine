@@ -121,6 +121,31 @@ u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 pos
     (void)world; (void)shape; (void)position; (void)rotation; (void)filter; (void)out_hits; (void)max_hits;
     return 0;
 }
+b8 yphysics_character_create(YPHYSICS_WORLD world, const YPHYS_CHARACTER_DESC* desc, YPHYS_CHARACTER_HANDLE* out_character) {
+    (void)world; (void)desc;
+    if (out_character) *out_character = (YPHYS_CHARACTER_HANDLE){0};
+    return false;
+}
+b8 yphysics_character_destroy(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character) { (void)world; (void)character; return false; }
+b8 yphysics_character_is_valid(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character) { (void)world; (void)character; return false; }
+b8 yphysics_character_settings_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_DESC* desc) { (void)world; (void)character; (void)desc; return false; }
+b8 yphysics_character_position_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, Vector3 position) { (void)world; (void)character; (void)position; return false; }
+b8 yphysics_character_move(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_MOVE* move, f32 dt, YPHYS_CHARACTER_STATE* out_state) {
+    (void)world; (void)character; (void)move; (void)dt;
+    if (out_state) *out_state = (YPHYS_CHARACTER_STATE){0};
+    return false;
+}
+b8 yphysics_character_state_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_CHARACTER_STATE* out_state) {
+    (void)world; (void)character;
+    if (out_state) *out_state = (YPHYS_CHARACTER_STATE){0};
+    return false;
+}
+b8 yphysics_character_state_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_STATE* state) { (void)world; (void)character; (void)state; return false; }
+b8 yphysics_character_body_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_BODY_HANDLE* out_body) {
+    (void)world; (void)character;
+    if (out_body) *out_body = (YPHYS_BODY_HANDLE){0};
+    return false;
+}
 void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {
     (void)world; (void)box; (void)line; (void)context;
 }
@@ -415,6 +440,66 @@ u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 pos
     WORLD_SLOT* slot = slot_find(world);
     if (!slot || !out_hits || !max_hits || !vector_is_usable(position)) return 0;
     return slot->plugin->overlap(slot->world, shape, position, rotation, filter ? filter : &filter_all, out_hits, max_hits);
+}
+
+static b8 character_check(const YPHYS_CHARACTER_DESC* desc) {
+    const f32 numbers[] = {desc->height, desc->radius, desc->slope_limit, desc->step_height, desc->mass, desc->push_force};
+    for (u32 i = 0; i < sizeof(numbers) / sizeof(numbers[0]); ++i) if (!(numbers[i] >= 0.0f && numbers[i] < 1.0e15f)) return false;
+    return vector_is_usable(desc->up);
+}
+
+b8 yphysics_character_create(YPHYSICS_WORLD world, const YPHYS_CHARACTER_DESC* desc, YPHYS_CHARACTER_HANDLE* out_character) {
+    if (!out_character) return false;
+    *out_character = (YPHYS_CHARACTER_HANDLE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && desc && character_check(desc) && vector_is_usable(desc->position) && slot->plugin->character_create(slot->world, desc, out_character);
+}
+
+b8 yphysics_character_destroy(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->character_destroy(slot->world, character);
+}
+
+b8 yphysics_character_is_valid(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->character_is_valid(slot->world, character);
+}
+
+b8 yphysics_character_settings_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_DESC* desc) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && desc && character_check(desc) && slot->plugin->character_settings_set(slot->world, character, desc);
+}
+
+b8 yphysics_character_position_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, Vector3 position) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && vector_is_usable(position) && slot->plugin->character_position_set(slot->world, character, position);
+}
+
+b8 yphysics_character_move(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_MOVE* move, f32 dt, YPHYS_CHARACTER_STATE* out_state) {
+    if (out_state) *out_state = (YPHYS_CHARACTER_STATE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !move || !(dt > 0.0f) || !vector_is_usable(move->velocity) || !vector_is_usable(move->gravity)) return false;
+    return slot->plugin->character_move(slot->world, character, move, dt) && (!out_state || slot->plugin->character_state_get(slot->world, character, out_state));
+}
+
+b8 yphysics_character_state_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_CHARACTER_STATE* out_state) {
+    if (!out_state) return false;
+    *out_state = (YPHYS_CHARACTER_STATE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->character_state_get(slot->world, character, out_state);
+}
+
+b8 yphysics_character_state_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_STATE* state) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !state || !vector_is_usable(state->position) || !vector_is_usable(state->velocity) || !vector_is_usable(state->carried_velocity)) return false;
+    return vector_is_usable(state->ground_normal) && state->height >= 0.0f && isfinite(state->height) && slot->plugin->character_state_set(slot->world, character, state);
+}
+
+b8 yphysics_character_body_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_BODY_HANDLE* out_body) {
+    if (!out_body) return false;
+    *out_body = (YPHYS_BODY_HANDLE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->character_body_get(slot->world, character, out_body);
 }
 
 void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context) {

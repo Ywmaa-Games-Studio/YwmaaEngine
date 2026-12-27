@@ -36,7 +36,7 @@ static u8 builtin_tables(void) {
         COMPONENT_ID component;
         const void* normal;
         const char* name;
-        const char* fields[13];
+        const char* fields[18];
     } types[] = {
         {tree->transform, &transform, "Transform", {"position", "rotation", "scale"}},
         {tree->name, &name, "Name", {"name"}},
@@ -49,6 +49,7 @@ static u8 builtin_tables(void) {
         {tree->rigid_body, &RIGID_BODY_COMP_DEFAULT, "RigidBody", {"type", "mass", "linear_damping", "angular_damping", "gravity_factor", "linear_velocity", "angular_velocity", "constant_force", "is_continuous", "never_sleeps", "reports_contacts", "reports_stay"}},
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
         {tree->trigger_area, &TRIGGER_AREA_COMP_DEFAULT, "TriggerArea", {"is_active", "detects_static", "reports_stay"}},
+        {tree->character_controller, &CHARACTER_CONTROLLER_COMP_DEFAULT, "CharacterController", {"velocity", "motion", "height", "radius", "slope_limit", "step_height", "gravity_factor", "up", "mass", "push_force", "layer", "mask", "is_solid", "turns_with_ground", "is_on_ground", "air_time"}},
     };
     const ENTITY_HANDLE entity = yworld_spawn(world, 0, 0);
     for (u32 i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
@@ -57,7 +58,9 @@ static u8 builtin_tables(void) {
         u32 count = 0;
         for (; types[i].fields[count]; ++count) {
             const YPROPERTY_DESC* property = property_of(world, types[i].component, types[i].fields[count]);
-            expect_to_be_true(property && property->flags == YPROP_ALL);
+            // What only the running game knows isn't saved.
+            const b8 is_result = strcmp(types[i].fields[count], "is_on_ground") == 0 || strcmp(types[i].fields[count], "air_time") == 0;
+            expect_to_be_true(property && property->flags == (is_result ? YPROP_INSPECT | YPROP_READONLY : YPROP_ALL));
         }
         expect_should_be(count, desc->properties->property_count);
         expect_to_be_true(yworld_add(world, entity, types[i].component, 0));
@@ -72,7 +75,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(11, with_properties);
+    expect_should_be(12, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

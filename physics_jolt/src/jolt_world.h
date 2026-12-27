@@ -6,6 +6,7 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/Mutex.h>
 #include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -32,7 +33,9 @@ public:
         cBody = 0,
         cSensor = 1,            // no other sensors, and nothing static
         cSensorWithStatic = 2,  // no other sensors
+        cGhost = 3,             // only for sensors: a character that nobody else notices
     };
+    static bool sIsSensor(Kind inKind) { return inKind == cSensor || inKind == cSensorWithStatic; }
 
     // False if there are too many different ones.
     bool Acquire(u32 inLayer, u32 inMask, bool inIsMoving, Kind inKind, JPH::ObjectLayer& outLayer);
@@ -45,7 +48,8 @@ public:
         const Pair& pair1 = mPairs[inLayer1 >> 1];
         const Pair& pair2 = mPairs[inLayer2 >> 1];
         // At most one of the two is a sensor, and it only sees static ones if it wants to.
-        if (pair1.kind && pair2.kind) return false;
+        if (sIsSensor(pair1.kind) && sIsSensor(pair2.kind)) return false;
+        if ((pair1.kind == cGhost && !sIsSensor(pair2.kind)) || (pair2.kind == cGhost && !sIsSensor(pair1.kind))) return false;
         if ((pair1.kind == cSensor && !sIsMoving(inLayer2)) || (pair2.kind == cSensor && !sIsMoving(inLayer1))) return false;
         return (sIsMoving(inLayer1) || sIsMoving(inLayer2)) && (pair1.layer & pair2.mask) != 0 && (pair2.layer & pair1.mask) != 0;
     }
@@ -73,7 +77,8 @@ public:
     explicit BroadPhaseFilter(const LayerTable& inTable) : mTable(inTable) {}
     bool ShouldCollide(JPH::ObjectLayer inLayer1, JPH::BroadPhaseLayer inLayer2) const override {
         if (inLayer2 == JPH::BroadPhaseLayer(BROAD_PHASE_MOVING)) return true;
-        return LayerTable::sIsMoving(inLayer1) && mTable.GetKind(inLayer1) != LayerTable::cSensor;
+        const LayerTable::Kind kind = mTable.GetKind(inLayer1);
+        return LayerTable::sIsMoving(inLayer1) && kind != LayerTable::cSensor && kind != LayerTable::cGhost;
     }
 
 private:
@@ -95,6 +100,7 @@ struct BodySlot {
     u32 generation = 0;
     JPH::ObjectLayer layer = 0;
     bool reports_contacts = false;  // for sensors, too. Only changes between steps
+    bool is_character = false;      // it belongs to a CharacterSlot, and only that one moves and removes it
 };
 
 // What touched in a step. Jolt calls it from its workers while all bodies are locked, so it only writes down what is needed.
@@ -124,6 +130,17 @@ struct ShapeSlot {
     u32 next_free = INVALID_ID;
 };
 
+struct CharacterSlot {
+    JPH::Ref<JPH::CharacterVirtual> jolt;
+    u32 generation = 0;
+    u32 next_free = INVALID_ID;
+    JPH::ObjectLayer layer = 0;  // what it collides with. Its body can have another one
+    YPHYS_CHARACTER_DESC desc = {};
+    YPHYS_CHARACTER_STATE state = {};
+    f32 shape_height = 0.0f;  // of the shape it has now
+    f32 shape_radius = 0.0f;
+};
+
 struct World {
     // Jolt keeps references to these, so they come before the system.
     LayerTable layer_table;
@@ -143,6 +160,10 @@ struct World {
     ContactList contacts { bodies };
 
     JPH::PhysicsSystem system;
+
+    // After the system, as they take their bodies out of it when they go.
+    JPH::Array<CharacterSlot> characters;
+    u32 first_free_character = INVALID_ID;
 
     explicit World(u64 scratch_size) : scratch(scratch_size) {}
     ~World() { delete jobs; }
@@ -180,3 +201,4 @@ void shapes_register(YPHYSICS_PLUGIN* plugin);
 void queries_register(YPHYSICS_PLUGIN* plugin);
 void contacts_register(YPHYSICS_PLUGIN* plugin);
 void lines_register(YPHYSICS_PLUGIN* plugin);
+void characters_register(YPHYSICS_PLUGIN* plugin);

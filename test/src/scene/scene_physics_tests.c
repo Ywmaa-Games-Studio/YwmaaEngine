@@ -137,7 +137,8 @@ static const char* const saved_text = HEAD(LEVEL_ID)
     "\n[entity id=\"2\" name=\"Floor\" parent=\"1\"]\nCollider = { size = [10.0, 1.0, 10.0] }\nTransform = { position = [0.0, -0.5, 0.0] }\n"
     "\n[entity id=\"3\" name=\"Ball\" parent=\"1\"]\nCollider = { layer = [\"2\"], mask = [\"1\", \"2\", \"32\"], shape = \"sphere\" }\n"
     "RigidBody = { linear_velocity = [0.0, 1.0, 0.0], mass = 3.0, never_sleeps = true, type = \"dynamic\" }\nTransform = { position = [0.0, 5.0, 0.0] }\n"
-    "\n[entity id=\"4\" name=\"Door\" parent=\"1\"]\nCollider = { shape = \"capsule\" }\nTransform = {}\nTriggerArea = { detects_static = true }\n";
+    "\n[entity id=\"4\" name=\"Door\" parent=\"1\"]\nCollider = { shape = \"capsule\" }\nTransform = {}\nTriggerArea = { detects_static = true }\n"
+    "\n[entity id=\"5\" name=\"Hero\" parent=\"1\"]\nCharacterController = { height = 1.5, mask = [\"1\", \"3\"], motion = \"floating\", push_force = 0.0, velocity = [1.0, 0.0, 0.0] }\nTransform = { position = [4.0, 0.0, 0.0] }\n";
 
 static u8 files_and_undo(void) {
     SCENE_TREE* tree = tree_create();
@@ -149,16 +150,23 @@ static u8 files_and_undo(void) {
     const RIGID_BODY_COMP* rigid = yworld_get(tree->world, ball, tree->rigid_body);
     expect_to_be_true(rigid->mass == 3.0f && rigid->never_sleeps && rigid->linear_velocity.y == 1.0f && rigid->linear_damping == 0.05f);
     expect_to_be_true(((const TRIGGER_AREA_COMP*)yworld_get(tree->world, door, tree->trigger_area))->detects_static);
+    const ENTITY_HANDLE hero = named(tree, level, "Hero");
+    const CHARACTER_CONTROLLER_COMP* character = yworld_get(tree->world, hero, tree->character_controller);
+    expect_to_be_true(character->height == 1.5f && character->mask == 5U && character->motion == CHARACTER_FLOATING && character->push_force == 0.0f && character->velocity.x == 1.0f && character->radius == 0.3f && character->is_solid);
     u64 length;
     char* before = scene_file_write(tree, level, &length);
     expect_to_be_true(strstr(before, "mask = [\"1\", \"2\", \"32\"]") && strstr(before, "shape = \"capsule\"") && strstr(before, "detects_static = true"));
+    expect_to_be_true(strstr(before, "motion = \"floating\"") && !strstr(before, "air_time") && !strstr(before, "is_on_ground"));
 
     YUNDO* journal = yundo_create(0);
     SCENE_UNDO* undo = scene_undo_create(tree, journal);
     expect_to_be_true(scene_undo_property_set(undo, ball, tree->rigid_body, yname_hash("gravity_factor"), &(f32){0.25f}));
     expect_to_be_true(scene_undo_component_remove(undo, door, tree->trigger_area));
     expect_to_be_true(scene_undo_component_add(undo, level, tree->collider, 0));
-    expect_to_be_false(yworld_has(tree->world, door, tree->trigger_area));
+    expect_to_be_true(scene_undo_property_set(undo, hero, tree->character_controller, yname_hash("height"), &(f32){1.0f}));
+    expect_to_be_true(scene_undo_component_remove(undo, hero, tree->character_controller));
+    expect_to_be_true(scene_undo_component_add(undo, level, tree->character_controller, 0));
+    expect_to_be_false(yworld_has(tree->world, door, tree->trigger_area) || yworld_has(tree->world, hero, tree->character_controller));
     while (yundo_undo(journal)) {}
     expect_to_be_true(is_written_as(tree, level, before));
     expect_to_be_true(yworld_has(tree->world, door, tree->trigger_area) && ((const RIGID_BODY_COMP*)yworld_get(tree->world, ball, tree->rigid_body))->gravity_factor == 1.0f);
@@ -890,6 +898,323 @@ static u8 models_as_colliders(void) {
     return true;
 }
 
+//START Characters
+
+static CHARACTER_CONTROLLER_COMP* character_of(const STAGE* stage, ENTITY_HANDLE entity) {
+    return yworld_get(stage->tree->world, entity, stage->tree->character_controller);
+}
+
+static ENTITY_HANDLE character_spawn(const STAGE* stage, TRANSFORM_COMP place, const CHARACTER_CONTROLLER_COMP* character) {
+    return yworld_spawn(stage->tree->world, (COMPONENT_VALUE[]){{stage->tree->transform, &place}, {stage->tree->character_controller, character}}, 2);
+}
+
+static ENTITY_HANDLE block_spawn(const STAGE* stage, Vector3 middle, Vector3 size) {
+    COLLIDER_COMP collider = COLLIDER_COMP_DEFAULT;
+    collider.size = size;
+    return body_spawn(stage, at(middle.x, middle.y, middle.z), 0, &collider);
+}
+
+typedef struct WALK {
+    STAGE stage;
+    ENTITY_HANDLE hero;
+    f32 speed;
+    f32 turn_per_step;
+} WALK;
+
+static void hero_control(SCENE_PHYSICS* physics, void* user_data) {
+    (void)physics;
+    WALK* walk = user_data;
+    CHARACTER_CONTROLLER_COMP* hero = character_of(&walk->stage, walk->hero);
+    if (!hero) return;
+    hero->velocity.x = walk->speed;
+    if (walk->turn_per_step == 0.0f) return;
+    TRANSFORM_COMP* place = place_of(&walk->stage, walk->hero);
+    place->rotation = Quaternion_multiply(Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, walk->turn_per_step, true), place->rotation);
+    touch(&walk->stage, walk->hero);
+}
+
+static u8 a_character_walks(void) {
+    STAGE stage = stage_begin(0);
+    const ENTITY_HANDLE floor = floor_spawn(&stage);
+    const ENTITY_HANDLE hero = character_spawn(&stage, at(0, 1, 0), 0);
+    PHYSICS_CHARACTER_GROUND ground;
+    scene_physics_step(stage.physics);
+    expect_to_be_true(!character_of(&stage, hero)->is_on_ground && character_of(&stage, hero)->air_time > 0.0f && character_of(&stage, hero)->velocity.y < 0.0f && !scene_physics_character_ground(stage.physics, hero, &ground));
+    steps_run(&stage, 60);
+    expect_to_be_true(character_of(&stage, hero)->is_on_ground && character_of(&stage, hero)->air_time == 0.0f && character_of(&stage, hero)->velocity.y == 0.0f && near_to(0.0f, height_of(&stage, hero), 0.002f));
+    expect_to_be_true(scene_physics_character_ground(stage.physics, hero, &ground) && entity_handle_equals(ground.entity, floor) && ground.normal.y > 0.999f && !ground.is_too_steep);
+    // Up a step, and along a wall.
+    block_spawn(&stage, (Vector3){{{3, 0, 0}}}, (Vector3){{{2, 0.5f, 6}}});
+    block_spawn(&stage, (Vector3){{{4.5f, 2, 0}}}, (Vector3){{{1, 4, 40}}});
+    for (u32 i = 0; i < 120; ++i) {
+        character_of(&stage, hero)->velocity.x = 3.0f;
+        character_of(&stage, hero)->velocity.z = 1.0f;
+        scene_physics_step(stage.physics);
+        expect_to_be_true(character_of(&stage, hero)->is_on_ground);
+    }
+    expect_to_be_true(near_to(3.7f, place_of(&stage, hero)->position.x, 0.01f) && near_to(0.25f, height_of(&stage, hero), 0.003f) && near_to(2.0f, place_of(&stage, hero)->position.z, 0.05f));
+    expect_to_be_true(near_to(0.0f, character_of(&stage, hero)->velocity.x, 0.001f) && near_to(1.0f, character_of(&stage, hero)->velocity.z, 0.001f));
+    // A jump is one line.
+    character_of(&stage, hero)->velocity = (Vector3){{{0, 5, 0}}};
+    f32 highest = 0, longest = 0;
+    for (u32 i = 0; i < 90; ++i) {
+        scene_physics_step(stage.physics);
+        highest = YMAX(highest, height_of(&stage, hero));
+        longest = YMAX(longest, character_of(&stage, hero)->air_time);
+    }
+    expect_to_be_true(near_to(0.25f + 5.0f * 5.0f / 2.0f / 9.81f, highest, 0.06f) && near_to(1.02f, longest, 0.05f) && character_of(&stage, hero)->is_on_ground);
+
+    // Somebody puts it elsewhere: at once, and it goes on from there.
+    place_of(&stage, hero)->position = (Vector3){{{-10, 3, 0}}};
+    touch(&stage, hero);
+    scene_physics_update(stage.physics, 0.0f);
+    scene_tree_update(stage.tree);
+    expect_float_to_be(-10.0f, drawn_at(&stage, hero).x);
+    steps_run(&stage, 90);
+    expect_to_be_true(near_to(-10.0f, place_of(&stage, hero)->position.x, 0.001f) && near_to(0.0f, height_of(&stage, hero), 0.002f));
+    // Other gravity counts for it, too.
+    scene_physics_gravity_set(stage.physics, (Vector3){{{0, -1.6f, 0}}});
+    character_of(&stage, hero)->velocity.y = 2.0f;
+    steps_run(&stage, 60);
+    expect_to_be_true(near_to(2.0f - 0.8f, height_of(&stage, hero), 0.05f));
+    // Floating: it goes where it is told, and nothing pulls it down.
+    character_of(&stage, hero)->motion = CHARACTER_FLOATING;
+    for (u32 i = 0; i < 60; ++i) {
+        character_of(&stage, hero)->velocity = (Vector3){{{1, 2, 0}}};
+        scene_physics_step(stage.physics);
+    }
+    expect_to_be_true(near_to(3.2f, height_of(&stage, hero), 0.06f) && near_to(-9.0f, place_of(&stage, hero)->position.x, 0.01f) && character_of(&stage, hero)->air_time == 0.0f && !character_of(&stage, hero)->is_on_ground);
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+static u8 a_character_crouches(void) {
+    STAGE stage = stage_begin(0);
+    floor_spawn(&stage);
+    block_spawn(&stage, (Vector3){{{4, 1.7f, 0}}}, (Vector3){{{4, 1, 4}}});  // 1.2 m above the floor, from 2 to 6.
+    const ENTITY_HANDLE hero = character_spawn(&stage, at(0, 0, 0), 0);
+    for (u32 i = 0; i < 90; ++i) character_of(&stage, hero)->velocity.x = 3.0f, scene_physics_step(stage.physics);
+    expect_to_be_true(place_of(&stage, hero)->position.x < 1.9f);
+    character_of(&stage, hero)->height = 1.0f;
+    for (u32 i = 0; i < 60; ++i) character_of(&stage, hero)->velocity.x = 3.0f, scene_physics_step(stage.physics);
+    const f32 x = place_of(&stage, hero)->position.x;
+    expect_to_be_true(x > 3.0f && x < 5.0f && near_to(1.0f, scene_physics_character_height(stage.physics, hero), 0.001f));
+    // No room to stand up. It tries until there is.
+    character_of(&stage, hero)->height = 1.8f;
+    character_of(&stage, hero)->velocity.x = 0.0f;
+    steps_run(&stage, 30);
+    expect_to_be_true(near_to(1.0f, scene_physics_character_height(stage.physics, hero), 0.001f) && near_to(x, place_of(&stage, hero)->position.x, 0.001f) && near_to(0.0f, height_of(&stage, hero), 0.002f));
+    for (u32 i = 0; i < 60; ++i) character_of(&stage, hero)->velocity.x = 4.0f, scene_physics_step(stage.physics);
+    expect_to_be_true(near_to(1.8f, scene_physics_character_height(stage.physics, hero), 0.001f));
+    // Larger with the entity, and around an own `up`.
+    TRANSFORM_COMP large = at(-10, 0, 0);
+    large.scale = (Vector3){{{1, 2, 1}}};
+    const ENTITY_HANDLE giant = character_spawn(&stage, large, 0);
+    scene_physics_step(stage.physics);
+    expect_to_be_true(near_to(3.6f, scene_physics_character_height(stage.physics, giant), 0.001f));
+    PHYSICS_RAY_HIT hit;
+    expect_to_be_true(scene_physics_ray_cast(stage.physics, (Vector3){{{-20, 3.3f, 0}}}, (Vector3){{{1, 0, 0}}}, 15.0f, 0, &hit) && entity_handle_equals(hit.entity, giant));
+    block_spawn(&stage, (Vector3){{{-20, 5, 20}}}, (Vector3){{{1, 10, 10}}});
+    CHARACTER_CONTROLLER_COMP climber = CHARACTER_CONTROLLER_COMP_DEFAULT;
+    climber.up = (Vector3){{{7, 0, 0}}};
+    const ENTITY_HANDLE spider = character_spawn(&stage, at(-18.5f, 3, 20), &climber);
+    for (u32 i = 0; i < 120; ++i) character_of(&stage, spider)->velocity.y = 1.0f, scene_physics_step(stage.physics);
+    expect_to_be_true(character_of(&stage, spider)->is_on_ground && near_to(-19.5f, place_of(&stage, spider)->position.x, 0.003f) && height_of(&stage, spider) > 4.3f);
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+// The same place at any frame rate, and each picture shows an even movement.
+static u8 a_character_is_drawn_smoothly(void) {
+    const f32 rates[] = {24.0f, 60.0f, 90.0f, 144.0f, 1000.0f};
+    f32 first = 0.0f;
+    for (u32 rate = 0; rate < 5; ++rate) {
+        WALK walk = {.speed = 3.0f, .turn_per_step = 0.02f};
+        walk.stage = stage_begin(&(SCENE_PHYSICS_CONFIG){.before_step = hero_control, .user_data = &walk});
+        const STAGE* stage = &walk.stage;
+        floor_spawn(stage);
+        walk.hero = character_spawn(stage, at(0, 0, 0), 0);
+        f32 last = 0.0f;
+        f64 time = 0.0;
+        while (scene_physics_step_count(stage->physics) < 120) {
+            scene_physics_update(stage->physics, 1.0f / rates[rate]);
+            scene_tree_update(stage->tree);
+            time += 1.0 / (f64)rates[rate];
+            const f32 x = drawn_at(stage, walk.hero).x;
+            if (time > 0.1) expect_to_be_true(near_to(3.0f / rates[rate], x - last, 0.0002f) && near_to(3.0f * ((f32)time - STEP), x, 0.003f));
+            last = x;
+        }
+        while (scene_physics_step_count(stage->physics) < 125) scene_physics_step(stage->physics);
+        const f32 x = place_of(stage, walk.hero)->position.x;
+        if (rate == 0) first = x;
+        expect_to_be_true(first == x && near_to(125 * 0.05f, x, 0.001f));
+        stage_end(&walk.stage);
+    }
+
+    // Turned in a frame, it is drawn like that at once, also between two steps, and goes on as before.
+    WALK walk = {.speed = 3.0f};
+    walk.stage = stage_begin(&(SCENE_PHYSICS_CONFIG){.before_step = hero_control, .user_data = &walk});
+    const STAGE* stage = &walk.stage;
+    floor_spawn(stage);
+    walk.hero = character_spawn(stage, at(0, 0, 0), 0);
+    f32 last = 0.0f;
+    for (u32 i = 1; i < 200; ++i) {
+        const f32 angle = (f32)i * 0.01f;
+        place_of(stage, walk.hero)->rotation = Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, angle, true);
+        touch(stage, walk.hero);
+        scene_physics_update(stage->physics, 1.0f / 144.0f);
+        scene_tree_update(stage->tree);
+        const Matrice4* drawn = &((const WORLD_TRANSFORM_COMP*)yworld_get(stage->tree->world, walk.hero, stage->tree->world_transform))->matrix;
+        expect_to_be_true(near_to(ycos(angle), drawn->data[0], 0.0005f));
+        if (i > 10) expect_to_be_true(near_to(3.0f / 144.0f, drawn->data[12] - last, 0.0002f));
+        last = drawn->data[12];
+    }
+    stage_end(&walk.stage);
+    clean();
+    return true;
+}
+
+typedef struct CARRIED_RIDE {
+    STAGE stage;
+    ENTITY_HANDLE platform;
+    ENTITY_HANDLE riders[2];
+    u32 step;
+} CARRIED_RIDE;
+
+static TRANSFORM_COMP ride_place(u32 step) {
+    const f32 time = (f32)step * STEP;
+    TRANSFORM_COMP place = at(ysin(time) * 6.0f, 3.0f + ysin(time * 1.7f), ycos(time * 0.6f) * 4.0f);
+    place.rotation = Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, time * 0.8f, true);
+    return place;
+}
+
+static void ride_control(SCENE_PHYSICS* physics, void* user_data) {
+    (void)physics;
+    CARRIED_RIDE* ride = user_data;
+    *place_of(&ride->stage, ride->platform) = ride_place(++ride->step);
+    touch(&ride->stage, ride->platform);
+    // They want to stand still on it.
+    for (u32 i = 0; i < 2; ++i) character_of(&ride->stage, ride->riders[i])->velocity = Vector3_zero();
+}
+
+static u8 a_character_rides(void) {
+    CARRIED_RIDE ride = {0};
+    ride.stage = stage_begin(&(SCENE_PHYSICS_CONFIG){.before_step = ride_control, .user_data = &ride});
+    const STAGE* stage = &ride.stage;
+    RIGID_BODY_COMP rigid = RIGID_BODY_COMP_DEFAULT;
+    rigid.type = RIGID_BODY_KINEMATIC;
+    COLLIDER_COMP plate = COLLIDER_COMP_DEFAULT;
+    plate.size = (Vector3){{{5, 0.5f, 5}}};
+    ride.platform = body_spawn(stage, ride_place(0), &rigid, &plate);
+    TRANSFORM_COMP place = ride_place(0);
+    place.position = Vector3_add(place.position, (Vector3){{{1.5f, 0.25f, 0.5f}}});
+    const ENTITY_HANDLE hero = character_spawn(stage, place, 0);
+    // One that belongs to the platform rides in the same way.
+    const ENTITY_HANDLE child = character_spawn(stage, at(-1.5f, 0.25f, -0.5f), 0);
+    expect_to_be_true(scene_tree_parent_set(stage->tree, child, ride.platform));
+    ride.riders[0] = hero;
+    ride.riders[1] = child;
+    // As seen from the platform, both stay where they are, in every picture, for a minute.
+    Vector3 there[2] = {0};
+    f32 furthest = 0.0f, turned = 0.0f;
+    for (u32 i = 0; i < 100 * 60; ++i) {
+        scene_physics_update(stage->physics, 0.01f);
+        scene_tree_update(stage->tree);
+        const Matrice4 platform_place = ((const WORLD_TRANSFORM_COMP*)yworld_get(stage->tree->world, ride.platform, stage->tree->world_transform))->matrix;
+        const Matrice4 inside = Matrice4_inverse(platform_place);
+        for (u32 k = 0; k < 2; ++k) {
+            const Vector3 now = Vector3_transform(drawn_at(stage, k ? child : hero), inside);
+            if (i == 20) there[k] = now;
+            if (i > 20) furthest = YMAX(furthest, Vector3_distance(there[k], now));
+        }
+        const Matrice4* drawn = &((const WORLD_TRANSFORM_COMP*)yworld_get(stage->tree->world, hero, stage->tree->world_transform))->matrix;
+        turned = YMAX(turned, yabs(drawn->data[0] - platform_place.data[0]));
+    }
+    expect_to_be_true(near_to(0.0f, furthest, 0.002f) && near_to(0.0f, turned, 0.02f));
+    expect_to_be_true(character_of(stage, hero)->is_on_ground && Vector3_length(character_of(stage, hero)->velocity) < 0.001f);
+    PHYSICS_CHARACTER_GROUND ground;
+    expect_to_be_true(scene_physics_character_ground(stage->physics, hero, &ground) && entity_handle_equals(ground.entity, ride.platform) && Vector3_length(ground.velocity) > 0.1f);
+    // Without turning along.
+    character_of(stage, hero)->turns_with_ground = false;
+    const Quaternion before = place_of(stage, hero)->rotation;
+    steps_run(stage, 30);
+    expect_to_be_true(memcmp(&before, &place_of(stage, hero)->rotation, sizeof(before)) == 0);
+    stage_end(&ride.stage);
+    clean();
+    return true;
+}
+
+static u8 areas_and_children_of_characters(void) {
+    STAGE stage = stage_begin(0);
+    const SCENE_TREE* tree = stage.tree;
+    floor_spawn(&stage);
+    const ENTITY_HANDLE area = area_spawn(&stage, at(3, 1, 0), 2.0f, false);
+    for (u32 pass = 0; pass < 2; ++pass) {
+        const ENTITY_HANDLE hero = character_spawn(&stage, at(0, 0, 0), 0);
+        character_of(&stage, hero)->is_solid = pass == 0;
+        u32 enters = 0, exits = 0;
+        for (u32 i = 0; i < 120; ++i) {
+            character_of(&stage, hero)->velocity.x = 3.0f;
+            scene_physics_step(stage.physics);
+            enters += area_events_count(&stage, PHYSICS_EVENT_ENTER, area, hero);
+            exits += area_events_count(&stage, PHYSICS_EVENT_EXIT, area, hero);
+        }
+        expect_to_be_true(enters == 1 && exits == 1);
+        // Deleted inside.
+        place_of(&stage, hero)->position.x = 3.0f;
+        touch(&stage, hero);
+        steps_run(&stage, 2);
+        ENTITY_HANDLE inside;
+        expect_to_be_true(scene_physics_area_bodies(stage.physics, area, &inside, 1) == 1 && entity_handle_equals(inside, hero));
+        yworld_despawn(tree->world, hero);
+        scene_physics_step(stage.physics);
+        expect_should_be(1U, area_events_count(&stage, PHYSICS_EVENT_EXIT, area, hero));
+        expect_should_be(0U, scene_physics_area_bodies(stage.physics, area, &inside, 1));
+    }
+
+    // What it carries, such as a shield, isn't in its way, but it is in that of others.
+    const ENTITY_HANDLE hero = character_spawn(&stage, at(-10, 0, 0), 0);
+    RIGID_BODY_COMP rigid = RIGID_BODY_COMP_DEFAULT;
+    rigid.type = RIGID_BODY_KINEMATIC;
+    COLLIDER_COMP plate = COLLIDER_COMP_DEFAULT;
+    plate.size = (Vector3){{{0.1f, 1, 1}}};
+    const ENTITY_HANDLE shield = body_spawn(&stage, at(0.35f, 1, 0), &rigid, &plate);
+    expect_to_be_true(scene_tree_parent_set(stage.tree, shield, hero));
+    const ENTITY_HANDLE eye = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, &(TRANSFORM_COMP){.position = {{{0, 1.6f, 0}}}, .rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}}}}, 1);
+    expect_to_be_true(scene_tree_parent_set(stage.tree, eye, hero));
+    const ENTITY_HANDLE box = box_spawn(&stage, -8, 0.5f, 0);
+    f32 last = 0.0f;
+    for (u32 i = 0; i < 90; ++i) {
+        character_of(&stage, hero)->velocity.x = i < 60 ? -3.0f : 3.0f;
+        scene_physics_update(stage.physics, STEP);
+        scene_tree_update(stage.tree);
+        const f32 x = drawn_at(&stage, hero).x;
+        if (i > 3 && i < 60) expect_to_be_true(near_to(-0.05f, x - last, 0.001f));
+        last = x;
+        expect_to_be_true(near_to(x, drawn_at(&stage, eye).x, 0.0001f) && near_to(1.6f, drawn_at(&stage, eye).y, 0.003f) && near_to(x + 0.35f, drawn_at(&stage, shield).x, 0.0001f));
+    }
+    for (u32 i = 0; i < 90; ++i) character_of(&stage, hero)->velocity.x = 3.0f, scene_physics_step(stage.physics);
+    expect_to_be_true(place_of(&stage, box)->position.x > -7.9f);
+
+    // It wins over a RigidBody and its own Collider. Removed, those work again.
+    const ENTITY_HANDLE mixed = box_spawn(&stage, 20, 0, 0);
+    expect_to_be_true(yworld_add(tree->world, mixed, tree->character_controller, 0));
+    steps_run(&stage, 30);
+    expect_to_be_true(character_of(&stage, mixed)->is_on_ground && near_to(0.0f, height_of(&stage, mixed), 0.003f));
+    yworld_remove(tree->world, mixed, tree->character_controller);
+    place_of(&stage, mixed)->position.y = 3.0f;
+    touch(&stage, mixed);
+    steps_run(&stage, 90);
+    expect_to_be_true(near_to(0.5f, height_of(&stage, mixed), 0.03f) && scene_physics_character_height(stage.physics, mixed) == 0.0f);
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+//END Characters
+
 //START The same every time
 
 static u64 bytes_hash(u64 hash, const void* bytes, u64 size) {
@@ -944,6 +1269,18 @@ static u64 random_world_run(u32 seed, u32 step_count, b8 has_frames) {
                 scene_physics_impulse_add(stage.physics, entities[pick], (Vector3){{{0, 3000, 500}}});
             } else if (what == 13 && count) {
                 property_set(&stage, entities[pick], tree->rigid_body, "type", &(E_RIGID_BODY_TYPE){(E_RIGID_BODY_TYPE)(random_next(&random) % 3)});
+            } else if (what >= 14 && count) {
+                CHARACTER_CONTROLLER_COMP* character = yworld_get(tree->world, entities[pick], tree->character_controller);
+                if (!character) {
+                    yworld_add(tree->world, entities[pick], tree->character_controller, 0);
+                } else if (random_next(&random) % 5 == 0) {
+                    yworld_remove(tree->world, entities[pick], tree->character_controller);
+                } else {
+                    character->velocity = Vector3_sub(place.position, (Vector3){{{0, 3, 0}}});
+                    character->height = 1.0f + (f32)(random_next(&random) % 10) * 0.1f;
+                    character->motion = random_next(&random) % 4 ? CHARACTER_WALKING : CHARACTER_FLOATING;
+                    character->is_solid = random_next(&random) % 3 != 0;
+                }
             }
             // Children went with their parents.
             for (u32 i = 0; i < count; ++i) while (i < count && !yworld_is_alive(tree->world, entities[i])) entities[i] = entities[--count];
@@ -1019,6 +1356,11 @@ void scene_physics_register_tests(void) {
     test_manager_register_test(events_in_steps_and_frames, "Scene physics: each event once, in steps and in frames");
     test_manager_register_test(contacts_are_told, "Scene physics: contacts, also while sleeping");
     test_manager_register_test(models_as_colliders, "Scene physics: models as hulls and meshes");
+    test_manager_register_test(a_character_walks, "Scene physics: a character walks, jumps, floats and is put elsewhere");
+    test_manager_register_test(a_character_crouches, "Scene physics: a character crouches, and is as large as its entity");
+    test_manager_register_test(a_character_is_drawn_smoothly, "Scene physics: characters go equally far and are smooth at any frame rate");
+    test_manager_register_test(a_character_rides, "Scene physics: characters ride on platforms, also as their children");
+    test_manager_register_test(areas_and_children_of_characters, "Scene physics: areas notice characters, and what those carry");
     test_manager_register_test(the_same_with_and_without_jobs, "Scene physics: the same with any number of threads");
 #endif
 }

@@ -92,3 +92,60 @@ Making 5,000 bodies takes 28 ms, with the first step. Writing back runs on one t
 - **In the editor,** by script with screenshots on a virtual X11 screen: the guide's steps with mouse and keyboard, the box falls and lands, an area throws balls up and the console counts them, undo, and layer 32 saved.
 - **Pictures** the same in Release and Debug, stress runs, and builds for Windows, web, Android and Quest, without physics, without UI and without importers.
 - **Not run** on Windows, the web, the phone and the Quest.
+
+## Step 4: Characters (2026-12-27)
+
+In the editor: a CharacterController on an entity, Play, and a few lines of game code. How to use it: [the guide's page](scripting/characters.md).
+
+- **Component:** `CharacterController` ([builtin_components.h](../engine/src/scene/builtin_components.h)), a capsule that stands on the entity's place. The game writes `velocity`; after the step it holds the speed that was really reached, relative to the ground. The physics does the rest: slopes up to `slope_limit`, stairs up to `step_height`, sliding along walls, getting out of what it is stuck in, and riding on what moves or turns.
+- **Each part can be switched off:** gravity, pushing (`push_force`), being solid for bodies (`is_solid`), steps, layers, and turning with the ground. `motion` is walking or floating, for flying, swimming and space; `up` is any direction. Crouching is a smaller `height`, and it only grows again if there is room.
+- **Jumping isn't built in:** it is one line. `air_time` is there for jumping shortly after an edge and for a second jump; the guide has both as an example.
+- **Backend:** Jolt's CharacterVirtual behind `yphysics_character_*` ([jolt_character.cpp](../physics_jolt/src/jolt_character.cpp)). Its state can be read and set, for networking later. `YPHYSICS_PLUGIN_VERSION` is 4.
+- **Order in a step:** platforms get their velocity, then characters move, one after the other, then the bodies. So a platform doesn't leave its riders behind, and the result is the same with any number of threads.
+- **Trigger areas** report characters like bodies, also if one is deleted inside. Rays find them.
+- **Drawing** is smooth between two steps, as for bodies. If the game only turns the character, that is shown at once, so looking around isn't late.
+- **Editor:** the capsule of what is selected is drawn in green lines.
+- **Testbed:** `--character-course` has stairs, slopes, a turning disc, moving platforms, boxes and a beam to crouch under. Keys: WASD, the right mouse button looks, Space, X. In VR: the left stick walks, the right one turns, jumps and crouches.
+- **Changed:** `COMPONENT_ID character_controller` is at the end of `SCENE_TREE`, so libraries of projects still work.
+
+**Compared before:**
+
+| | Godot | Unity | Unreal | Here |
+|---|---|---|---|---|
+| Moving | set `velocity`, call `move_and_slide` | call `Move` with a distance | input, a large component does the rest | set `velocity` |
+| When | in the physics step | whenever it is called | each frame, with substeps | in the fixed step, all characters |
+| Gravity and pushing | own code | own code | built in | built in, can be switched off |
+| Crouching | own code | own code | built in | `height` |
+| Jumping | own code | own code | built in | one line, with `air_time` |
+| Moving platforms | built in | own code | built in | built in |
+
+Setting `velocity` was chosen because all characters then move at one point of the step, which keeps the order fixed. Prediction in networked games needs to move one character alone, several times. That function comes with networking.
+
+**Measured** (ReleaseFast, Linux, one core, all characters walking in a crowd, per step):
+
+| | 240 characters | 1,000 characters |
+|---|---|---|
+| Everything on | 0.71 ms | 3.20 ms |
+| Standing | 0.47 ms | 1.92 ms |
+| `push_force` 0 | 0.73 ms | 3.42 ms |
+| Not solid | 0.65 ms | 2.91 ms |
+| Not colliding with each other | 0.64 ms | 2.81 ms |
+| `step_height` 0 | 0.65 ms | 2.91 ms |
+| `gravity_factor` 0 | 0.68 ms | 3.13 ms |
+| Floating | 0.67 ms | 3.07 ms |
+| 4 m apart | 0.59 ms | 2.52 ms |
+
+About 3 µs for each, so switching parts off saves little. Large crowds are better a system of their own in `game->fixed_schedule`.
+
+**Found on the way:**
+
+- Jolt's sweep doesn't see ground that moves away from the character, so riders were one step behind. The character now follows its ground after its own move.
+- Jolt averages the normals of all contacts, so at the foot of a slope that is too steep the character was lifted. The flattest ground that can be walked on counts now.
+- A character that isn't solid still held up a ball. It no longer pushes.
+
+**Checked:**
+
+- **Tests:** 12 for the interface and 5 for scenes: as far at 24, 60, 90, 144 and 1,000 frames per second; riders stay within 2 mm of their place for a minute on a platform that moves, turns and rises; a dash with 50 m/s doesn't go through a wall; the same with 0, 1 and 4 workers; files, undo, areas, and without a backend. Also the capsule's lines and the guide's examples.
+- **By script with screenshots:** the course and the guide's steps in the editor on X11, and the course in a VR simulator with the controllers' sticks.
+- **Everything else:** 650 unit tests and all other suites with both UIs, ThreadSanitizer, pictures the same in Release and Debug, stress runs, also of the course, and builds for Windows, web, Android and Quest, without physics and without UI.
+- **Not run** on Windows, the web, the phone and the Quest. So how long characters take on the phone and the Quest isn't known yet.

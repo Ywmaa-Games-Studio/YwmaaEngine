@@ -111,7 +111,7 @@ static b8 body_reports_contacts_set(void* memory, YPHYS_BODY_HANDLE body, b8 rep
     World* world = static_cast<World*>(memory);
     BodySlot* slot = body_find(world, body);
     if (!slot) return false;
-    slot->reports_contacts = reports_contacts || world->layer_table.GetKind(slot->layer) != LayerTable::cBody;
+    slot->reports_contacts = reports_contacts || LayerTable::sIsSensor(world->layer_table.GetKind(slot->layer));
     return true;
 }
 

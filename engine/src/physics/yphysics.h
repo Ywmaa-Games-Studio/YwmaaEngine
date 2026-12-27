@@ -87,6 +87,25 @@ YAPI u32 yphysics_shape_cast(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vec
 // What a shape touches, the deepest first. Any shape without a mesh in it.
 YAPI u32 yphysics_overlap(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
 
+// Characters. They move between steps, each with its own call, and the order of the calls matters. Call it before
+// yphysics_world_step and after yphysics_body_move_to: then what they stand on carries them along exactly. Calling it
+// several times for one of them replays its moves, while the rest of the world stands still.
+YAPI b8 yphysics_character_create(YPHYSICS_WORLD world, const YPHYS_CHARACTER_DESC* desc, YPHYS_CHARACTER_HANDLE* out_character);
+YAPI b8 yphysics_character_destroy(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character);
+YAPI b8 yphysics_character_is_valid(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character);
+// Everything but position and user_data. A larger one waits until there is room: YPHYS_CHARACTER_STATE.height.
+YAPI b8 yphysics_character_settings_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_DESC* desc);
+// Puts it somewhere else at once. If it is stuck in something there, the next move gets it out.
+YAPI b8 yphysics_character_position_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, Vector3 position);
+// Slides along walls, climbs steps, stays on the ground and pushes dynamic bodies. out_state can be 0.
+YAPI b8 yphysics_character_move(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_MOVE* move, f32 dt, YPHYS_CHARACTER_STATE* out_state);
+YAPI b8 yphysics_character_state_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_CHARACTER_STATE* out_state);
+// Back to a state from before, such as what a server says. The same moves from there give the same result.
+YAPI b8 yphysics_character_state_set(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_STATE* state);
+// The body that sensors, rays and other bodies find. It belongs to the character: it can be ignored by a query, but not moved
+// or destroyed.
+YAPI b8 yphysics_character_body_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE character, YPHYS_BODY_HANDLE* out_body);
+
 // The shapes of all bodies as lines, to see them: yphysics_debug.h draws them. box can be 0 for all of the world,
 // otherwise only what is near it.
 YAPI void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context);

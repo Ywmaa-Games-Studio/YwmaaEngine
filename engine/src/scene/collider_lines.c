@@ -59,19 +59,40 @@ static void line_draw(void* context, Vector3 from, Vector3 to, E_YPHYS_LINE_KIND
     debug_line(from, to, line->style);
 }
 
-void collider_lines_draw(COLLIDER_LINES* lines, const SCENE_TREE* tree, ENTITY_HANDLE entity, const DEBUG_LINE_STYLE* style) {
-    const COLLIDER_COMP* collider = yworld_get(tree->world, entity, tree->collider);
+// Its own Collider, or the capsule of a character, whose Colliders aren't used.
+static b8 piece_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, COLLIDER_PIECE* out_piece) {
     Matrice4 place;
-    if (!collider || lines->used_count[lines->now] == SHAPES_MAX || !scene_tree_matrix_get(tree, entity, true, &place)) return;
+    if (!scene_tree_matrix_get(tree, entity, true, &place)) return false;
+    const CHARACTER_CONTROLLER_COMP* character = yworld_get(tree->world, entity, tree->character_controller);
+    if (character && yworld_has(tree->world, entity, tree->transform)) {
+        f32 height, radius;
+        character_size_get(character, &place, &height, &radius);
+        const Vector3 up = character_up_get(character);
+        const Vector3 feet = {{{place.data[12], place.data[13], place.data[14]}}};
+        // The half turn between Y and `up`: around the middle of the two.
+        const Vector3 middle = Vector3_add(up, (Vector3){{{0, 1, 0}}});
+        const Quaternion turn = Vector3_length_squared(middle) > 0.0001f ? Quaternion_normalize((Quaternion){middle.x, middle.y, middle.z, 0.0f}) : (Quaternion){1, 0, 0, 0};
+        const b8 is_ball = height * 0.5f - radius < 0.001f;
+        *out_piece = (COLLIDER_PIECE){.shape = is_ball ? COLLIDER_SPHERE : COLLIDER_CAPSULE, .size = {{{radius, is_ball ? 0.0f : height * 0.5f - radius, 0.0f}}},
+                                      .density = 1000.0f, .position = Vector3_add(feet, Vector3_multiply_scalar(up, height * 0.5f)), .rotation = turn};
+        return true;
+    }
+    const COLLIDER_COMP* collider = yworld_get(tree->world, entity, tree->collider);
+    const ENTITY_HANDLE owner = collider_owner_get(tree, entity);
+    if (!collider || (yworld_has(tree->world, owner, tree->character_controller) && yworld_has(tree->world, owner, tree->transform))) return false;
+    const RIGID_BODY_COMP* rigid = yworld_get(tree->world, owner, tree->rigid_body);
+    const b8 has_no_meshes = collider_lines_is_area(tree, entity) || (rigid && rigid->type == RIGID_BODY_DYNAMIC);
+    u32 flags;
+    return collider_piece_create(collider, yworld_get(tree->world, entity, tree->mesh_instance), &place, has_no_meshes, out_piece, &flags);
+}
+
+void collider_lines_draw(COLLIDER_LINES* lines, const SCENE_TREE* tree, ENTITY_HANDLE entity, const DEBUG_LINE_STYLE* style) {
+    COLLIDER_PIECE piece;
+    if (lines->used_count[lines->now] == SHAPES_MAX || !piece_get(tree, entity, &piece)) return;
     // Only when there is something to show, as it loads the library.
     if (!lines->was_tried && yphysics_is_available()) lines->has_world = yphysics_world_create(&(YPHYSICS_WORLD_CONFIG){.max_bodies = 1, .max_shapes = SHAPES_MAX * 4U, .single_threaded = true}, &lines->shapes.world);
     lines->was_tried = true;
     if (!lines->has_world) return;
-    const RIGID_BODY_COMP* rigid = yworld_get(tree->world, collider_owner_get(tree, entity), tree->rigid_body);
-    const b8 has_no_meshes = collider_lines_is_area(tree, entity) || (rigid && rigid->type == RIGID_BODY_DYNAMIC);
-    COLLIDER_PIECE piece;
-    u32 flags;
-    if (!collider_piece_create(collider, yworld_get(tree->world, entity, tree->mesh_instance), &place, has_no_meshes, &piece, &flags)) return;
     // Moving it needs no other shape.
     const Vector3 position = piece.position;
     const Quaternion rotation = piece.rotation;

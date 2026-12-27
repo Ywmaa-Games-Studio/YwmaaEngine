@@ -6,6 +6,8 @@
 #include <scene/scene_tree.h>
 #include <systems/light_system.h>
 
+#include "character_course.h"
+
 struct TESTBED_GAME_STATE;
 
 typedef struct GAME_WORLD {
@@ -18,6 +20,7 @@ typedef struct GAME_WORLD {
     ENTITY_HANDLE pictures_box;
     ENTITY_HANDLE benchmark_box;
     ENTITY_HANDLE looks;
+    CHARACTER_COURSE course;
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
 } GAME_WORLD;
 
@@ -26,6 +29,8 @@ b8 game_world_load_main(struct TESTBED_GAME_STATE* state);
 b8 game_world_load_boxes(struct TESTBED_GAME_STATE* state, u32 count);
 /** @brief Rows of animated characters on a floor, in front of the camera. */
 b8 game_world_load_characters(struct TESTBED_GAME_STATE* state, u32 count);
+/** @brief Stairs, slopes and platforms, to walk through. */
+b8 game_world_load_course(struct TESTBED_GAME_STATE* state);
 /** @brief Unloads in one of the next frames, when loading is finished. */
 void game_world_unload(struct TESTBED_GAME_STATE* state);
 /** @brief Unloads now. */

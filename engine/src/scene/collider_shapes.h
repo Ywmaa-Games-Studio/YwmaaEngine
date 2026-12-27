@@ -57,7 +57,14 @@ PLACE_PARTS place_parts_get(const Matrice4* matrix);
  */
 b8 collider_piece_create(const COLLIDER_COMP* collider, const MESH_INSTANCE_COMP* instance, const Matrice4* place, b8 has_no_meshes, COLLIDER_PIECE* out_piece, u32* out_flags);
 
-/** @brief The entity whose body a Collider is a part of: itself, or the nearest one above with a RigidBody or a TriggerArea. */
+/** @brief How large a CharacterController is. @param place Its place or only its scale. */
+void character_size_get(const CHARACTER_CONTROLLER_COMP* character, const Matrice4* place, f32* out_height, f32* out_radius);
+/** @brief Where its head is, length 1. */
+Vector3 character_up_get(const CHARACTER_CONTROLLER_COMP* character);
+
+/** @brief Whether the Colliders of an entity and below it belong to it: it has a RigidBody, a TriggerArea or a CharacterController. */
+b8 collider_is_group(const SCENE_TREE* tree, ENTITY_HANDLE entity);
+/** @brief The entity whose body a Collider is a part of: itself, or the nearest one above that is a group. Those of a CharacterController aren't used. */
 ENTITY_HANDLE collider_owner_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);
 
 /** @brief Whether they are the same, but for rounding. */

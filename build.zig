@@ -2015,6 +2015,7 @@ const jolt_plugin_sources = [_][]const u8{
     "physics_jolt/src/jolt_queries.cpp",
     "physics_jolt/src/jolt_contacts.cpp",
     "physics_jolt/src/jolt_lines.cpp",
+    "physics_jolt/src/jolt_character.cpp",
     "physics_jolt/src/physics_jolt_plugin_main.cpp",
 };
 
@@ -2446,6 +2447,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/physics/main.c",
         "test/jobs/platform.c",
         "test/src/physics/yphysics_tests.c",
+        "test/src/physics/yphysics_character_tests.c",
         "engine/src/physics/yphysics.c",
         "engine/src/core/plugin_loader.c",
         "engine/src/core/ystring.c",
@@ -2494,6 +2496,7 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
         "test/physics/main.c",
         "test/jobs/platform.c",
         "test/src/physics/yphysics_tests.c",
+        "test/src/physics/yphysics_character_tests.c",
         "engine/src/physics/yphysics.c",
         "engine/src/core/plugin_loader.c",
         "engine/src/core/ystring.c",
@@ -2672,6 +2675,7 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
         .{ .name = "input", .page = "input" },
         .{ .name = "scenes", .page = "scenes" },
         .{ .name = "physics", .page = "physics" },
+        .{ .name = "characters", .page = "characters" },
         .{ .name = "systems", .page = "systems" },
         .{ .name = "finding-mistakes", .page = "finding-mistakes" },
     }) |page| {

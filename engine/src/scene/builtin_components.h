@@ -185,6 +185,52 @@ typedef struct TRIGGER_AREA_COMP {
     /** @brief Also tells in every step who is still inside. */
     b8 reports_stay;
 } TRIGGER_AREA_COMP;
+
+typedef enum E_CHARACTER_MOTION {
+    CHARACTER_WALKING,   // Gravity, the ground, slopes and steps.
+    CHARACTER_FLOATING,  // Flying, swimming or in space: it goes where its velocity points, and walls stop it.
+} E_CHARACTER_MOTION;
+
+/**
+ * @brief "CharacterController": somebody who walks: a player, an enemy. The game writes `velocity`, and each step moves it by
+ * that: up slopes and steps, along walls, and with the platform it stands on. Its shape is an upright capsule, whose lowest
+ * point is where the entity is. It needs a Transform, and neither a RigidBody nor a Collider. It grows with the entity's scale:
+ * the height by Y, and the radius by the larger one of X and Z. Everything here can be changed at any time, without tree->dirty.
+ */
+typedef struct CHARACTER_CONTROLLER_COMP {
+    /**
+     * @brief In m/s, in the world's directions. Write how fast it should go. After a step, it is what walls left of that. On the
+     * ground it is relative to the ground, so with 0 it stands still on a moving platform. For a jump, write how fast it goes up.
+     */
+    Vector3 velocity;
+    E_CHARACTER_MOTION motion;
+    /** @brief Of all of it, in meters. Write a smaller one to crouch: it shrinks at once, and only grows when there is room. */
+    f32 height;
+    f32 radius;
+    /** @brief In degrees. It can't walk up what is steeper, and slides down there. */
+    f32 slope_limit;
+    /** @brief It walks up and down steps of up to this height, in meters. */
+    f32 step_height;
+    /** @brief Times the scene's gravity. 0: the game does the falling itself. */
+    f32 gravity_factor;
+    /** @brief Where its head is, in the world. The capsule stands along it, and gravity pulls the other way. */
+    Vector3 up;
+    /** @brief In kg: how hard it presses on what it stands on. */
+    f32 mass;
+    /** @brief In newtons: how hard it pushes things out of its way, at most. 0: they are like walls. */
+    f32 push_force;
+    // Bits, as in Collider.
+    u32 layer;
+    u32 mask;
+    /** @brief Only read it: how many seconds ago it stood on something. 0 on the ground and while floating. */
+    f32 air_time;
+    /** @brief Others bump into it, and rays hit it. Without, only a TriggerArea notices it. */
+    b8 is_solid;
+    /** @brief Whether the entity turns with a turning platform. */
+    b8 turns_with_ground;
+    /** @brief Only read it. On what: scene_physics_character_ground. */
+    b8 is_on_ground;
+} CHARACTER_CONTROLLER_COMP;
 //END Physics
 
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only
@@ -196,3 +242,4 @@ typedef struct TRIGGER_AREA_COMP {
 #define RIGID_BODY_COMP_DEFAULT ((RIGID_BODY_COMP){.linear_damping = 0.05f, .angular_damping = 0.05f, .gravity_factor = 1.0f})
 #define COLLIDER_COMP_DEFAULT ((COLLIDER_COMP){.size = {{{1, 1, 1}}}, .radius = 0.5f, .height = 2.0f, .density = 1000.0f, .friction = 0.5f, .layer = 1U, .mask = 0xFFFFFFFFU})
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})
+#define CHARACTER_CONTROLLER_COMP_DEFAULT ((CHARACTER_CONTROLLER_COMP){.height = 1.8f, .radius = 0.3f, .slope_limit = 45.0f, .step_height = 0.3f, .gravity_factor = 1.0f, .up = {{{0, 1, 0}}}, .mass = 70.0f, .push_force = 300.0f, .layer = 1U, .mask = 0xFFFFFFFFU, .is_solid = true, .turns_with_ground = true})

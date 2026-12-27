@@ -17,6 +17,7 @@ New here? Start with the [guide](../README.md).
 - [RigidBody](components/RigidBody.md): Makes the entity fall, push and be pushed while the game runs.
 - [Collider](components/Collider.md): The shape that others bump into.
 - [TriggerArea](components/TriggerArea.md): Tells the game's code which bodies come in and go out, such as at a door or in water.
+- [CharacterController](components/CharacterController.md): Somebody who walks, such as a player or an enemy: up stairs and slopes, along walls and on moving platforms.
 
 ## Functions and types
 

@@ -643,7 +643,8 @@ static void components_write(HELP_WRITER* index) {
         const char* field;
     } fields[] = {{tree->transform, "transform"}, {tree->name, "name"}, {tree->mesh_instance, "mesh_instance"}, {tree->directional_light, "directional_light"},
                   {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->mesh_materials, "mesh_materials"},
-                  {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"}};
+                  {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"},
+                  {tree->character_controller, "character_controller"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {
         const COMPONENT_DESC* desc = yworld_component_desc(tree->world, (COMPONENT_ID)id);
         if (!help_component_is_shown(desc)) continue;
@@ -652,10 +653,11 @@ static void components_write(HELP_WRITER* index) {
         for (u32 i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) if (fields[i].component == id) field = fields[i].field;
         if (!field) PROBLEM("the component %s isn't in `fields` of docs_tool.c.", desc->name);
         const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area;
+        const b8 is_character = id == tree->character_controller;
         char in_code[512], anchor[96];
         help_anchor(desc->properties ? desc->properties->name : "", anchor, sizeof(anchor));
         snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [%s](../../%s.md).",
-                 field ? field : "", desc->properties ? desc->properties->name : "", anchor, is_physics ? "Physics" : "Scenes and entities", is_physics ? "physics" : "scenes");
+                 field ? field : "", desc->properties ? desc->properties->name : "", anchor, is_character ? "Characters" : is_physics ? "Physics" : "Scenes and entities", is_character ? "characters" : is_physics ? "physics" : "scenes");
         help_component_write(file_add("reference/components/%s.md", desc->name), desc, "A component of the engine.", in_code);
         help_write(index, "- [%s](components/%s.md)", desc->name, desc->name);
         if (desc->description) {

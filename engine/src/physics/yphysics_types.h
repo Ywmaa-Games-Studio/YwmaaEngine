@@ -6,7 +6,7 @@
 #include "math/math_types.h"
 
 // Changes when YPHYSICS_PLUGIN or a struct it uses does, so that an old library isn't used by mistake.
-#define YPHYSICS_PLUGIN_VERSION 3U
+#define YPHYSICS_PLUGIN_VERSION 4U
 
 // Handles: once the object is gone, its handle stays invalid, also if the index is used again.
 // All zero is never valid.
@@ -24,6 +24,11 @@ typedef struct YPHYS_SHAPE_HANDLE {
     u32 index;
     u32 generation;
 } YPHYS_SHAPE_HANDLE;
+
+typedef struct YPHYS_CHARACTER_HANDLE {
+    u32 index;
+    u32 generation;
+} YPHYS_CHARACTER_HANDLE;
 
 typedef enum E_YPHYS_SHAPE_TYPE {
     YPHYS_SHAPE_TYPE_BOX,
@@ -145,6 +150,50 @@ typedef struct YPHYS_AWAKE_BODY {
     YPHYS_BODY_STATE state;
 } YPHYS_AWAKE_BODY;
 
+// A capsule that walks, for people and robots. It isn't pushed around by forces: yphysics_character_move moves it.
+typedef struct YPHYS_CHARACTER_DESC {
+    Vector3 position;  // of its feet: the lowest point of the capsule
+    Vector3 up;        // where its head is, all zero for +Y
+    f32 height;        // of all of it, in meters. At least twice the radius
+    f32 radius;        // at least 0.05
+    f32 slope_limit;   // radians: it can't walk up what is steeper, and slides down
+    f32 step_height;   // it walks up and down steps of up to this many meters, 0 for none
+    f32 mass;          // kg: how hard it presses on what it stands on
+    f32 push_force;    // N: at most this much on dynamic bodies that are in its way. 0: they are like walls
+    b8 is_solid;       // bodies, rays and other characters notice it. Without, only sensors do
+    b8 has_layers;     // as in YPHYS_BODY_DESC
+    u32 layer;
+    u32 mask;
+    u64 user_data;  // that of its body, too
+} YPHYS_CHARACTER_DESC;
+
+typedef struct YPHYS_CHARACTER_MOVE {
+    // m/s. On the ground, relative to the ground, and only what is along it: up starts a jump, and down is ignored.
+    Vector3 velocity;
+    Vector3 gravity;  // m/s², used while it isn't on the ground
+    b8 is_floating;   // flying or swimming: no gravity, no ground and no steps
+    const YPHYS_BODY_HANDLE* ignored;  // bodies that it goes through, such as what it carries
+    u32 ignored_count;
+} YPHYS_CHARACTER_MOVE;
+
+// All that a character remembers from one move to the next. With yphysics_character_state_set it goes on from here.
+typedef struct YPHYS_CHARACTER_STATE {
+    Vector3 position;
+    Vector3 velocity;          // what walls and ceilings left of it. Relative to the ground, or to what it jumped from
+    Vector3 carried_velocity;  // of the ground it left last, which it keeps in the air
+    f32 height;                // now: standing up waits until there is room
+    f32 turn;                  // radians that a turning ground turned it around `up` in the last move
+    b8 is_floating;
+    b8 is_on_ground;
+    b8 is_sliding;  // on something too steep to stand on
+    // These are of what it stands on or slides down, otherwise all zero.
+    YPHYS_BODY_HANDLE ground;
+    u64 ground_user_data;
+    Vector3 ground_position;
+    Vector3 ground_normal;
+    Vector3 ground_velocity;
+} YPHYS_CHARACTER_STATE;
+
 typedef enum E_YPHYS_LINE_KIND {
     YPHYS_LINE_KIND_STATIC,
     YPHYS_LINE_KIND_KINEMATIC,
@@ -233,6 +282,16 @@ typedef struct YPHYSICS_PLUGIN {
     u32 (*ray_cast)(void* world, Vector3 origin, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
     u32 (*shape_cast)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, Vector3 direction, f32 max_distance, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
     u32 (*overlap)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const YPHYS_QUERY_FILTER* filter, YPHYS_HIT* out_hits, u32 max_hits);
+
+    b8 (*character_create)(void* world, const YPHYS_CHARACTER_DESC* desc, YPHYS_CHARACTER_HANDLE* out_character);
+    b8 (*character_destroy)(void* world, YPHYS_CHARACTER_HANDLE character);
+    b8 (*character_is_valid)(void* world, YPHYS_CHARACTER_HANDLE character);
+    b8 (*character_settings_set)(void* world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_DESC* desc);
+    b8 (*character_position_set)(void* world, YPHYS_CHARACTER_HANDLE character, Vector3 position);
+    b8 (*character_move)(void* world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_MOVE* move, f32 dt);
+    b8 (*character_state_get)(void* world, YPHYS_CHARACTER_HANDLE character, YPHYS_CHARACTER_STATE* out_state);
+    b8 (*character_state_set)(void* world, YPHYS_CHARACTER_HANDLE character, const YPHYS_CHARACTER_STATE* state);
+    b8 (*character_body_get)(void* world, YPHYS_CHARACTER_HANDLE character, YPHYS_BODY_HANDLE* out_body);
 
     // box: only what is near it, 0 for all.
     void (*lines_get)(void* world, const Extents3D* box, PFN_yphysics_line line, void* context);

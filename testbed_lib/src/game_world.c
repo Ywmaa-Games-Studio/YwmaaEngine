@@ -76,7 +76,7 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     char path[256];
     string_format(path, "res://scenes/%s.y_scene", scene_name);
     const ENTITY_HANDLE scene = scene_file_load(world->tree, path, ENTITY_HANDLE_INVALID);
-    if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree});
+    if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree, .before_step = character_course_step, .user_data = state});
     if (!world->physics) {
         scene_tree_destroy(world->tree);
         world->tree = 0;
@@ -98,6 +98,10 @@ b8 game_world_load_main(TESTBED_GAME_STATE* state) {
         camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-8.0f), 0.0f, 0.0f}}});
     }
     return true;
+}
+
+b8 game_world_load_course(TESTBED_GAME_STATE* state) {
+    return scene_load(state, "box_scene") && character_course_build(state);
 }
 
 // Houses hide the ones behind them.
@@ -302,6 +306,9 @@ void game_world_update(TESTBED_GAME_STATE* state, f32 delta_time) {
     // Unloading has to wait for loading to finish. Doing it here, over several frames, keeps the app responsive.
     if (state->world.is_unloading && job_system_is_idle()) game_world_destroy(state);
     if (!state->world.tree) return;
+    const b8 has_course = character_course_is_active(state);
+    if (has_course) character_course_turn(state);
     scene_physics_update(state->world.physics, delta_time);
     scene_tree_update(state->world.tree);
+    if (has_course) character_course_look(state, delta_time);
 }

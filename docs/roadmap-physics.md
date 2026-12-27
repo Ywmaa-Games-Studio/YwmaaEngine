@@ -8,7 +8,7 @@ How YwmaaEngine handles 3D and 2D physics for games, VR, networked simulations (
 
 ```text
 YWORLD Archetype ECS (reflected via YPROPERTY_DESC)
-  ├── 3D components: RigidBody, Collider, TriggerArea, CharacterController, Joint
+  ├── 3D components: RigidBody, Collider, TriggerArea, CharacterController (done), Joint
   ├── 2D components: RigidBody2D, Collider2D, TriggerArea2D, Joint2D
   └── SCENE_PHYSICS beside the tree: fixed steps + smooth drawing in between (done)
         ▼
@@ -72,29 +72,26 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`), 2 (all shapes, layers, forces, queries, debug lines) and 3 (bodies, colliders and areas in scenes, fixed steps, events) are done, see [physics-history.md](physics-history.md).
+Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`), 2 (all shapes, layers, forces, queries, debug lines), 3 (bodies, colliders and areas in scenes, fixed steps, events) and 4 (characters) are done, see [physics-history.md](physics-history.md).
 
-**For whoever does step 4:**
+**For whoever does step 5:**
 
-- [scene_physics.c](../engine/src/scene/scene_physics.c) turns components into bodies. How it notices changes (the tags `dirty`, `moved` and `unseen`) is in [physics-history.md](physics-history.md#step-3-physics-in-scenes-2026-12-27).
-- A character has to move inside the step, after `fixed_update` and before or after the bodies, not once per frame. Its Transform needs the same smoothing (`DrawnTransform`).
-- It should be told what it wants by its component (such as a wish velocity), so that systems on several cores can set it.
-- `physics_jolt/src/jolt_world.h` is what the files of the library share. New parts get a file of their own and a `..._register` function, as [jolt_contacts.cpp](../physics_jolt/src/jolt_contacts.cpp) has, and go into `jolt_plugin_sources` in `build.zig`.
-- A changed struct or function table needs a higher `YPHYSICS_PLUGIN_VERSION`.
-- A new component needs a row in `fields` of [docs_tool.c](../engine/tools/docs_tool.c), then `zig build docs`.
+- [scene_physics.c](../engine/src/scene/scene_physics.c) turns components into bodies and characters. How it notices changes (the tags `dirty`, `moved` and `unseen`) is in [physics-history.md](physics-history.md#step-3-physics-in-scenes-2026-12-27).
+- A `Joint` component names another entity, whose body can be made later, get another shape (then it is a new body with a new handle), or be deleted. The joint has to follow.
+- A character has a body of its own that others notice (`scene_physics_body_get`), but nobody else may move it. A joint to it could only pull the other side.
+- For a ragdoll, a character has to be switched off while the bones fall: remove its CharacterController, or make it `is_solid = false`.
+- `physics_jolt/src/jolt_world.h` is what the files of the library share. New parts get a file of their own and a `..._register` function, as [jolt_character.cpp](../physics_jolt/src/jolt_character.cpp) has, and go into `jolt_plugin_sources` in `build.zig`.
+- A changed struct or function table needs a higher `YPHYSICS_PLUGIN_VERSION`. New members of `SCENE_TREE`, `GAME` and `GAME_LIB` go to the end.
+- A new component needs a row in `fields` of [docs_tool.c](../engine/tools/docs_tool.c), then `zig build docs`. A new page of the guide needs a test in [test/docs/main.c](../test/docs/main.c) and a line in `build.zig`.
 
-**Small things that are missing since step 3:**
+**Small things that are missing since steps 3 and 4:**
 
 - A button in the Inspector that fits a Collider to the size of the entity's model.
 - Names for the 32 layers, in the project's settings.
 - Friction and bouncing are the average of a body's colliders, not of the one that is touched.
+- **For networking (step 7 there):** a function that moves a single character of a scene again, for prediction. `yphysics_character_move` and `yphysics_character_state_set` can do it already, bit for bit; the scene has no function for it yet.
+- In VR, walking around in the real room doesn't move the character. The game would have to add the way of the head to `velocity`.
 - A running game can show its bodies only from code, with `yphysics_debug_draw(scene_physics_world_get(physics), 0)`. A command or a switch in the editor would help.
-
-### 4. Kinematic Character Controller
-- **Scope:** Wrap Jolt's `CharacterVirtual` behind `yphysics_character_*` + a `CharacterController` component: max slope limit, stair stepping, wall sliding, depenetration, moving platform attachment, crouched/standing capsule switching, and ground state/normal queries.
-- **Files:** `engine/src/physics/yphysics_character.{h,c}`, `physics_jolt/jolt_character.cpp`, tests in `test/src/physics/`.
-- **Watch out:** Handle steep-corner jitter, moving-platform carry without drift, and headroom check before uncrouching.
-- **Done when:** Testbed character walks stairs, slopes, walls, and moving platforms smoothly in both desktop FPS and VR modes.
 
 ### 5. Constraints, Joints & Basic Ragdolls
 - **Scope:** Expose Fixed, Hinge, Slider, Ball-Socket/Point, Distance, and Cone/Swing-Twist joints with angular/linear limits and motors, plus a basic skeleton-bone ↔ rigid-body ragdoll binding built on existing `animation_system` skeletons.
@@ -130,6 +127,8 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 
 ## Decisions
 
+- **A character is told its `velocity`, as in Godot** (owner, 2026-12-27), by its component and moved in the step, so systems on several cores can write it. A function that moves one character alone comes with networking.
+- **Much is built in, and each part can be switched off** (owner, 2026-12-27): gravity, crouching, pushing, being solid, turning along. Jumping isn't: it is one line of the game, and coyote time and double jumps are three more, with `air_time`.
 - **Physics of a scene is an object beside its tree** (owner, 2026-12-27): `SCENE_PHYSICS`. A game has one, a server or a simulation can step it without frames, an editor has none.
 - **Colliders on the entity itself and below it, as in Unity** (owner, 2026-12-27): they form one body. Without a RigidBody or a TriggerArea they stand still. They scale with the entity.
 - **`fixed_update` and `game->fixed_schedule` are separate** (owner, 2026-12-27), like `update` and `game->schedule`: one is simple, the other uses all cores.

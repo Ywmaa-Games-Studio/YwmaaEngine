@@ -253,7 +253,9 @@ b8 application_init(APPLICATION* application_instance) {
     yzero_memory(&state->render_clock, sizeof(native_clock));
     layers_add();
 
-    if (engine_character_stress_get() > 0) {
+    if (engine_character_course_get()) {
+        if (!game_world_load_course(state)) PRINT_ERROR("The course for characters can't be loaded.");
+    } else if (engine_character_stress_get() > 0) {
         game_world_load_characters(state, engine_character_stress_get());
     } else if (engine_mesh_stress_get() > 0) {
         game_world_load_boxes(state, engine_mesh_stress_get());

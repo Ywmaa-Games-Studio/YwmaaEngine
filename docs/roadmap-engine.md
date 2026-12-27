@@ -8,7 +8,7 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 2. A small, complete game made only in the editor, to see what is missing. Characters, physics, sound and simple [animation](animation-history.md) are there now
 3. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines), and what else the game was missing; steps 1 and 3 when something needs them
 4. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
-5. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
+5. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots. Networking step 7 (snapshots of the world, the same result everywhere) can come earlier, also for [time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings)
 
 YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come first.
 
@@ -50,7 +50,7 @@ Started: characters from glTF files play their animations in scenes, fade betwee
 
 ### Networking
 
-Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: sockets/HTTPS/WebSocket/WebRTC + deterministic NetSim, lean encrypted reliable-UDP `ynet`, and `YWORLD` state replication + GGPO-style rollback + RTS deterministic lockstep + P2P + headless dedicated servers).
+Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: sockets/HTTPS/WebSocket/WebRTC + deterministic NetSim, lean encrypted reliable-UDP `ynet`, and `YWORLD` state replication + GGPO-style rollback + RTS deterministic lockstep + P2P + matches without a host over a relay + host migration + headless dedicated servers).
 
 - TCP, UDP, HTTP, WebSocket, WebRTC and encryption **(G)**
 - Multiplayer: copying objects and their changes to other players, remote calls **(G)**, prediction and rollback, servers without a window

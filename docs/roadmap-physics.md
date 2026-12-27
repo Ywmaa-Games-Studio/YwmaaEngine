@@ -109,7 +109,7 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 - **Scope:** Enable `JPH_CROSS_PLATFORM_DETERMINISTIC` per-world mode and binary `yphysics_world_snapshot_save` / `restore` (pre-allocated buffer/ring). Test cross-tick rollback determinism (step N → snapshot → step K → restore → re-step K → bit-exact match) and benchmark 100 parallel headless worlds resetting rapidly (RL/robotics workload).
 - **Files:** `physics_jolt/jolt_snapshot.cpp`, `test/physics/benchmark.c`, tests in `test/src/physics/`.
 - **Watch out:** `JPH_CROSS_PLATFORM_DETERMINISTIC` is a compile flag of Jolt, so it can't be chosen per world: measure what it costs, then either always turn it on or make it a build option. Include `TempAllocator` isolation and deterministic body/contact ordering in snapshot verification; measure snapshot size and save/restore microseconds.
-- **Done when:** Rollback tests match bit-for-bit across restore/resimulate (and hook into [Networking Step 7](roadmap-networking.md)), and the 100-world headless benchmark reports step/reset throughput and peak memory.
+- **Done when:** Rollback tests match bit-for-bit across restore/resimulate (and hook into [Networking steps 7 and 8](roadmap-networking.md)), and the 100-world headless benchmark reports step/reset throughput and peak memory.
 
 ### 8. 2D Physics (`YPHYSICS2D_WORLD` + Box2D v3)
 - **Scope:** Add the pure-C `YPHYSICS2D_PLUGIN` / `YPHYSICS2D_WORLD` seam and integrate **Box2D v3** (pure C11, MIT, SIMD, deterministic) behind `-Dphysics2d=box2d|none`, wired to `ymemory` and `job_system`. Expose 2D shapes (circle, capsule, segment, polygon), bodies, joints, raycasts/overlaps, trigger events, and reflected 2D `YWORLD` components.

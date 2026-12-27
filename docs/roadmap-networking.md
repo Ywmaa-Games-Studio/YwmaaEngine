@@ -17,6 +17,9 @@ Layer 3 — Multiplayer Sync Modes (over YWORLD + YPROPERTY_DESC + INPUT_ACTION)
   │     redundant INPUT_ACTION frames + fast YWORLD chunk snapshot/restore ring + desync hashes
   ├── Deterministic Lockstep (RTS & 10k–100k+ unit sims, P2P or server-relayed)
   │     turn-based player command sync + desync checksums + compressed late-join YWORLD snapshot
+  ├── Relay Clock (deterministic games online: a relay closes the ticks, no player is the host)
+  │     prediction + rollback against closed ticks, late input is left out, nobody waits
+  ├── Host Migration (where a player is the host) · Check Results by Replay
   └── Headless Dedicated Server (attach_gpu = false, -Dui=none, multi-world capable)
         ▼
 Layer 2 — ynet Connection, Security & Channels (zero steady-state allocs)
@@ -83,12 +86,14 @@ Every packet backend implements one small packet-oriented vtable (`poll`, `send`
 
 - **Dedicated Server:** headless `YWORLD` (`attach_gpu = false`, `-Dui=none`), multi-world capable (many match rooms per process).
 - **Listen Server:** host runs server `YWORLD` + local client in one process.
-- **P2P Mesh / Relay:** direct peer connections (WebRTC ICE/STUN + UDP hole-punching, TURN/relay fallback for symmetric NATs) with optional host migration.
+- **Relay Clock:** the default for deterministic games online. A small relay without game code decides which inputs belong to which tick. No player is the host, so no host migration is needed (step 10).
+- **P2P Mesh / Relay:** direct peer connections (WebRTC ICE/STUN + UDP hole-punching, TURN/relay fallback for symmetric NATs).
+- **Host migration:** for listen servers and P2P, where the relay clock doesn't fit (step 11).
 - **Signaling:** lightweight JSON/text offer/answer exchange over `net_http` or `net_ws` (kept decoupled from any specific matchmaking vendor).
 
 ## Steps
 
-Each step fits roughly one session.
+Each step fits roughly one session. Step 7 can come first.
 
 ### 1. Platform Sockets, `NET_TRANSPORT`, `net_transport_sim`, & `ybitstream`
 - **Scope:** Add non-blocking dual-stack IPv4/IPv6 socket wrapper (`net_socket` on Linux/macOS/Android/Windows), the `NET_TRANSPORT` vtable, deterministic `net_transport_sim`, and `ybitstream.{h,c}` (bit read/write, varints, float/quat quantization). Add `-Dnet=false` / `YPLATFORM_NONE` stubbing.
@@ -126,22 +131,76 @@ Each step fits roughly one session.
 - **Watch out:** Smooth small prediction corrections (exponential blend) so minor jitter never snaps the camera; keep rewind history ring-buffered in fixed memory.
 - **Done when:** Under 120 ms RTT + 5% loss in `net_transport_sim`, a moving client stays responsive with zero jitter snaps, remote entities interpolate smoothly, and server reconciliation converges cleanly.
 
-### 7. Deterministic Rollback Netcode (GGPO-Style)
-- **Scope:** Add a rollback session runner built on `YWORLD`'s contiguous Archetype chunk snapshot/restore ring, redundant `INPUT_ACTION` frame packets (sending last N frames to hide single-packet loss), configurable input delay + max rollback frames, and periodic world-state desync checksums (pinpointing first diverging tick/component).
-- **Files:** `engine/src/net/net_rollback.{h,c}`, rollback test harness in `test/src/net/`.
-- **Watch out:** Separate simulation ticks (strictly deterministic, no audio/VFX side effects during resimulation) from presentation events emitted only on confirmed ticks.
-- **Done when:** A 2-peer deterministic test game runs over 100 ms RTT + 5% loss in `net_transport_sim` with zero desyncs, measured snapshot/restore time well below a 1 ms frame budget, and forced desyncs caught with exact tick/component diagnostics.
+### 7. Repeatable Worlds: Snapshots, the Same Result Everywhere, & a Check That Finds Mistakes
+Steps 8 to 12 need it, but it needs none of the steps before it, so it can come first. [Time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings) uses it without any network.
+- **Now:** `YWORLD` has no snapshots and doesn't know which chunks were written. `ysin`, `ycos` and others call the system's math library, which may give other bits on other platforms. `yrandom` is one global `rand()`, seeded from the clock.
+- **Scope:**
+  - **Snapshots of a `YWORLD`** in a ring of fixed size, with copy-on-write: chunks that nothing wrote to are shared between ticks, and only changed ones are copied. State outside the chunks joins through save and restore functions: physics ([physics step 7](roadmap-physics.md)), animation, navigation and scripts.
+  - **A hash of the world** for each tick, by component, so that a difference can be narrowed down.
+  - **Math and random numbers for simulations:** functions with the same bits on x86_64, ARM64 and WebAssembly, a random generator in each `YWORLD` that is part of its snapshot, and fixed rules for joining a multiplication and an addition (`-ffp-contract`).
+  - **Run each tick twice:** a switch for one PC, without a network. It goes back after each tick, runs it again and names the tick, entity, component and property that came out differently. Also with another number of threads.
+  - **Forbidden calls:** in Debug, asking the clock or `yrandom` during a simulation tick is an error that says what to use instead.
+- **Files:** `engine/src/scene/yworld_snapshot.{h,c}`, `yecs.{h,c}`, `engine/src/math/ysim_math.{h,c}`, `build.zig`, tests in `test/src/scene/` and `zig build test-determinism`.
+- **Watch out:** every way to write a component has to mark its chunk, also raw pointers from queries, or old snapshots change silently: check this in Debug with the hashes. Pointers and GPU handles in components can't be restored as bytes. The forbidden calls only cover the engine's functions; C code can still call the system directly, while WASM and YScript can be kept from it completely.
+- **Done when:** a scene with physics is restored and run again with the same bits, the same input gives the same hashes on x86_64, ARM64 and WebAssembly, a mistake made on purpose is reported with its property, and time and memory of a snapshot are measured for 10k entities where 1%, 10% and 100% change.
 
-### 8. Deterministic Lockstep (RTS / Sim), P2P Mesh & Late-Join Snapshots
-- **Scope:** Add turn-based command lockstep (player command queues, adaptive turn rate, desync checksums), P2P full-mesh + relay routing wrapper (with optional host migration hook), and compressed chunked `YWORLD` snapshot transfer for late-join/reconnect. Benchmark bandwidth & CPU on a large-unit RTS simulation (e.g., 10k+ units).
+### 8. Deterministic Rollback Netcode (GGPO-Style)
+- **Scope:** Add a rollback session runner built on the snapshot ring of step 7, redundant `INPUT_ACTION` frame packets (sending last N frames to hide single-packet loss), configurable input delay + max rollback frames, and periodic world-state desync checksums (pinpointing first diverging tick/component).
+- **Files:** `engine/src/net/net_rollback.{h,c}`, rollback test harness in `test/src/net/`.
+- **Watch out:** Keep simulation ticks (strictly deterministic) apart from sounds and effects. Each effect chooses when it shows: **predicted**, at once and only once however often the tick runs again (a gunshot), or **confirmed**, when nothing can undo it ("You win"). A predicted effect whose tick is undone can be stopped or faded.
+- **Done when:** A 2-peer deterministic test game runs over 100 ms RTT + 5% loss in `net_transport_sim` with zero desyncs, measured snapshot/restore time well below a 1 ms frame budget, and forced desyncs caught with exact tick/component diagnostics. A predicted sound plays at once and once, a confirmed one never plays for something that is undone.
+
+### 9. Deterministic Lockstep (RTS / Sim), P2P Mesh & Late-Join Snapshots
+- **Scope:** Add turn-based command lockstep (player command queues, adaptive turn rate, desync checksums), P2P full-mesh + relay routing wrapper (host migration is step 11), and compressed chunked `YWORLD` snapshot transfer for late-join/reconnect. Benchmark bandwidth & CPU on a large-unit RTS simulation (e.g., 10k+ units).
 - **Files:** `engine/src/net/{net_lockstep,net_p2p,net_snapshot_transfer}.{h,c}`, benchmark in `test/net/benchmark.c`.
 - **Watch out:** Handle slow peers cleanly (bounded stall timeout + kick/pause callback) and split large late-join snapshots across reliable chunks without blowing per-tick budgets.
 - **Done when:** 4 simulated peers run a 10k-unit RTS command stream over `net_transport_sim` with tiny constant bandwidth, identical end-of-match checksums, and a 5th peer late-joins mid-match cleanly.
 
+### 10. Relay as the Clock: Matches Without a Host
+The default for deterministic games online. No player is the host, so anyone can leave and nothing has to be migrated.
+- **Scope:**
+  - **A small relay program** that anyone can run themselves. It has no game code: it collects the inputs, closes each tick on time with one set for everybody, and sends it out. A closed tick never changes. An input that comes too late is left out, so a slow player corrects only their own screen and holds up nobody.
+  - **Clients** predict and roll back as in step 8, against the relay's ticks. A setting shows only closed ticks instead, with more delay but without guesses.
+  - **Commands** for what isn't held input, such as buying in a menu, are put into a tick by the relay too.
+  - **Joining late and coming back:** a player's snapshot (step 9) that matches the hash of the others, then the closed ticks since. A seat is kept for a while after a lost connection.
+  - **Hashes** of the clients are compared by the relay. Who differs gets the world of the others again.
+  - Rooms with codes, and limits for players, ticks per second and input size.
+- **Files:** `engine/src/net/net_relay_clock.{h,c}`, a relay program, tests in `test/src/net/`.
+- **Watch out:** every player has the whole match in memory, so nothing can be hidden from a changed game. With two players a difference in hashes doesn't say who is wrong. Everyone needs the same build: compare it when joining. Delay depends on the distance to the relay.
+- **Done when:** in `net_transport_sim`, 8 players with one bad connection play on without waiting, the one who opened the room leaves, another joins late, and all hashes agree at the end. The relay's bandwidth and CPU per room are measured.
+
+### 11. Host Migration: When a Player Is the Host
+For all that step 10 can't do: state replication, games that aren't deterministic, and play on a local network without a relay.
+
+| Session | When the host leaves |
+|---|---|
+| Relay clock (step 10) | There is no host, nothing happens |
+| Deterministic, one player keeps the clock or P2P | Another player takes over the clock. All have the world already |
+| State replication, a player is the host | The standby takes over from its copy of the world |
+| Hidden information or very large worlds | Use a dedicated server. Migration is off, unless the game allows the standby to know everything |
+
+- **Scope:**
+  - **A standby**, chosen in advance by connection and speed. For state replication it also gets what clients normally don't have: fields without `YPROP_NETWORK`, objects outside its area, timers, random state and the next `NET_ID`. First a full snapshot, then changes a few times per second, with a limit for bandwidth.
+  - **Handing over:** at once if the host leaves on purpose or its app is paused (a phone call, a headset taken off), and after a silence that can be set if it is lost. All continue from the last state that the standby has, keep their player numbers and objects, and get an event to show a message.
+  - **The old host** can come back as a normal player.
+  - **If the relay of step 10 is lost** and players can reach each other, one of them takes over the clock in the same way.
+- **Files:** `engine/src/net/net_migration.{h,c}`, tests in `test/src/net/`.
+- **Watch out:** never two hosts: each handover has a number, and messages with an older one are refused. If the connection splits the players, the larger group goes on; with two players the relay or signaling server decides, and without one, the game's setting. Clients need the addresses and keys of the others before the host is gone. Calls sent to the old host may be lost or arrive twice, so they carry numbers. A new host is a player's machine and can cheat like any host.
+- **Done when:** in `net_transport_sim`, for deterministic and replicated games, the host leaves on purpose, disappears, disappears during a handover, and comes back. The match goes on each time with one host and the same players. The pause, the lost time and the standby's bandwidth are measured.
+
+### 12. Check Results by Replay
+- **Scope:** the relay or the server saves the start, the closed inputs and the build of a match. A program without a window plays them again as fast as it can and gives the real result, for ranks, rewards and record times. The same file opens in the editor's [time travel](roadmap-editor.md#18-time-travel-and-recordings).
+- **Files:** `engine/src/net/net_match_record.{h,c}`, a checking program, tests in `test/src/net/`.
+- **Watch out:** only for deterministic games, and only with exactly the same build, so old builds are kept as long as their matches matter. Recordings come from outside: limit time and memory, and never trust sizes in them. It finds faked results, but no bots and nobody who sees hidden things.
+- **Done when:** a match over the relay is checked with the same result, a faked result, a changed input and another build are refused, and the speed is measured in matches per minute.
+
 ## Later / Backlog
 
 - **Voice chat:** Opus encoding/decoding feeding the future 3D spatial Audio system (important for VR and co-op).
-- **Relay & matchmaking reference server:** minimal standalone service for NAT relay, room codes, and WebRTC signaling.
+- **Matchmaking reference server:** a minimal service for finding players, next to the relay and room codes of step 10.
+- **Hide parts of an object:** single components only for chosen players, such as the cards in a hand. Needs a server; state replication only.
+- **Predict only what is near or one's own**, and show everything else from closed ticks, so that rollback costs less in large worlds.
+- **Change code during a shared match:** for testing with a team, only after each one agrees.
 - **Security & anti-cheat hardening:** server-side movement/input validation, DDoS rate limiting, and signed builds/manifests.
 - **Consumer-app networking:** HTTP/2, streaming downloads, encrypted local storage, and push notification hooks.
 - **Server meshing / zone handoff:** seamless entity migration between server processes for very large persistent worlds.
@@ -152,3 +211,4 @@ Each step fits roughly one session.
 - **Own lean C transport + proven crypto** (owner, 2026-12-25): zero steady-state allocs and deterministic `net_transport_sim` testing; proven third-party/OS crypto (`mbedTLS` / ChaCha20-Poly1305) — never custom crypto.
 - **Wide sync-mode coverage** (owner, 2026-12-25): server-authoritative state replication + prediction/reconciliation as primary model, **plus** GGPO-style rollback (fighting/action), deterministic lockstep (RTS/sims), P2P mesh/relay, and headless dedicated servers.
 - **Cross-play `NET_TRANSPORT` vtable** (owner, 2026-12-25): native UDP, WebRTC DataChannels (browser JS bridge + optional `-Dwebrtc=true` native plugin), WebSocket fallback, and deterministic `net_transport_sim` behind one API.
+- **No host where possible, host migration elsewhere** (owner, 2026-12-28): deterministic games online use a relay as the clock, as in [PurrNet Cheetah](https://purrnet.dev/docs/cheetah). Host migration covers sessions where a player is the host. State replication stays the main model, because it can hide information and doesn't need determinism.

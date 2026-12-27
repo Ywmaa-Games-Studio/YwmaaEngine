@@ -91,7 +91,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -197,6 +197,17 @@ As Godot's "Synchronize Scene Changes" and "Synchronize Script Changes": two swi
 - **Files:** `engine/src/core/{remote_inspector,game_run,game_lib}.{h,c}`, `editor/src/run.c`, `editor_lib/src/editor_play.{h,c}`.
 - **Watch out:** A value that the game changes itself, such as the position of a moving body, is only overwritten when it is edited, never by a whole scene sent again. Edits of entities that the game has deleted are skipped, and entities it spawned stay. A moved entity with physics needs its body moved too. Before a library goes, its systems leave the `PLUGIN_SCHEDULE`, its jobs are finished, and no pointer to its functions or texts is left. Not in exported games.
 - **Done when:** while a game is played, an entity is added, moved, given another parent and deleted in the editor, each with undo, and the game shows it at once without losing its own changes. A changed `update` runs after a build with the same component values, a library that can't be used changes nothing, and 60 changes of the library in a Debug build leak nothing.
+
+### 18. Time Travel and Recordings
+Pause the game, go back to the moment where something went wrong, and look at it. Needs the snapshots of [networking step 7](roadmap-networking.md), but no network, and the connection of step 7.
+- **Scope:**
+  - **A slider over the last seconds**, with one tick back and forward. Viewport, Inspector and Remote Inspector show the world of that tick.
+  - **Continue from here:** the game goes on from the tick shown, and the later ones are dropped.
+  - **Recordings:** save a match as a file with its start and inputs (`input_record.h`), and open one from a tester. While it plays, the hash of each tick is compared, and the first difference is shown with its property.
+  - A switch for running each tick twice, with what it finds in the console.
+- **Files:** `editor_lib/src/panel_time_travel.{h,c}`, `engine/src/core/{remote_inspector,game_run}.{h,c}`, `editor/src/run.c`.
+- **Watch out:** going back works in every game, because it restores snapshots. Playing a recording exactly needs a deterministic game and the same build, so say clearly when it isn't. State that a game keeps outside its world doesn't go back. Sounds and effects aren't played while moving the slider. In a network match only the own view stops. Memory for the kept seconds has a limit that can be set.
+- **Done when:** in a physics scene, a moment 5 seconds ago is found with the slider, its values are inspected, and the game continues from there. A recording from another PC gives the same hashes, and a mistake made on purpose is shown with tick and property.
 
 ## Later / Backlog
 

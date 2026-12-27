@@ -737,9 +737,8 @@ void renderer_on_resized(u16 width, u16 height) {
         state_ptr->framebuffer_height = height;
         // Also reset the frame count since the last  resize operation.
         state_ptr->frames_since_resize = 0;
-    } else {
-        PRINT_WARNING("renderer backend does not exist to accept resize: %i %i", width, height);
     }
+    // The first size comes before the renderer, which asks for it itself.
 }
 
 // Clip planes for the XR eye projections, same as the world view's.

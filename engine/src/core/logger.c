@@ -2,6 +2,7 @@
 #include "asserts.h"
 #include "platform/platform.h"
 #include "io/filesystem.h"
+#include "io/vfs.h"
 #include "core/ystring.h"
 #include "core/ymemory.h"
 #include "console.h"
@@ -34,6 +35,11 @@ typedef struct LOGGER_SYSTEM_STATE {
 } LOGGER_SYSTEM_STATE;
 
 static LOGGER_SYSTEM_STATE* state_ptr;
+static char file_path[VFS_PATH_MAX] = "console.log";
+
+void logging_file_set(const char* path) {
+    string_ncopy(file_path, path, sizeof(file_path) - 1);
+}
 
 static void append_to_log_file(const char* message) {
     if (state_ptr && state_ptr->log_file_handle.is_valid) {
@@ -55,8 +61,8 @@ b8 logging_init(u64* memory_requirement, void* state, void* config) {
     state_ptr = state;
 
     // Create new/wipe existing log file, then open it.
-    if (!filesystem_open("console.log", FILE_MODE_WRITE, false, &state_ptr->log_file_handle)) {
-        platform_console_write("ERROR: Unable to open console.log for writing.", LOG_LEVEL_ERROR);
+    if (!filesystem_open(file_path, FILE_MODE_WRITE, false, &state_ptr->log_file_handle)) {
+        platform_console_write("ERROR: Unable to open the log file for writing.", LOG_LEVEL_ERROR);
         return false;
     }
 

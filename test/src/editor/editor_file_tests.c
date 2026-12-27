@@ -1,5 +1,5 @@
 #ifdef YUI_YWMAA
-// Scenes as files in the editor, scenes in scenes, and the project's own library.
+// Scenes as files in the editor, scenes in scenes, the project's own library, and Play.
 #include "editor_file_tests.h"
 #include "../expect.h"
 #include "../test_manager.h"
@@ -20,6 +20,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #define FOLDER ".zig-cache/editor_test/project"
 #define MAIN "res://main.y_scene"
@@ -543,6 +546,179 @@ static u8 processes_run(void) {
     return true;
 }
 
+#ifndef _WIN32
+//START Play
+// A game that is a shell script, so that it can end in every way there is.
+#define PLAY_SCRIPT ".zig-cache/editor_test/play.sh"
+
+static b8 play_script_set(TEST_EDITOR* test, const char* text) {
+    char all[512];
+    snprintf(all, sizeof(all), "#!/bin/sh\n%s\n", text);
+    snprintf(test->editor->play.program, sizeof(test->editor->play.program), "%s", PLAY_SCRIPT);
+    // A new file: the old one may still run.
+    return (!filesystem_exists(PLAY_SCRIPT) || filesystem_remove(PLAY_SCRIPT)) && text_write(PLAY_SCRIPT, all) && chmod(PLAY_SCRIPT, 0755) == 0;
+}
+
+static b8 console_has(const EDITOR* editor, const char* part, E_LOG_LEVEL level) {
+    const EDITOR_CONSOLE* console = &editor->console;
+    for (u32 i = 0; i < console->count; ++i) {
+        const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + i) % EDITOR_CONSOLE_LINES];
+        if (line->level == level && strstr(line->text, part)) return true;
+    }
+    return false;
+}
+
+static void play_turn(TEST_EDITOR* test) {
+    platform_process_update();
+    editor_play_update(test->editor);
+    platform_sleep(5);
+}
+
+// Until it has ended. 10 seconds at most.
+static b8 play_ends(TEST_EDITOR* test) {
+    for (u32 i = 0; i < 2000 && editor_play_is_running(test->editor); ++i) play_turn(test);
+    return !editor_play_is_running(test->editor);
+}
+
+static b8 play_prints(TEST_EDITOR* test, const char* text) {
+    for (u32 i = 0; i < 2000 && !console_has(test->editor, text, LOG_LEVEL_INFO); ++i) play_turn(test);
+    return console_has(test->editor, text, LOG_LEVEL_INFO);
+}
+
+static b8 play_begin(TEST_EDITOR* test) {
+    if (!begin(test)) return false;
+    EDITOR* editor = test->editor;
+    editor_console_create(&editor->console);
+    ui_dock_init(&editor->dock);
+    snprintf(editor->project.path, sizeof(editor->project.path), "%s", FOLDER "/project.yproj");
+    snprintf(editor->project.entry_scene_path, sizeof(editor->project.entry_scene_path), "%s", LAMP);
+    editor->project_saved = editor->project;
+    return editor_scene_open(editor, MAIN);
+}
+
+static void play_end(TEST_EDITOR* test) {
+    editor_play_close(test->editor);
+    editor_console_destroy(&test->editor->console);
+    end(test);
+}
+
+static u8 scenes_are_saved_and_played(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(play_begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(play_script_set(&test, "echo \"args: $*\"\nprintf '\\033[1;33m[WARN]:  careful\\033[0m\\n'\necho '[INFO]:  well'\nexit 0"));
+    panel_scene_tree_rename_commit(editor, named(editor, "Stone"), "Rock");
+    editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
+    frame(&test);
+    // Saved first, without a question.
+    expect_to_be_true(editor_play_is_running(editor) && !editor->scene_io.is_asking && has_text(MAIN, "name=\"Rock\"") && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(play_ends(&test) && !editor->play.failed);
+    expect_to_be_true(console_has(editor, "[game] args: --run " FOLDER "/project.yproj --scene 11111111-0000-4000-8000-000000000002", LOG_LEVEL_INFO));
+    expect_to_be_true(console_has(editor, "[game] [WARN]:  careful", LOG_LEVEL_WARNING) && console_has(editor, "well", LOG_LEVEL_INFO));
+    // The entry scene is what the project's file says.
+    expect_to_be_true(play_script_set(&test, "echo \"entry: $*.\""));
+    panel_scene_tree_rename_commit(editor, named(editor, "Rock"), "Pebble");
+    editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+    frame(&test);
+    expect_to_be_true(has_text(MAIN, "name=\"Pebble\"") && play_ends(&test));
+    expect_to_be_true(console_has(editor, "entry: --run " FOLDER "/project.yproj.", LOG_LEVEL_INFO));
+    // A new scene: the entry scene can be played, and nobody asks where to save.
+    editor_scene_new(editor);
+    editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+    frame(&test);
+    expect_to_be_true(editor_play_is_running(editor) && !editor->scene_io.waits_for_dialog && play_ends(&test));
+    // None to start with.
+    editor->project.entry_scene_path[0] = 0;
+    editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+    frame(&test);
+    expect_to_be_false(editor_play_is_running(editor));
+    play_end(&test);
+    return true;
+}
+
+static u8 crashes_are_told(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(play_begin(&test));
+    EDITOR* editor = test.editor;
+    static const struct {
+        const char *script, *text;
+    } ends[] = {
+        {"echo '[ERROR]: out of cheese'\nkill -SEGV $$", "(SIGSEGV)"},
+        {"kill -KILL $$", "SIGKILL"},
+        {"echo 'Segmentation fault at address 0x8' >&2\nkill -ABRT $$", "It crashed: Segmentation fault at address 0x8."},
+        {"exit 3", "code 3"},
+    };
+    panel_scene_tree_rename_commit(editor, named(editor, "Stone"), "Rock");
+    const ENTITY_HANDLE rock = named(editor, "Rock");
+    editor_selection_set(editor, rock);
+    for (u32 i = 0; i < sizeof(ends) / sizeof(ends[0]); ++i) {
+        expect_to_be_true(play_script_set(&test, ends[i].script));
+        editor_play_start(editor, false);
+        expect_to_be_true(play_ends(&test) && editor->play.failed && console_has(editor, ends[i].text, LOG_LEVEL_ERROR));
+        if (i == 0) expect_to_be_true(strcmp(editor->play.first_error, "out of cheese") == 0);
+        // The editor is as it was.
+        frame(&test);
+        expect_to_be_true(entity_handle_equals(editor->selection.primary, rock) && editor_scene_is_unsaved(editor));
+    }
+    expect_to_be_true(editor_undo(editor) && entity_handle_is_valid(named(editor, "Stone")));
+    // A program that isn't there.
+    snprintf(editor->play.program, sizeof(editor->play.program), "%s", "/no/such/program");
+    editor_play_start(editor, false);
+    expect_to_be_true(play_ends(&test));
+    play_end(&test);
+    return true;
+}
+
+static u8 games_are_stopped(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(play_begin(&test));
+    EDITOR* editor = test.editor;
+    // It is asked, and can still do something.
+    expect_to_be_true(play_script_set(&test, "trap 'echo saved; exit 0' TERM\necho ready\nwhile true; do sleep 0.02; done"));
+    editor_play_start(editor, false);
+    expect_to_be_true(play_prints(&test, "ready"));
+    editor_play_stop(editor);
+    expect_to_be_true(editor->play.state == EDITOR_PLAY_STOPS && play_ends(&test) && !editor->play.failed && console_has(editor, "saved", LOG_LEVEL_INFO));
+    // Play while it runs: another one, after the first has ended.
+    expect_to_be_true(play_script_set(&test, "trap 'exit 0' TERM\necho second\nwhile true; do sleep 0.02; done"));
+    editor_play_start(editor, false);
+    const u32 first = editor->play.process;
+    expect_to_be_true(play_prints(&test, "second"));
+    expect_to_be_true(play_script_set(&test, "trap '' TERM\necho third\nwhile true; do sleep 0.02; done"));
+    editor_play_start(editor, false);
+    expect_to_be_true(play_prints(&test, "third") && editor->play.process != first && editor->play.state == EDITOR_PLAY_RUNS);
+    // This one doesn't listen: the second Stop ends it at once.
+    editor_play_stop(editor);
+    for (u32 i = 0; i < 20; ++i) play_turn(&test);
+    expect_to_be_true(editor->play.state == EDITOR_PLAY_STOPS);
+    editor_play_stop(editor);
+    expect_to_be_true(!editor_play_is_running(editor) && !editor->play.process);
+    // Or the time.
+    editor_play_start(editor, false);
+    for (u32 i = 0; i < 40; ++i) play_turn(&test);
+    editor_play_stop(editor);
+    editor->play.stop_time -= 10.0;
+    play_turn(&test);
+    expect_to_be_true(!editor_play_is_running(editor) && console_has(editor, "didn't answer", LOG_LEVEL_WARNING));
+    // While the library is built, it waits. Inside a game there is no Play.
+    editor->game_lib.process = 12345;
+    editor_play_start(editor, false);
+    expect_to_be_true(editor->play.state == EDITOR_PLAY_WAITS && !editor->play.process);
+    editor->game_lib.process = 0;
+    snprintf(editor->game_lib.build_error, sizeof(editor->game_lib.build_error), "no");
+    editor_play_update(editor);
+    expect_to_be_false(editor_play_is_running(editor));
+    editor->game_lib.build_error[0] = 0;
+    editor->is_embedded = true;
+    editor_play_start(editor, false);
+    expect_to_be_false(editor_play_is_running(editor));
+    editor->is_embedded = false;
+    play_end(&test);
+    return true;
+}
+//END Play
+#endif
+
 static u8 files_are_watched(void) {
     const char* path = ".zig-cache/editor_test/watched.txt";
     filesystem_create_parent_folders(path);
@@ -563,6 +739,11 @@ void editor_file_register_tests(void) {
     test_manager_register_test(libraries_are_exchanged, "Editor: the game library is loaded again with other fields and types, and broken ones aren't");
     test_manager_register_test(reloading_keeps_memory, "Editor: loading the game library again and again doesn't need more memory");
     test_manager_register_test(processes_run, "Programs run and give their lines");
+#ifndef _WIN32
+    test_manager_register_test(scenes_are_saved_and_played, "Play: the open scene is saved first, and what the game prints is in the console");
+    test_manager_register_test(crashes_are_told, "Play: the console says how a game ended, and the editor stays as it was");
+    test_manager_register_test(games_are_stopped, "Play: games are asked to stop, started again, and ended if they don't answer");
+#endif
     test_manager_register_test(files_are_watched, "Files are seen to change");
 }
 #endif  // YUI_YWMAA

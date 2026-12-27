@@ -338,6 +338,7 @@ typedef struct UI_BOX {
     UI_VALUE value;       // widget value state (checkbox/slider) for HTML diffing
     const UI_THEME* theme;  // frame memory: the one pushed when the box was made. 0: the program's
     f32 transition_rate;    // of that theme; 0: the context's
+    b8 keeps_scroll;        // see ui_scroll_keep_begin
     //END Set every frame by the code building the UI
 
     //START Layout scratch, valid after the frame's layout

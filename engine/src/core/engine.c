@@ -405,6 +405,10 @@ static b8 frame_run(void) {
     file_reads_update();
     file_watch_update();
     platform_process_update();
+    if (platform_process_quit_was_asked()) {
+        engine_state->is_running = false;
+        return true;
+    }
     asset_system_update();
     // What pictures still use goes after a few more of them.
     if (render_retired_update()) engine_request_redraw();

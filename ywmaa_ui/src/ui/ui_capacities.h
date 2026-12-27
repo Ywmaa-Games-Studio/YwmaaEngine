@@ -22,6 +22,9 @@
 #ifndef UI_MAX_ID_STACK
 #define UI_MAX_ID_STACK 128
 #endif
+#ifndef UI_MAX_KEPT_SCROLLS
+#define UI_MAX_KEPT_SCROLLS 64  // see ui_scroll_keep_begin
+#endif
 #ifndef UI_MAX_THEMES
 #define UI_MAX_THEMES 16  // pushed inside each other
 #endif

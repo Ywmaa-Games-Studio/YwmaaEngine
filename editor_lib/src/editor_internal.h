@@ -8,6 +8,7 @@
 #include "editor_gizmo.h"
 #include "editor_materials.h"
 #include "editor_memory_overlay.h"
+#include "editor_play.h"
 #include "editor_preview.h"
 #include "editor_scene_io.h"
 #include "editor_settings.h"
@@ -82,6 +83,7 @@ struct EDITOR {
     EDITOR_SELECTION selection;
     EDITOR_SCENE_IO scene_io;
     EDITOR_GAME_LIB game_lib;
+    EDITOR_PLAY play;
     EDITOR_ASSETS assets;
     EDITOR_MATERIALS materials;
     EDITOR_PREVIEW preview;
@@ -116,6 +118,8 @@ struct EDITOR {
 void editor_project_pane_build(EDITOR* editor);
 /** @brief Makes a project in a folder and opens it. */
 void editor_project_create(EDITOR* editor, const char* folder);
+/** @brief Writes project.yproj if something in it changed. */
+void editor_project_save(EDITOR* editor);
 void editor_title_update(EDITOR* editor);
 void editor_scene_close(EDITOR* editor);
 /** @brief Asks for a file. False if there is no dialog now. */

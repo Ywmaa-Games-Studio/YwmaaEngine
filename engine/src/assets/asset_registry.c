@@ -9,6 +9,7 @@
 #include "io/vfs.h"
 #include "memory/linear_allocator.h"
 #include "resources/resource_types.h"
+#include "scene/builtin_components.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -584,7 +585,7 @@ static void scan_check(SCAN* scan) {
     const u32 dependency_count = (u32)darray_length(scan->dependency_paths);
     for (u32 i = 0; i < dependency_count; ++i) {
         const DEPENDENCY_PATH* dependency = &scan->dependency_paths[i];
-        if (content_get(&scan->content, *dependency->id)) continue;
+        if (content_get(&scan->content, *dependency->id) || asset_id_equal(*dependency->id, SCENE_BOX_MESH)) continue;  // the box has no file
         const ASSET_INFO* found = content_find(&scan->content, dependency->path, "");
         if (found && !asset_id_is_valid(*dependency->id)) {
             *dependency->id = found->id;

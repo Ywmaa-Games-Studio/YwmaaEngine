@@ -80,20 +80,17 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Saving, scenes in scenes, and `game_lib`** ([editor-history.md](editor-history.md#saving-scenes-in-scenes-and-the-games-library-2026-12-26)): `editor_scene_io.{h,c}` (everything that could lose changes goes through `editor_request`, which asks first), `editor_game_lib.{h,c}`, overrides in the Inspector. From the engine: `io/file_watch.h` and `platform/platform_process.h`.
 - **Asset Browser and import settings** ([editor-history.md](editor-history.md#asset-browser-and-import-settings-2026-12-27)): the pane (`panel_asset_browser.{h,c}`), assets in the Inspector (`panel_asset_inspector.{h,c}`), and dragging into the scene (`editor_assets.{h,c}`, `editor_place.c` for the place that was hit). A slot for an asset in any panel: `editor_asset_slot_build`. From the engine: `assets/asset_files.h` moves, renames and deletes, `platform/platform_trash.h`.
 - **Copying and previews** ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)): copy, cut, paste and duplicate (`editor_clipboard.{h,c}`), what is dragged is shown in the scene (`editor_preview.{h,c}`), and materials for single parts of a model (`editor_materials.{h,c}`).
+- **Play, and the editor inside a game** ([editor-history.md](editor-history.md#play-and-the-editor-inside-a-game-2026-12-27)): `editor_play.{h,c}` starts, stops and listens to the game, `editor/src/run.{h,c}` is `ywmaa --run`, and `core/game_run.h` in the engine runs a scene with the project's code, also without a window. Plays scenes and `game_lib`; `.yscript`, visual scripts and `.wasm` join `game_run` when they exist ([roadmap-scripting.md](roadmap-scripting.md)).
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 5 are done: [editor-history.md](editor-history.md). Step 6 can start.
+Each step fits roughly one session. Steps 1 to 6 are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1, and step 7 can start.
 
-### 6. Play Mode (Child Process) & Embedded `-Deditor=true` Mode
-- **Scope:** Add **Play** (entry scene), **Play Current Scene**, and **Stop** toolbar buttons launching the **`ywmaa` binary itself** in runtime mode (`ywmaa --run <project.yproj> --scene <id>`) as a crash-isolated child process — running purely on `.yscript`/Visual Graph/`.wasm`/prebuilt plugins with zero compilation, and loading `game_lib` if configured. Pipe stdout/stderr/errors into the Editor Console dock and terminate cleanly on Stop. Verify toggling the embedded editor on/off inside a `-Deditor=true` game export (switching between live gameplay world and editor UI without losing state).
-- **Files:** `editor_lib/src/editor_play.{h,c}`, `editor/src/main.zig` (`--run` mode). Starting and stopping a program with its output is done: `engine/src/platform/platform_process.h`, used for building in `editor_game_lib.c`.
-- **Watch out:** A crash in the Play child process must report exit code/crash log in the Console without crashing or dirtying the Editor.
-- **Done when:** Both Play modes work on Linux (and child-process launch builds on Windows) on a zero-compiler `.yscript` project with no `game_lib`, and killing the child process leaves the Editor healthy.
-- **Also check on the phone and the Quest 3S:** materials of single parts ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)) changed the renderer and were only built for them. Same picture and speed as commit `646c0d7`, in turns.
+### Before the next step
+- **Check on the phone and the Quest 3S:** materials of single parts ([editor-history.md](editor-history.md#copying-showing-what-is-dragged-and-materials-of-parts-2026-12-27)) changed the renderer and were only built for them. Same picture and speed as commit `646c0d7`, in turns.
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -130,3 +127,6 @@ Each step fits roughly one session. Steps 1 to 5 are done: [editor-history.md](e
 - **`project.yproj` project structure** (owner, 2026-12-25): `project.yproj` + `assets/` + `src/` + gitignored `.ywmaa/{cache/,local.cfg}`.
 - **Two-tier zero-compiler → Pro/Native distribution** (owner, 2026-12-25): downloadable single `ywmaa` binary doubles as Editor, Play Runner (`--run`), cooker (`cook`), and exporter (`export`) with an in-process `.ypak` packer, pure-C/Zig APK v2 signer, pre-compiled Export Templates, and YScript/Visual Scripting/WAMR on by default (`game_lib` optional) — zero compiler or SDK required. Optional `zig` (`PATH` or `.ywmaa/toolchain/`) upgrades to C/Zig `game_lib`, `.yscript` AOT, and custom static plugin linking.
 - **Remote Inspector post-v0.1** (owner, 2026-12-25): local socket IPC between Editor and child-process Play ships after core Editor v0.1.
+- **Play saves first** (owner, 2026-12-27): the open scene is saved without a question, as in Godot, so the game always shows what is in the files.
+- **The game's code** (owner, 2026-12-27): `start`, `update` and `stop` in `GAME_LIB` for simple code, and a `PLUGIN_SCHEDULE` for systems on several cores. Both at once are fine.
+- **Renderer and start memory of the project are for the game only** (owner, 2026-12-27): the editor keeps its own `--renderer`.

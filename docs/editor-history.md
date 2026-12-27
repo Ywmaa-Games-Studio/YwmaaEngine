@@ -15,7 +15,7 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 - A project is a folder with a `project.yproj`. The engine reads it, not the editor, because a game without the editor will need it too.
 - Saving reads the file again and changes only its own values, so sections of plugins or of a newer editor stay. A file with a mistake is never written over.
 - New Project makes the file, an empty scene and a `.gitignore`. Files that are in the folder already stay.
-- The entry scene, renderer, start memory and game library can be edited and are saved, but only the entry scene and the game library are used so far. The others come with Play (step 6).
+- The entry scene, renderer, start memory and game library can be edited and are saved. The renderer and the start memory are for [the game](#play-and-the-editor-inside-a-game-2026-12-27), not for the editor.
 
 **Which file has what:**
 
@@ -167,7 +167,7 @@ Inside a game (**F7**) picking and the gizmos work in the game's own view, witho
 
 **Known limits:**
 - A crash in the library's own code (`types_register`, `init`, `drop`) ends the editor.
-- The library only brings types. Its systems don't run in the editor.
+- The library only brings types to the editor. Its code runs in [Play](#play-and-the-editor-inside-a-game-2026-12-27).
 - A file that is written by hand gets the editor's order of names in `[entity ...]` with the first save.
 
 **Checked:**
@@ -291,7 +291,7 @@ The other engines: Unity and Godot also have a list of materials for each object
 - **Tests:** new ones for copies of entities and files, materials of parts, the preview, and a dropped model after opening the scene again. 613 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
 - **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, web, Android, Quest, and without importers.
-- **Phone and Quest:** only built, not run. The check comes with [step 6](roadmap-editor.md), because the renderer changed: materials of single parts, and `material_override` for the whole model.
+- **Phone and Quest:** only built, not run. The check [is still open](roadmap-editor.md#before-the-next-step), because the renderer changed: materials of single parts, and `material_override` for the whole model.
 - **Not tried:** running on Windows. The code for macOS wasn't compiled.
 
 ## Keys as in Blender (2026-12-27)
@@ -336,3 +336,72 @@ They work in the editor's own viewport, while the pointer is over it or after a 
 - **Tests:** 3 new ones in [editor_viewport_tests.c](../test/src/editor/editor_viewport_tests.c). 616 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
 - **Pictures, stress runs and builds:** as in the section above, all without a difference or a failure.
 - **Not tried:** the numpad on Wayland and Windows, and a real mouse.
+
+## Play, and the editor inside a game (2026-12-27)
+
+| | |
+|---|---|
+| Play the project from its entry scene; while it runs, start it again | **F5**, or the first button at the right of the menus |
+| Play the open scene | **F6**, or the second one |
+| Stop | **Shift+F5**, also in the game's window, or the third one |
+| Without the editor | `ywmaa --run <project> [--scene <ID or res:// path>] [--renderer=...]` |
+
+**What is played:** the scenes, with the project's own library if it has one. **YScript, visual scripts and WebAssembly don't exist in the engine yet** ([roadmap-scripting.md](roadmap-scripting.md)). A project without a library plays its scene as it is, without a compiler.
+
+- **The game is a program of its own,** the same `ywmaa` with `--run`. When it crashes or is killed, the editor, the open scene, the selection and undo stay as they are.
+- **The open scene is saved first,** without a question. Only a scene without a file asks where, and only for Play Current Scene. If another program changed the file, that is asked too.
+- **The console** has everything the game prints, with `[game]` in front, and how it ended, such as `It crashed: Segmentation fault at address 0x8.` with the lines of the code that led there. The same is in `.ywmaa/play.log` of the project.
+- **Stop asks the game to end,** so that it can still save something. After 3 seconds, or with a second Stop, it is ended.
+- **While the library is being built,** Play waits for it. If the build fails, it doesn't start. Later, Play takes the last library that could be built, and the console says so.
+- **If the editor ends,** the game ends too. On Linux and Windows also if the editor crashes.
+- **Renderer and start memory** of the project are used now, for the game. The editor keeps its own `--renderer`.
+- **A scene without an active camera** starts where the editor's camera is, or at a fixed place, and can be flown through: right button, **WASD**, **Q** and **E**. The console has a warning about it.
+- The game has its own `user://`, under the project's name.
+
+### The game's code
+
+[game_lib.h](../engine/src/core/game_lib.h) has an example. Next to `types_register`, a library can have:
+
+- **`start`, `update`, `stop`:** simple code that runs one after the other. They get the `GAME`: the scene, what draws it, the camera, the time, and `quits`.
+- **Systems in `game->schedule`,** added in `start`. They say what they read and write, and run on several cores.
+
+Both can be mixed. In a frame, `update` comes first, then the systems, then everything that moved is brought to where it is drawn, all in the same frame. The editor never calls any of it. Older libraries still work. [game_run.h](../engine/src/core/game_run.h) runs a scene like this without a window too, for servers and tests.
+
+### Inside a game (F7)
+
+There is no Play here: the game runs already, and goes on while the editor is open. Closing the editor and opening it again now keeps everything. Two things got lost before:
+
+- **Where the panes were scrolled to.** Now also kept when another tab was in front.
+- **Text that was being typed.** It is taken when the editor closes, as one step to undo.
+
+### How others do it
+
+| | Where the game runs | Unsaved changes | A crash of the game |
+|---|---|---|---|
+| Godot | in its own program | saved first | the editor stays |
+| Unity | in the editor | played without saving; changes made while playing are lost | takes the editor along |
+| Unreal | in the editor, or in its own program | played without saving; some changes can be kept | takes the editor along, except in its own program |
+| **Here** | in its own program | saved first | the editor stays |
+
+### New in the engine
+
+- `game_run.h`, and finding and loading a library moved from the editor to `game_lib.h`.
+- `platform_process.h`: codes below 0 for crashes, with `platform_process_end_text`; `platform_process_quit_ask`, and `platform_process_quit_listen` for the other side.
+- `ui_scroll_keep_begin` in [ui_core.h](../ywmaa_ui/src/ui/ui_core.h): what is built between it and `ui_scroll_keep_end` remembers how it was scrolled. For games nothing changes.
+- `logging_file_set`: another file than `console.log`.
+
+**Known limits:**
+
+- The game's values can't be seen or changed in the editor while it runs. That is [step 7](roadmap-editor.md).
+- A `printf` of the game without a level gets the level of the line before.
+- On macOS, a game goes on if the editor crashes.
+- Desktop only: Play doesn't start a game on a phone or a headset.
+
+**Checked:**
+
+- **Linux, on a virtual X11 screen,** by script and screenshots, with a small project that has its own library and one without: both kinds of Play and Stop by keys and buttons, saving first, starting again, a crash in memory, `kill -9`, a game that hangs, closing the game's window and the editor while playing, killing the editor, playing while the library is built, after a build that failed and without a library, a scene without a file, and the editor on WebGPU. Less than 1% of a core while nothing happens.
+- **In the testbed (F7):** selection, folds, search text, scrolling in three panes, a rename and half-typed text, each through closing and opening.
+- **Tests:** 7 new ones: [game_run_tests.c](../test/src/core/game_run_tests.c), Play with programs that end in every way in [editor_file_tests.c](../test/src/editor/editor_file_tests.c), and scrolling in [ui_layout_tests.c](../test/src/ui/ui_layout_tests.c). 623 unit tests and all other suites passed, with both UIs, and ThreadSanitizer.
+- **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, Windows, web, Android, Quest, and without importers.
+- **Not tried:** running on Windows and Wayland. The code for macOS wasn't compiled.

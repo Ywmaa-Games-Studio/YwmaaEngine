@@ -224,6 +224,10 @@ typedef struct UI_CONTEXT {
     u32 theme_depth;  // may be more than UI_MAX_THEMES: those are counted, but not used
     struct UI_THEME_ENTRY* themes;  // all pushed this frame, frame memory
 
+    struct { UI_ID id; f32 scroll[2]; } kept_scrolls[UI_MAX_KEPT_SCROLLS];  // of boxes that are gone
+    u32 kept_scroll_next;   // the one that is written next
+    u32 keep_scroll_depth;
+
     //START Interaction, from hit-testing last frame's layout in ui_begin_frame
     UI_INPUT input;
     UI_POINTER pointer;    // the one of input.pointers that works the UI
@@ -718,6 +722,11 @@ YAPI void ui_focus_set(UI_ID id);
 // Scrolls the boxes around a box so that it shows, once this frame is laid out. Moving focus with
 // the keyboard or a gamepad does this by itself.
 YAPI void ui_scroll_into_view(UI_ID id);
+
+// Boxes made between these two are scrolled as before when they come back after not being built for some time, such as
+// those of a tab. Not menus. The last UI_MAX_KEPT_SCROLLS that are gone are remembered. Can be nested.
+YAPI void ui_scroll_keep_begin(void);
+YAPI void ui_scroll_keep_end(void);
 YAPI UI_ID ui_focus_get(void);
 // Gives a box focus as if the keyboard had moved it there: in HTML panels too, and it is scrolled into view.
 YAPI void ui_focus_move(UI_ID id);

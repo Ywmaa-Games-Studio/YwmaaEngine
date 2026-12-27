@@ -30,6 +30,10 @@ static void line_add(EDITOR_CONSOLE* console, E_LOG_LEVEL level, const char* tex
     console->is_changed = true;
 }
 
+void editor_console_line_add(EDITOR_CONSOLE* console, E_LOG_LEVEL level, const char* text) {
+    line_add(console, level, text, strlen(text));
+}
+
 static b8 on_log(void* instance, E_LOG_LEVEL level, const char* message) {
     EDITOR_CONSOLE* console = instance;
     if (!console || !message) return true;

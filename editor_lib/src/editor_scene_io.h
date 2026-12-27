@@ -15,6 +15,10 @@ typedef enum E_EDITOR_REQUEST {
     EDITOR_REQUEST_NONE = 0,
     EDITOR_REQUEST_SAVE,     // asks for a name if there is none
     EDITOR_REQUEST_SAVE_AS,  // asks for a name
+    //START Save first, without asking
+    EDITOR_REQUEST_PLAY,        // the entry scene
+    EDITOR_REQUEST_PLAY_SCENE,  // the open one, which gets a name if it has none
+    //END Save first, without asking
     //START Ask first if there are unsaved changes
     EDITOR_REQUEST_SCENE_NEW,
     EDITOR_REQUEST_SCENE_INHERIT,

@@ -639,6 +639,34 @@ static UI_BOX* build_scroll_list(void) {
     return list;
 }
 
+// A list in a tab: gone for some frames, then there again.
+u8 ui_layout_scroll_kept() {
+    test_ui_begin(0);
+    for (u32 keeps = 0; keeps < 2; ++keeps) {
+        UI_BOX* list = 0;
+        for (u32 i = 0; i < 6; ++i) {
+            ui_begin_frame(800, 600);
+            if (keeps) ui_scroll_keep_begin();
+            if (i < 2 || i > 3) {
+                list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+                list->size[UI_AXIS_Y] = UI_FIXED(100);
+                ui_box_make(0, 0)->size[UI_AXIS_Y] = UI_FIXED(250);
+                ui_box_end();
+                if (i == 0) ui_scroll_set(list, 0.0f, 40.0f);
+                expect_should_be(i == 0 || (keeps && i == 4), list->scroll_set_by_app);
+            }
+            if (keeps) ui_scroll_keep_end();
+            ui_end_frame();
+            if (i == 1) expect_float_to_be(40.0f, list->scroll[UI_AXIS_Y]);
+        }
+        expect_float_to_be(keeps ? 40.0f : 0.0f, list->scroll[UI_AXIS_Y]);
+        ui_begin_frame(800, 600);
+        ui_end_frame();
+    }
+    test_ui_end();
+    return true;
+}
+
 u8 ui_layout_scroll() {
     test_ui_begin(0);
     UI_BOX* list = build_scroll_list();
@@ -2411,6 +2439,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_float_window_sides, "UI layout: floating boxes at the sides and in the middle of the window");
     test_manager_register_test(ui_window_centered, "UI window: stays in the middle");
     test_manager_register_test(ui_layout_scroll, "UI layout: scrolling");
+    test_manager_register_test(ui_layout_scroll_kept, "UI layout: a list that comes back is scrolled as before, if that is wanted");
     test_manager_register_test(ui_core_duplicate_ids, "UI core: duplicate IDs");
     test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");
     test_manager_register_test(ui_core_prunes_untouched_boxes, "UI core: prunes untouched boxes");

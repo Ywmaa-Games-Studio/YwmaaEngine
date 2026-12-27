@@ -21,6 +21,9 @@ typedef enum E_LOG_LEVEL {
 } E_LOG_LEVEL;
 
 
+/** @brief Where the log is written, before the engine starts. "console.log" in the working directory without it. */
+YAPI void logging_file_set(const char* path);
+
 /**
  * @brief Initializes logging system. Call twice; once with state = 0 to get required memory size,
  * then a second time passing allocated memory to state.

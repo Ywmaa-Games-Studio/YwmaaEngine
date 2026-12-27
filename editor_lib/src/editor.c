@@ -380,7 +380,7 @@ void editor_title_update(EDITOR* editor) {
     platform_window_title_set(platform_window_main_get(), title);
 }
 
-static void project_save_changes(EDITOR* editor) {
+void editor_project_save(EDITOR* editor) {
     if (!editor->has_project || project_is_same(&editor->project, &editor->project_saved)) return;
     editor->project_saved = editor->project;
     editor_title_update(editor);
@@ -401,7 +401,7 @@ static void view_save(EDITOR* editor) {
 static void editor_save(EDITOR* editor) {
     if (!editor->has_project) return;
     view_save(editor);
-    project_save_changes(editor);
+    editor_project_save(editor);
     layout_save(editor);
 }
 
@@ -424,6 +424,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     }
     editor_save(editor);
     if (!editor->is_embedded) {
+        editor_play_close(editor);
         editor_scene_close(editor);
         editor_game_lib_close(editor);
     }
@@ -642,6 +643,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     yzero_memory(editor, sizeof(EDITOR));
     editor->is_embedded = config->is_embedded;
     editor->is_open = !config->is_embedded;
+    if (!config->is_embedded && config->program) snprintf(editor->play.program, sizeof(editor->play.program), "%s", config->program);
     editor_console_create(&editor->console);
     editor_memory_overlay_init(&editor->memory_overlay);
     panel_profiler_init(&editor->profiler);
@@ -670,6 +672,7 @@ void editor_destroy(EDITOR* editor) {
     editor_save(editor);
     settings_save_changes(editor);
     events_listen(editor, false);
+    editor_play_close(editor);
     editor_scene_close(editor);
     if (!editor->is_embedded) editor_game_lib_close(editor);
     editor_scene_io_destroy(editor);
@@ -715,6 +718,7 @@ static void pane_build(u32 pane, void* user_data) {
 static void menus_build(EDITOR* editor) {
     UI_BOX* bar = ui_menu_bar_begin("menu");
     if (bar) bar->size[UI_AXIS_X] = UI_GROW(1);
+    const b8 can_play = editor_play_is_there(editor);
     if (ui_submenu_begin("File")) {
         const b8 is_embedded = editor->is_embedded, has_scene = editor->has_project && !is_embedded;
         if (!is_embedded) {
@@ -802,6 +806,13 @@ static void menus_build(EDITOR* editor) {
         }
         ui_submenu_end();
     }
+    if (can_play && ui_submenu_begin("Play")) {
+        const b8 is_playing = editor_play_is_running(editor);
+        if (ui_menu_item_key("play", is_playing ? "Play Again" : "Play", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLAY, .shortcut = "F5"})) editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+        if (ui_menu_item_ex("Play Current Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLAPPERBOARD, .shortcut = "F6"})) editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
+        if (ui_menu_item_ex("Stop", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SQUARE, .shortcut = "Shift+F5", .is_disabled = !is_playing})) editor_play_stop(editor);
+        ui_submenu_end();
+    }
     if (ui_submenu_begin("Tools")) {
         const b8 is_inspecting = ui_system_inspector_is_open();
         if (ui_menu_item_ex("UI Inspector", &(UI_MENU_ITEM_CONFIG){.shortcut = "F8", .is_checked = is_inspecting})) ui_system_inspector_set(!is_inspecting);
@@ -861,6 +872,13 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_S && has_scene) editor_request(editor, shift ? EDITOR_REQUEST_SAVE_AS : EDITOR_REQUEST_SAVE, 0);
         if (editor->shortcut == KEY_B && has_scene) editor_game_lib_build(editor);
         if (editor->shortcut == KEY_Q) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
+        if (editor_play_is_there(editor)) {
+            if (input_is_key_just_pressed(KEY_F5)) {
+                if (editor->key_shift) editor_play_stop(editor);
+                else editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+            }
+            if (input_is_key_just_pressed(KEY_F6)) editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
+        }
     }
     if (editor->undo_journal && !is_typing) {
         if (editor->shortcut == KEY_Z && !editor->shortcut_shift) editor_undo(editor);
@@ -899,8 +917,13 @@ void editor_build(EDITOR* editor) {
 
     if (editor->is_embedded) panel_viewport_game_build(editor);
 
+    // Scrolled as before after another tab, and after playing with the editor in the game.
+    ui_scroll_keep_begin();
     UI_BOX* panel = ui_panel_begin("editor", 0);
-    if (!panel) return;
+    if (!panel) {
+        ui_scroll_keep_end();
+        return;
+    }
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->size[UI_AXIS_Y] = UI_GROW(1);
     if (editor->is_embedded) {
@@ -910,7 +933,12 @@ void editor_build(EDITOR* editor) {
     }
     panel->style.corner_radius = panel->style.border_width = 0.0f;
     panel->layout.padding = UI_EDGES_ALL(4);
+    UI_BOX* top = ui_row_begin("top");
+    top->size[UI_AXIS_X] = UI_GROW(1);
+    top->layout.cross_align = UI_ALIGN_CENTER;
     menus_build(editor);
+    editor_play_tools_build(editor);
+    ui_row_end();
     if (editor->is_embedded && editor->scene_tree && editor->viewport.game_camera) panel_viewport_tools_build(editor);
     if (editor->has_project || editor->scene_tree) {
         const char* titles[EDITOR_PANE_COUNT];
@@ -925,6 +953,7 @@ void editor_build(EDITOR* editor) {
         start_screen_build(editor);
     }
     ui_panel_end();
+    ui_scroll_keep_end();
     if (editor->is_embedded) panel_viewport_game_drop_update(editor);
     panel_inspector_popups_build(editor);
     if (editor->has_project) panel_asset_browser_dialogs_build(editor);
@@ -933,6 +962,7 @@ void editor_build(EDITOR* editor) {
         panel_profiler_overlay_build(&editor->profiler);
         editor_game_lib_update(editor);
         editor_scene_io_build(editor);
+        editor_play_update(editor);
         editor_title_update(editor);
         panel_viewport_quick_cover_build(editor);
     }
@@ -944,7 +974,7 @@ void editor_build(EDITOR* editor) {
     panel_viewport_draw(editor);
 
     // A text is saved when its field is left, everything else right away.
-    if (editor->has_project && !ui_wants_keyboard()) project_save_changes(editor);
+    if (editor->has_project && !ui_wants_keyboard()) editor_project_save(editor);
     if (editor->has_project && !input_is_button_pressed(BUTTON_LEFT)) layout_save(editor);
     if (editor->has_project && editor->viewport.drag_ended) view_save(editor);
     settings_save_changes(editor);

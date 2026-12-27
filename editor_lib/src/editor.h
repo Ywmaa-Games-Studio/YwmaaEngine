@@ -35,6 +35,11 @@ typedef struct EDITOR_CONFIG {
     struct RENDER_SCENE* render_scene;
     /** @brief The game's, in whose view entities can be picked and moved. Only inside a game. */
     struct Camera* camera;
+    /**
+     * @brief The program that plays projects, with its full path: `<program> --run <project>`. 0 or "": there is no Play. It isn't
+     * there inside a game either.
+     */
+    const char* program;
 } EDITOR_CONFIG;
 
 EDITOR* editor_create(const EDITOR_CONFIG* config);

@@ -471,6 +471,11 @@ static b8 request_loses(E_EDITOR_REQUEST request) {
     return request >= EDITOR_REQUEST_SCENE_NEW;
 }
 
+// Whether something comes after saving.
+static b8 request_goes_on(E_EDITOR_REQUEST request) {
+    return request >= EDITOR_REQUEST_PLAY;
+}
+
 static void request_clear(EDITOR_SCENE_IO* io) {
     io->request = EDITOR_REQUEST_NONE;
     io->request_path[0] = 0;
@@ -499,6 +504,8 @@ static void request_do(EDITOR* editor) {
     snprintf(path, sizeof(path), "%s", io->request_path);
     request_clear(io);
     switch (request) {
+        case EDITOR_REQUEST_PLAY: editor_play_start(editor, false); break;
+        case EDITOR_REQUEST_PLAY_SCENE: editor_play_start(editor, true); break;
         case EDITOR_REQUEST_SCENE_NEW: editor_scene_new(editor); break;
         case EDITOR_REQUEST_SCENE_INHERIT: editor_scene_inherit(editor, path); break;
         case EDITOR_REQUEST_SCENE_OPEN: editor_scene_open(editor, path); break;
@@ -535,7 +542,7 @@ void editor_scene_save_answer(EDITOR* editor, const char* path) {
     io->waits_for_dialog = false;
     if (!path || !editor_scene_save_as(editor, path)) {
         request_clear(io);
-    } else if (request_loses(io->request)) {
+    } else if (request_goes_on(io->request)) {
         request_do(editor);
     } else {
         request_clear(io);
@@ -556,6 +563,10 @@ static void request_update(EDITOR* editor) {
         else request_do(editor);
     } else if (!editor->owns_scene) {
         request_clear(io);
+    } else if (io->request == EDITOR_REQUEST_PLAY && !io->path[0]) {
+        request_do(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
+    } else if (request_goes_on(io->request)) {
+        if (save_or_ask(editor)) request_do(editor);
     } else if (io->request == EDITOR_REQUEST_SAVE_AS) {
         io->waits_for_dialog = editor_dialog_open(editor, EDITOR_DIALOG_SCENE_SAVE);
         if (!io->waits_for_dialog) request_clear(io);
@@ -688,7 +699,7 @@ static void disk_build(EDITOR* editor) {
     io->is_touched = true;
     if (!saves) return;
     if (!editor_scene_save(editor)) request_clear(io);
-    else if (request_loses(io->request)) request_do(editor);
+    else if (request_goes_on(io->request)) request_do(editor);
     else request_clear(io);
 }
 

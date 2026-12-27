@@ -3,6 +3,8 @@ const builtin = @import("builtin");
 
 extern fn engine_main(backend: RendererBackend) i32;
 extern fn asset_cook_project(path: [*:0]const u8, target: [*:0]const u8) i32;
+extern fn editor_program_set(path: [*:0]const u8) void;
+extern fn run_prepare(project: [*:0]const u8, scene: [*:0]const u8, view: [*:0]const u8) i32;
 extern fn engine_project_set(path: [*:0]const u8) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
@@ -17,11 +19,14 @@ const RendererBackend = enum(c_int) { VULKAN, WEBGPU };
 
 const usage =
     \\ywmaa [project] [options]
+    \\ywmaa --run <project> [--scene <scene>] [options]
     \\ywmaa cook [project] [--target=pc|android|quest|web|headless]
     \\
+    \\  --run <project>              plays the game, without the editor
+    \\  --scene <scene>              starts with this scene, its ID or res:// path. Without: the project's entry scene
     \\  cook                         gives new assets their IDs and cooks what changed, without a window
     \\  project                      a folder with a project.yproj, or that file. Without: the last one
-    \\  --renderer=VULKAN|WEBGPU     what the editor itself draws with
+    \\  --renderer=VULKAN|WEBGPU     what the editor itself draws with. With --run: in place of the project's
     \\  --render-thread=auto|on|off  pipelined render thread mode
     \\  --benchmark=<frames>         draws this many frames and quits
     \\  --no-vsync
@@ -34,7 +39,10 @@ const usage =
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const allocator = init.arena.allocator();
-    var backend: RendererBackend = .VULKAN;
+    var chosen_backend: ?RendererBackend = null;
+    var run_project: ?[:0]const u8 = null;
+    var scene: [:0]const u8 = "";
+    var view: [:0]const u8 = "";
 
     var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator);
     _ = it.skip();
@@ -42,9 +50,16 @@ pub fn main(init: std.process.Init) !u8 {
     while (it.next()) |arg| : (is_first = false) {
         if (is_first and std.mem.eql(u8, arg, "cook")) return cook(allocator, &it);
         if (std.mem.startsWith(u8, arg, "--renderer=")) {
-            backend = std.meta.stringToEnum(RendererBackend, arg["--renderer=".len..]) orelse return fail(arg);
+            chosen_backend = std.meta.stringToEnum(RendererBackend, arg["--renderer=".len..]) orelse return fail(arg);
         } else if (std.mem.startsWith(u8, arg, "--benchmark=")) {
             engine_benchmark_frames_set(std.fmt.parseInt(u32, arg["--benchmark=".len..], 10) catch return fail(arg));
+        } else if (std.mem.eql(u8, arg, "--run")) {
+            run_project = try pathResolve(io, allocator, it.next() orelse return fail(arg));
+        } else if (std.mem.eql(u8, arg, "--scene")) {
+            scene = try allocator.dupeSentinel(u8, it.next() orelse return fail(arg), 0);
+        } else if (std.mem.eql(u8, arg, "--view")) {
+            // From the editor: where its own camera is, for scenes without one.
+            view = try allocator.dupeSentinel(u8, it.next() orelse return fail(arg), 0);
         } else if (std.mem.eql(u8, arg, "--no-vsync")) {
             engine_vsync_default_set(false);
         } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
@@ -72,16 +87,27 @@ pub fn main(init: std.process.Init) !u8 {
         } else if (std.mem.startsWith(u8, arg, "--")) {
             return fail(arg);
         } else {
-            // Before the folder changes below.
-            const folder = try std.process.currentPathAlloc(io, allocator);
-            const path = try std.fs.path.resolve(allocator, &.{ folder, arg });
-            engine_project_set(try allocator.dupeSentinel(u8, path, 0));
+            engine_project_set(try pathResolve(io, allocator, arg));
         }
     }
 
+    // Asked now: after a new build, the system doesn't know the way to this program anymore.
+    editor_program_set(try allocator.dupeSentinel(u8, try std.process.executablePathAlloc(io, allocator), 0));
     // The engine's own assets are next to the program, wherever it was started from.
     try std.process.setCurrentPath(io, try std.process.executableDirPathAlloc(io, allocator));
-    return if (engine_main(backend) == 0) 0 else 1;
+    var backend: RendererBackend = .VULKAN;
+    if (run_project) |project| {
+        // Also in release builds: a game that crashes says where.
+        std.debug.attachSegfaultHandler();
+        backend = std.enums.fromInt(RendererBackend, run_prepare(project, scene, view)) orelse return 1;
+    }
+    return if (engine_main(chosen_backend orelse backend) == 0) 0 else 1;
+}
+
+// Before the folder changes.
+fn pathResolve(io: std.Io, allocator: std.mem.Allocator, path: []const u8) ![:0]const u8 {
+    const folder = try std.process.currentPathAlloc(io, allocator);
+    return allocator.dupeSentinel(u8, try std.fs.path.resolve(allocator, &.{ folder, path }), 0);
 }
 
 fn cook(allocator: std.mem.Allocator, it: *std.process.Args.Iterator) !u8 {

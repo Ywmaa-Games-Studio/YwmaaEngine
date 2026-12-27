@@ -1,0 +1,83 @@
+#include "game_run.h"
+
+#include "core/logger.h"
+#include "core/plugin_schedule.h"
+#include "scene/scene_file.h"
+#include "scene/scene_tree.h"
+
+static void clear(GAME_RUN* run) {
+    if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
+    if (run->game.tree) scene_tree_destroy(run->game.tree);
+    *run = (GAME_RUN){0};
+}
+
+b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
+    static const GAME_LIB none = {0};
+    *run = (GAME_RUN){.library = config->library ? config->library : &none};
+    GAME* game = &run->game;
+    game->render_scene = config->render_scene;
+    game->camera = config->camera;
+    game->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = config->render_scene, .camera = config->camera});
+    game->schedule = plugin_schedule_create(0);
+    const char* problem = 0;
+    if (!game->tree || !game->schedule) problem = "there is no memory";
+    // First, so that the scene's components have their types.
+    else if (run->library->types_register && !run->library->types_register(game->tree->world)) problem = "its library couldn't register its component types";
+    if (!problem) {
+        game->scene = scene_file_load(game->tree, config->scene_path, ENTITY_HANDLE_INVALID);
+        if (!entity_handle_is_valid(game->scene)) problem = "its scene couldn't be loaded";
+    }
+    if (!problem) {
+        // `start` can already ask where things are.
+        scene_tree_update(game->tree);
+        if (run->library->start && !run->library->start(game)) problem = "its library's start said no";
+    }
+    if (!problem) return true;
+    PRINT_ERROR("The game can't start: %s.", problem);
+    clear(run);
+    return false;
+}
+
+static void stages_run(GAME* game, u32 first, u32 last) {
+    const PLUGIN_SCHEDULE_RUN_PARAMS params = {.world = game->tree->world, .delta_time = game->delta_time, .frame_index = game->frame, .frame_user_data = game};
+    for (u32 stage = first; stage <= last; ++stage) {
+        if (plugin_schedule_run_stage(game->schedule, (E_PLUGIN_SCHEDULE_STAGE)stage, &params)) continue;
+        // Such as two systems that both have to be before the other. It would be the same in every frame.
+        PRINT_ERROR("The game's systems of the stage %s can't run. The game ends.", plugin_schedule_stage_name((E_PLUGIN_SCHEDULE_STAGE)stage));
+        game->quits = true;
+        return;
+    }
+}
+
+void game_run_update(GAME_RUN* run, f32 delta_time) {
+    GAME* game = &run->game;
+    if (!game->tree) return;
+    game->delta_time = delta_time;
+    game->time += delta_time;
+    if (run->library->update) run->library->update(game);
+    stages_run(game, STAGE_INPUT, STAGE_TRANSFORM);
+    scene_tree_update(game->tree);
+    stages_run(game, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
+    ++game->frame;
+}
+
+void game_run_stop(GAME_RUN* run) {
+    if (!run->game.tree) return;
+    if (run->library->stop) run->library->stop(&run->game);
+    clear(run);
+}
+
+b8 game_run_has_camera(const GAME_RUN* run) {
+    const SCENE_TREE* tree = run->game.tree;
+    if (!tree) return false;
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->camera, tree->world_transform}});
+    while (yquery_next(&query)) {
+        const CAMERA_COMP* cameras = yquery_column(&query, tree->camera);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!cameras[i].is_active) continue;
+            yquery_end(&query);
+            return true;
+        }
+    }
+    return false;
+}

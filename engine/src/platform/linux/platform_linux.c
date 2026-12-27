@@ -4372,7 +4372,7 @@ b8 platform_wayland_system_startup(
     // Connect to Wayland display
     platform_state->handle.display = WAYLAND_wl_display_connect(NULL);
     if (!platform_state->handle.display) {
-        PRINT_ERROR("Failed to connect to Wayland display");
+        PRINT_INFO("There is no Wayland display.");  // X11 is tried next
         return false;
     }
 

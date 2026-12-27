@@ -6,6 +6,7 @@
 #include <core/engine.h>
 #include <editor.h>
 #include <input/input.h>
+#include <ui/ui_core.h>
 
 // The game's keys do nothing while the editor is open: a keymap without keys that covers the others.
 static void keys_block(TESTBED_GAME_STATE* state) {
@@ -17,7 +18,13 @@ static void keys_block(TESTBED_GAME_STATE* state) {
 static void editor_toggle(TESTBED_GAME_STATE* state) {
     state->editor_open = !state->editor_open;
     if (!state->editor_open) {
-        if (state->editor) editor_active_set(state->editor, false);
+        if (state->editor) {
+            // Once more, without focus: text that is being typed is taken when its field is left.
+            ui_focus_set(UI_ID_NONE);
+            editor_scene_set(state->editor, state->world.tree);
+            editor_build(state->editor);
+            editor_active_set(state->editor, false);
+        }
         input_keymap_pop();
         keymap_clear(&state->editor_keymap);
         return;

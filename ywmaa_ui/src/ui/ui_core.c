@@ -258,6 +258,36 @@ static void box_reset_for_frame(UI_BOX* box) {
     box->property_hash = retained.property_hash;
 }
 
+//START Scroll positions of boxes that are gone
+void ui_scroll_keep_begin(void) {
+    if (g_ui_context) g_ui_context->keep_scroll_depth++;
+}
+
+void ui_scroll_keep_end(void) {
+    if (g_ui_context && g_ui_context->keep_scroll_depth) g_ui_context->keep_scroll_depth--;
+}
+
+static void kept_scroll_add(UI_CONTEXT* context, const UI_BOX* box) {
+    const u32 i = context->kept_scroll_next;
+    context->kept_scroll_next = (i + 1) % UI_MAX_KEPT_SCROLLS;
+    context->kept_scrolls[i].id = box->id;
+    context->kept_scrolls[i].scroll[0] = box->scroll[0];
+    context->kept_scrolls[i].scroll[1] = box->scroll[1];
+}
+
+// True if the new box got its scroll position back.
+static b8 kept_scroll_take(UI_CONTEXT* context, UI_BOX* box) {
+    for (u32 i = 0; i < UI_MAX_KEPT_SCROLLS; ++i) {
+        if (context->kept_scrolls[i].id != box->id) continue;
+        context->kept_scrolls[i].id = UI_ID_NONE;
+        box->scroll[0] = context->kept_scrolls[i].scroll[0];
+        box->scroll[1] = context->kept_scrolls[i].scroll[1];
+        return true;
+    }
+    return false;
+}
+//END Scroll positions of boxes that are gone
+
 static UI_BOX* box_touch(UI_CONTEXT* context, const char* label, u32 flags, u32* out_index) {
     UI_ID id = id_for_label(context, label);
     u32 index = map_find(&context->map, id);
@@ -273,6 +303,7 @@ static UI_BOX* box_touch(UI_CONTEXT* context, const char* label, u32 flags, u32*
         } while (index && context->boxes[index].last_frame_touched == context->frame_index);
     }
 
+    b8 is_scrolled_again = false;
     if (!index) {
         index = context->free_head;
         if (!index) {
@@ -288,10 +319,13 @@ static UI_BOX* box_touch(UI_CONTEXT* context, const char* label, u32 flags, u32*
         context->boxes[index].id = id;
         map_insert(&context->map, id, index);
         context->live_count++;
+        is_scrolled_again = context->keep_scroll_depth && kept_scroll_take(context, &context->boxes[index]);
     }
 
     UI_BOX* box = &context->boxes[index];
     box_reset_for_frame(box);
+    box->keeps_scroll = context->keep_scroll_depth && !(flags & UI_BOX_FLAG_POPUP);
+    box->scroll_set_by_app = is_scrolled_again;
     box->flags = flags;
     box->last_frame_touched = context->frame_index;
     if (label) box->label = frame_string_copy(context, label, 0);
@@ -2837,6 +2871,7 @@ void ui_end_frame(void) {
     }
     if (context->theme_depth) PRINT_ERROR("UI: %u ui_theme_push without ui_theme_pop this frame.", context->theme_depth);
     context->theme_depth = 0;
+    context->keep_scroll_depth = 0;
     context->parent_depth = 0;
     context->id_depth = 0;
     context->in_frame = false;
@@ -2848,6 +2883,7 @@ void ui_end_frame(void) {
         UI_BOX* box = &context->boxes[i];
         if (box->id == UI_ID_NONE || box->last_frame_touched == context->frame_index) continue;
         if (box->id == context->focused_id) ui_focus_set(UI_ID_NONE);  // the focused box is gone
+        if (box->keeps_scroll && (box->scroll[0] || box->scroll[1])) kept_scroll_add(context, box);
         map_remove(&context->map, box->id);
         yzero_memory(box, sizeof(UI_BOX));
         box->next_sibling = context->free_head;

@@ -15,6 +15,10 @@ E_PLATFORM_ERROR_CODE platform_process_start(const PLATFORM_PROCESS_CONFIG* conf
     return PLATFORM_ERROR_UNSUPPORTED;
 }
 void platform_process_stop(u32 process) { (void)process; }
+void platform_process_quit_ask(u32 process) { (void)process; }
+void platform_process_quit_listen(void) {}
+b8 platform_process_quit_was_asked(void) { return false; }
+void platform_process_end_text(i32 code, char* out_text, u64 size) { snprintf(out_text, size, "It ended with code %i.", code); }
 b8 platform_process_find(const char* name, char* out_path) {
     (void)name;
     out_path[0] = 0;
@@ -35,6 +39,9 @@ typedef struct SYSTEM_PROCESS {
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 typedef struct SYSTEM_PROCESS {
     pid_t process;
@@ -142,6 +149,34 @@ static void system_close(SYSTEM_PROCESS* process, b8 is_running) {
     CloseHandle(process->output);
 }
 
+static BOOL CALLBACK window_close(HWND window, LPARAM process) {
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    if (owner == (DWORD)process && IsWindowVisible(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+
+static void system_quit_ask(SYSTEM_PROCESS* process) {
+    EnumWindows(window_close, (LPARAM)GetProcessId(process->process));
+}
+
+// Its window gets a message, which needs nothing here.
+void platform_process_quit_listen(void) {}
+b8 platform_process_quit_was_asked(void) { return false; }
+
+static const char* crash_name(i32 code) {
+    switch ((u32)code) {
+        case 0xC0000005u: return "it used memory that isn't its own (access violation)";
+        case 0xC00000FDu: return "it called itself too often, or needs more stack (stack overflow)";
+        case 0xC0000094u: return "it divided by zero";
+        case 0xC000001Du: return "a check in its code failed (illegal instruction)";
+        case 0xC0000374u: return "it broke its memory (heap corruption)";
+        case 0xC0000409u: return "it stopped itself after an error";
+        case 0xC0000135u: return "a library that it needs is missing";
+        default: return 0;
+    }
+}
+
 static b8 system_is_program(const char* path) {
     wchar_t wide[VFS_PATH_MAX + 64];
     const DWORD attributes = to_wide(path, wide, VFS_PATH_MAX + 64) ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
@@ -159,6 +194,9 @@ static b8 system_start(const PLATFORM_PROCESS_CONFIG* config, SYSTEM_PROCESS* ou
     if (process == 0) {
         // Other threads may have held locks, so only calls that need none.
         setpgid(0, 0);
+#ifdef __linux__
+        prctl(PR_SET_PDEATHSIG, SIGTERM);  // if this program crashes, nobody else would end it
+#endif
         const int nothing = open("/dev/null", O_RDONLY);
         if (nothing >= 0) dup2(nothing, STDIN_FILENO);
         dup2(output[1], STDOUT_FILENO);
@@ -190,7 +228,7 @@ static b8 system_has_ended(SYSTEM_PROCESS* process, i32* out_code) {
     do ended = waitpid(process->process, &status, WNOHANG);
     while (ended < 0 && errno == EINTR);
     if (ended == 0) return false;
-    *out_code = ended > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    *out_code = ended < 0 ? 1 : WIFSIGNALED(status) ? -WTERMSIG(status) : WEXITSTATUS(status);
     return true;
 }
 
@@ -200,6 +238,41 @@ static void system_close(SYSTEM_PROCESS* process, b8 is_running) {
         while (waitpid(process->process, 0, 0) < 0 && errno == EINTR) {}
     }
     close(process->output);
+}
+
+static void system_quit_ask(SYSTEM_PROCESS* process) {
+    kill(process->process, SIGTERM);
+}
+
+static volatile sig_atomic_t quit_was_asked = 0;
+
+static void on_quit_signal(int number) {
+    (void)number;
+    quit_was_asked = 1;
+}
+
+void platform_process_quit_listen(void) {
+    struct sigaction action = {.sa_handler = on_quit_signal, .sa_flags = SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, 0);
+}
+
+b8 platform_process_quit_was_asked(void) {
+    if (!quit_was_asked) return false;
+    quit_was_asked = 0;
+    return true;
+}
+
+static const char* crash_name(i32 code) {
+    switch (-code) {
+        case SIGSEGV: return "it used memory that isn't its own (SIGSEGV)";
+        case SIGBUS: return "it used memory that isn't there (SIGBUS)";
+        case SIGFPE: return "it divided by zero (SIGFPE)";
+        case SIGILL: return "a check in its code failed (SIGILL)";
+        case SIGTRAP: return "a check in its code failed (SIGTRAP)";
+        case SIGABRT: return "it stopped itself after an error (SIGABRT)";
+        default: return 0;
+    }
 }
 
 static b8 system_is_program(const char* path) {
@@ -242,6 +315,23 @@ void platform_process_stop(u32 id) {
     if (!process) return;
     process->id = 0;
     system_close(&process->system, true);
+}
+
+void platform_process_quit_ask(u32 id) {
+    PROCESS* process = find(id);
+    if (process) system_quit_ask(&process->system);
+}
+
+void platform_process_end_text(i32 code, char* out_text, u64 size) {
+    const char* crash = code < 0 ? crash_name(code) : 0;
+    if (crash) snprintf(out_text, size, "It crashed: %s.", crash);
+#ifndef _WIN32
+    else if (code == -SIGKILL) snprintf(out_text, size, "It was killed (SIGKILL), by somebody or because the memory ran out.");
+    else if (code < 0) snprintf(out_text, size, "It was ended from outside (signal %i).", -code);
+#else
+    else if (code < 0) snprintf(out_text, size, "It crashed (0x%08X).", (u32)code);
+#endif
+    else snprintf(out_text, size, "It ended with code %i.", code);
 }
 
 static void line_end(PROCESS* process) {

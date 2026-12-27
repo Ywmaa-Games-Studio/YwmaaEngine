@@ -7,12 +7,9 @@
 #include <core/game_lib.h>
 #include <io/file_watch.h>
 #include <io/vfs.h>
-#include <platform/platform.h>
 
 struct EDITOR;
 struct SCENE_TREE;
-
-#define EDITOR_GAME_LIB_PLACES 4
 
 typedef enum E_EDITOR_GAME_LIB {
     EDITOR_GAME_LIB_NONE = 0,  // the project names none
@@ -27,15 +24,12 @@ typedef struct EDITOR_GAME_LIB {
     char message[640];
 
     b8 is_loaded;
-    DYNAMIC_LIBRARY library;
-    GAME_LIB functions;
-    char copy_path[VFS_PATH_MAX];
-    u32 generation;
+    GAME_LIB_LOADED loaded;
 
     // Where it can be.
-    char places[EDITOR_GAME_LIB_PLACES][VFS_PATH_MAX];
-    u32 watches[EDITOR_GAME_LIB_PLACES];
-    FILE_LOOK looks[EDITOR_GAME_LIB_PLACES];  // when it was looked at last
+    char places[GAME_LIB_PLACES][VFS_PATH_MAX];
+    u32 watches[GAME_LIB_PLACES];
+    FILE_LOOK looks[GAME_LIB_PLACES];  // when it was looked at last
     u32 place_count;
     b8 has_changed;
 

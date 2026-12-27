@@ -626,9 +626,16 @@ void platform_console_write(const char *message, u8 color) {
     HANDLE console_handle = GetStdHandle(STD_OUTPUT_HANDLE);
     // ERROR,WARN,INFO,DEBUG,TRACE
     static u8 levels[5] = {4, 6, 2, 1, 8};
-    SetConsoleTextAttribute(console_handle, levels[color]);
     OutputDebugStringA(message);
     u64 length = strlen(message);
+    DWORD mode = 0;
+    if (!GetConsoleMode(console_handle, &mode)) {
+        // A file or another program, which WriteConsole can't write to.
+        DWORD written = 0;
+        if (console_handle && console_handle != INVALID_HANDLE_VALUE) WriteFile(console_handle, message, (DWORD)length, &written, 0);
+        return;
+    }
+    SetConsoleTextAttribute(console_handle, levels[color]);
     LPDWORD number_written = 0;
     WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), message, (DWORD)length, (LPDWORD)number_written, 0);
 

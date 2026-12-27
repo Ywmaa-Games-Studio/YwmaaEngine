@@ -8,6 +8,7 @@
 #include "core/asset_id_tests.h"
 #include "core/job_system_tests.h"
 #include "core/language_tests.h"
+#include "core/game_run_tests.h"
 #include "core/plugin_schedule_tests.h"
 #include "core/project_tests.h"
 #include "core/threading_determinism_tests.h"
@@ -109,6 +110,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(job_system_register_tests);
     test_manager_group(yphysics_register_tests);
     test_manager_group(plugin_schedule_register_tests);
+    test_manager_group(game_run_register_tests);
     test_manager_group(threading_determinism_register_tests);
     test_manager_group(yname_register_tests);
     test_manager_group(ystring_register_tests);

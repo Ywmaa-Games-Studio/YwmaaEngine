@@ -91,7 +91,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. What the whole engine needs first, such as physics and sound in scenes, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -155,6 +155,37 @@ Needs the connection of step 7. The game stays a program of its own, so a crash 
 - **Watch out:** a game that catches the mouse has to give it back, with a key that always works. Keys go either to the game or to the editor, never to both. If the game crashes or hangs, the editor must not wait for its picture. Games in VR and on other devices keep their own display.
 - **Done when:** Play shows the game in the pane on Linux and Windows and it can be played there, resizing works, and killing the game leaves the editor running. The added delay and the time per frame are measured against a window of its own.
 
+### 14. Compact and Touch
+Uses the density of [adaptive UI](roadmap-apps.md) (step 9 of the apps), and makes the editor better on the desktop too.
+- **Now:** the editor has the UI's default theme, with rows as high as their text. The panes have many sizes of their own, such as 16x18 units for the arrows and 20x18 for the eye in the Scene Tree: too small for a finger, while text of 18 is large for a mouse.
+- **Scope:** all sizes in the editor's panes come from the density. Settings get Auto, Compact and Touch; Auto is Touch on phones and tablets, and Compact on PCs. A theme for the editor, apart from the default one of games.
+- **Files:** `editor_settings.{h,c}`, `editor.c`, all `panel_*.c`, picture tests of the panes.
+- **Watch out:** it doesn't change by itself when someone touches the screen, or controls would jump away under the finger.
+- **Done when:** no pane has a fixed size for something that is pressed or read, pictures of the panes in both densities are tested, and in Touch everything that is pressed is at least 44 units high.
+
+### 15. The Editor on Small Screens and With Fingers
+After step 12, which separates the Viewport from the editor. Uses the bar and the sheets of [adaptive UI](roadmap-apps.md).
+- **Scope:**
+  - **Arrangement by width:** docked panes on wide windows, the Viewport and one side pane on tablets, and on phones the Viewport with a bar for the other panes, which open as sheets. Each has a layout of its own that is saved. The same for the editor inside a game, which now takes at least 420 units.
+  - **Fingers in the Viewport:** one selects and turns the view, two move and zoom it, and the handles of gizmos are easier to hit. A pen works as a mouse does.
+  - **Nothing only by key, hover or right click:** buttons for selecting several, snapping, moving along one axis, focus, undo and what the numpad does. Tooltips and context menus open by holding.
+- **Files:** `editor.c`, `panel_viewport.{h,c}`, `editor_gizmo.{h,c}`, the menus of the panes.
+- **Watch out:** the keyboard on the screen covers half of a phone, so the field that is typed in has to stay visible. Notches and the system's own gestures at the edges. Turning the phone keeps selection, scrolling and text that is being typed.
+- **Done when:** on a phone, held upright and sideways, a small level is built in the testbed's editor with fingers only: add, select several, move, change values, undo.
+
+### 16. The Whole Editor as an Android App
+As Godot has it: projects are made, edited, played and exported on the phone or tablet. Needs steps 11 (recovery file), 14 and 15; code needs YScript, and export needs step 8.
+- **Scope:**
+  - **Projects and files:** they are in the app's own folder, and are taken in and given out as one file through the system's dialog, which gives `picked://` addresses and no folders. Deleting asks, because Android has no trash.
+  - **Play:** `platform_process` can't start programs on Android. The game runs in an activity of its own with its own process, so that a crash still leaves the editor. Output, stop and the end come through the connection of step 7.
+  - **Code:** YScript and visual scripts, which need no compiler. A project's C or Zig library can't be built there.
+  - **Export:** an APK with the template and the signer of step 8, and the question to install it.
+  - The program `ywmaa` as an APK, with start screen, settings and Help.
+- **Find out first:** whether a `game_lib` that was built for `arm64` on a PC can be loaded from the project's folder, and which rules the Play Store has for that. Which importers run on the phone, how long they take, and how much memory editor and game need together.
+- **Files:** `engine/src/platform/android/`, `platform_process.{h,c}`, `editor_play.c`, `editor_scene_io.c`, `editor/src/`, `android/`, `build.zig`.
+- **Watch out:** Android ends programs in the background without asking, also the editor while the game is played: everything unsaved goes to the recovery file before that.
+- **Done when:** on a phone without a PC, a new project gets a scene and a script, is played, survives a crash of the game, and is installed as an app of its own.
+
 ## Later / Backlog
 
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
@@ -180,5 +211,6 @@ Needs the connection of step 7. The game stays a program of its own, so a crash 
 - **Reference by a small tool of our own** (owner, 2026-12-27): `zig build docs` writes it from the headers and the registered components, the pages are in git, and `zig build test` fails if they are out of date. No Doxygen or other program is needed.
 - **Editor plugins** (owner, 2026-12-27): a library of their own next to `game_lib`, built for one version of the editor, in C and Zig first and in YScript later.
 - **The game stays a program of its own, also in a pane** (owner, 2026-12-27): unlike in Unity, a crash of the game doesn't take the editor along. Changes made while playing are lost unless they are kept one by one.
+- **The whole editor also on phones and tablets** (owner, 2026-12-27): as in Godot, not only for small changes. One editor with the same panes, where density and arrangement change, instead of a second one for phones.
 - **Pages are in the program `ywmaa`** (owner, 2026-12-27): they work without the engine's source and always fit the version.
 - **Descriptions can be left out** (owner, 2026-12-27): `.description` and `.tooltip` in `YHELP()`, and `-Dhelp-texts=false`, so that small programs don't carry them.

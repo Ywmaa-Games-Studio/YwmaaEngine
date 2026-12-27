@@ -68,7 +68,7 @@ File dialogs (also our own, where the system has none), notifications, the tray 
 - **Done when:** Minimal 2D app and UI widget demo run smoothly on iOS simulator/device with working keyboard inset, safe areas, haptics, and touch momentum.
 
 ### 4. Spring Physics & Native Mobile UX Polish
-- **Scope:** Add a small critically/under-damped spring animator (`ui_spring`) to `ywmaa_ui` powering overscroll bounce, rubber-band pull, momentum velocity handoff, edge swipe-back navigation, adaptive bottom sheets, snackbars, and smooth route transitions (respecting OS reduced-motion setting).
+- **Scope:** Add a small critically/under-damped spring animator (`ui_spring`) to `ywmaa_ui` powering overscroll bounce, rubber-band pull, momentum velocity handoff, edge swipe-back navigation, adaptive bottom sheets (the simple ones are from step 9), snackbars, and smooth route transitions (respecting OS reduced-motion setting).
 - **Files:** `ywmaa_ui/src/ui/{ui_spring,ui_sheet,ui_scroll}.{h,c}`, tests + UI picture tests.
 - **Watch out:** Keep springs zero-alloc, wake idle rendering only while a spring is actively settling, and mirror swipe-back gestures properly in RTL!
 - **Done when:** Scrolling, overscroll bounce, bottom sheets, and RTL/LTR swipe-back feel responsive at 60/120 Hz on Linux touch, Android, and Web, settling to 0% idle GPU when stopped.
@@ -92,9 +92,20 @@ File dialogs (also our own, where the system has none), notifications, the tray 
 - **Done when:** Credentials persist securely across restarts via OS Keychain and SQLite queries/FTS5 pass cleanly with `YMEMORY_DEBUG=1` leak checks.
 
 ### 8. Deep Links, Push Notifications & Reference App Template
-- **Scope:** Add custom URL scheme / deep-link routing (`myapp://...`), push notification hooks (APNs, FCM, Web Push), background fetch/sync lifecycle hooks, and a small reference **Chat/Notes cross-platform app template** showcasing 2D mode, springs, encrypted storage, HTTPS/WebSocket sync ([roadmap-networking.md](roadmap-networking.md)), notifications, RTL/i18n, and idle battery stats.
+- **Scope:** Add custom URL scheme / deep-link routing (`myapp://...`), push notification hooks (APNs, FCM, Web Push), background fetch/sync lifecycle hooks, and a small reference **Chat/Notes cross-platform app template** showcasing 2D mode, adaptive UI (step 9), springs, encrypted storage, HTTPS/WebSocket sync ([roadmap-networking.md](roadmap-networking.md)), notifications, RTL/i18n, and idle battery stats.
 - **Files:** `engine/src/platform/platform_app_services.h`, `samples/app_chat_template/`.
 - **Done when:** Reference app builds cleanly across Linux, Android, and Web with documented binary size, cold start, idle GPU/CPU, and memory footprint.
+
+### 9. Adaptive UI: One UI for Phones, Tablets and Desktops
+Before step 4, whose sheets and transitions build on it, and before steps 14 and 15 of the [editor](roadmap-editor.md), its first large user. Needs none of the other steps.
+- **Scope:** three things that a program chooses apart from each other:
+  - **Look:** colors and corners, as now in `UI_THEME`.
+  - **Density:** Compact for a mouse, Touch for fingers. Named sizes in the theme for text (small, normal, heading), rows, icons, indentation and gaps, which all widgets use. Until now there is only `control_height`.
+  - **Arrangement:** narrow, medium or wide, by the room there is. On top of that a bar for navigation (at the bottom when narrow, at the side when wide), a list with details (one after the other, or beside each other), and a simple sheet.
+- **Files:** `ywmaa_ui/src/ui/{ui_adaptive,ui_sheet}.{h,c}`, `ui_types.h`, `ui_widgets.c`, a window in the testbed, tests and picture tests.
+- **Watch out:** width counts for a window, a panel or a box, not for the screen: with [several windows](roadmap-engine.md#several-windows), panels in the world and docked panes, one program has different ones at once. A narrow window on a PC stays Compact, and a tablet is wide but Touch. When the arrangement changes, focus, scrolling and text that is being typed stay. Right-to-left, HTML panels, and the size of the library for microcontrollers.
+- **Also helps:** hands and rays in XR, which need large targets; settings and menus of games on phones and PCs; the node graph of [visual scripts](roadmap-scripting.md) on a phone; the app template of step 8.
+- **Done when:** one small sample with navigation, list and details works at 360, 800 and 1,600 units in both densities, on the GPU and in HTML. Programs that choose nothing look as before.
 
 ## Later / Backlog (Post-v1)
 

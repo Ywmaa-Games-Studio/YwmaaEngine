@@ -77,6 +77,9 @@ GEOMETRY* geometry_system_create(const GEOMETRY_CONFIG* config) {
         PRINT_ERROR("There is no room for more than %u geometries.", id);
         return 0;
     }
+    // What code made didn't go through the mesh loader.
+    GEOMETRY_CONFIG analyzed = *config;
+    if (!analyzed.analysis.triangle_count) geometry_config_analyze(&analyzed);
     GEOMETRY* g = &state_ptr->geometries[id];
     *g = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16};
     if (!renderer_geometry_create_later(g, config->vertex_size, config->vertex_count, config->vertices, config->index_size, config->index_count, config->indices)) {
@@ -87,8 +90,7 @@ GEOMETRY* geometry_system_create(const GEOMETRY_CONFIG* config) {
     g->generation = 0;
     g->center = config->center;
     g->extents = (Extents3D){.min = config->min_extents, .max = config->max_extents};
-    // What code made didn't go through the mesh loader.
-    g->analysis = config->analysis.triangle_count ? config->analysis : (GEOMETRY_ANALYSIS){.vertex_count = config->vertex_count, .triangle_count = config->index_count / 3};
+    g->analysis = analyzed.analysis;
     if (config->skin_vertices && config->vertex_size == sizeof(Vertex3D)) skinning_geometry_add(g, config->vertex_count, config->vertices, config->skin_vertices);
     return g;
 }
@@ -142,6 +144,9 @@ void geometry_config_analyze(GEOMETRY_CONFIG* config) {
     }
     config->analysis.vertex_count = config->vertex_count;
     config->analysis.triangle_count = config->index_count / 3;
+    if (config->vertex_size == sizeof(Vertex3D) && config->index_size == sizeof(u32) && config->vertices && config->indices) {
+        geometry_outline_ways_write(config->vertex_count, config->vertices, config->index_count, config->indices);
+    }
 }
 
 void scene_analysis_add_geometry(SCENE_ANALYSIS* scene, const GEOMETRY_ANALYSIS* geometry) {
@@ -242,9 +247,10 @@ static b8 create_default_geometries(GEOMETRY_SYSTEM_STATE* state) {
     }
 
     GEOMETRY_CONFIG box = geometry_system_generate_cube_config(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0, 0);
+    geometry_config_analyze(&box);
     state->box = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16, .extents = {.min = box.min_extents, .max = box.max_extents}};
     const b8 has_box = renderer_geometry_create(&state->box, box.vertex_size, box.vertex_count, box.vertices, box.index_size, box.index_count, box.indices);
-    state->box.analysis = (GEOMETRY_ANALYSIS){.vertex_count = box.vertex_count, .triangle_count = box.index_count / 3};
+    state->box.analysis = box.analysis;
     geometry_system_config_dispose(&box);
     if (!has_box) return false;
 

@@ -5,8 +5,9 @@
 #include "renderer/shader_source.h"
 
 // The shaders of materials: each is an author's file (renderer/material_shader.h), compiled into the engine's shaders for
-// the world, for shadows that need it (material_has_own_shadow()), and for picking if it has a vertex(). Materials with the same file and look share one. The built-in one with its usual look
-// is always there.
+// the world, for shadows that need it (material_has_own_shadow()), and for picking if it has a vertex(). One with a picture()
+// is compiled into a pass over the whole picture instead (renderer/picture_effects.h). Materials with the same file and look
+// share one. The built-in one with its usual look is always there.
 //
 // A shader that is new or has changed gets a new version, which is only used once all of it works. Until then, and if it
 // never does, the version before stays. A shader without any version is one that materials can't be drawn with, so
@@ -37,6 +38,18 @@ typedef struct MATERIAL_PICK_SHADER {
     u16 values;
 } MATERIAL_PICK_SHADER;
 
+/** @brief Draws an author's picture(): shader.builtin.picture, or shader.builtin.tonemap_picture. */
+typedef struct MATERIAL_PICTURE_SHADER {
+    /** @brief In the shader system. INVALID_ID if there is none. */
+    u32 id;
+    /** @brief Of the author's values. The textures follow. */
+    u16 values;
+    /** @brief INVALID_ID if there is none, as without PICTURE_DEPTH. */
+    u16 depth;
+    /** @brief One for each place in the order, because the picture that it reads is another one. Made when they are needed. */
+    u32 instances[PICTURE_EFFECTS_MAX];
+} MATERIAL_PICTURE_SHADER;
+
 typedef struct MATERIAL_SHADER_VERSION {
     MATERIAL_SHADER_INFO info;
     /** @brief The WGSL, for shader_source_load(). The one for shadows is only compiled if a material needs it. */
@@ -51,6 +64,13 @@ typedef struct MATERIAL_SHADER_VERSION {
     /** @brief [1] is for materials with holes, [0] for those that only have a vertex(). */
     MATERIAL_SHADOW_SHADER shadows[2];
     MATERIAL_PICK_SHADER pick;
+    /** @brief Only with a picture(), which has none of the above. */
+    char picture_source[SHADER_SOURCE_NAME_MAX];
+    char tonemap_source[SHADER_SOURCE_NAME_MAX];
+    /** @brief In a pass of its own. */
+    MATERIAL_PICTURE_SHADER picture;
+    /** @brief In the same one as tonemapping. Only for material_shader_is_fusable(). */
+    MATERIAL_PICTURE_SHADER tonemap;
 } MATERIAL_SHADER_VERSION;
 
 /** @brief What a material's own shadow is drawn with. */
@@ -76,10 +96,15 @@ void material_shaders_shutdown(void);
  * @return INVALID_ID if there are too many.
  */
 u32 material_shader_acquire(const char* path, E_MATERIAL_LOOK look, u32 variant);
+/** @brief For another variant of a shader that the material has already. It is released in the same way. */
+void material_shader_variant_acquire(u32 shader, u32 variant);
 void material_shader_release(u32 shader, u32 variant);
 
 /** @brief The version that is in use, or 0. */
 const MATERIAL_SHADER_VERSION* material_shader_get(u32 shader);
+
+/** @brief How a picture() is drawn: in a pass of its own, or together with tonemapping. 0 if it isn't made for that. */
+MATERIAL_PICTURE_SHADER* material_picture_shader_get(u32 shader, b8 with_tonemapping);
 
 /** @brief Whether materials with this variant can be drawn. Starts making what is missing. */
 E_RHI_SHADER_STATUS material_shader_status_get(u32 shader, u32 variant);

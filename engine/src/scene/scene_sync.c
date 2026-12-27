@@ -303,6 +303,62 @@ static void sky_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
     }
 }
 
+// ---- Effects over the whole picture ----
+
+typedef struct SHOWN_EFFECT {
+    PICTURE_EFFECT_COMP effect;
+    u32 entity;
+} SHOWN_EFFECT;
+
+static void effects_release(SCENE_SYNC* sync) {
+    if (sync->picture_effects) render_scene_picture_effects_remove(sync->render_scene, sync->picture_effects);
+    sync->picture_effects = 0;
+    sync->shown_effects = 0;
+}
+
+static b8 effect_is_before(const SHOWN_EFFECT* a, const SHOWN_EFFECT* b) {
+    return a->effect.order != b->effect.order ? a->effect.order < b->effect.order : a->entity < b->entity;
+}
+
+// By their values, as the sky.
+static void effects_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
+    SHOWN_EFFECT shown[PICTURE_EFFECTS_MAX];
+    u32 count = 0, left_out = 0;
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->picture_effect}});
+    while (yquery_next(&query)) {
+        const PICTURE_EFFECT_COMP* effects = yquery_column(&query, tree->picture_effect);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!effects[i].is_active || !asset_id_is_valid(effects[i].material)) continue;
+            const SHOWN_EFFECT effect = {effects[i], query.entities[i].index};
+            // Into its place. If there are too many, the last ones are left out.
+            u32 place = count;
+            while (place > 0 && effect_is_before(&effect, &shown[place - 1])) --place;
+            if (count == PICTURE_EFFECTS_MAX) ++left_out;
+            else ++count;
+            for (u32 k = count; k-- > place + 1;) shown[k] = shown[k - 1];
+            if (place < PICTURE_EFFECTS_MAX) shown[place] = effect;
+        }
+    }
+    u64 hash = count ? 0xCBF29CE484222325ULL : 0;
+    for (u32 i = 0; i < count; ++i) {
+        hash = (hash ^ shown[i].effect.material.hi) * 0x100000001B3ULL;
+        hash = (hash ^ shown[i].effect.material.lo) * 0x100000001B3ULL;
+    }
+    if (hash == sync->shown_effects) return;
+    if (left_out) PRINT_WARNING("Only %u PictureEffects can be active, so %u are left out.", PICTURE_EFFECTS_MAX, left_out);
+    char names[PICTURE_EFFECTS_MAX][RESOURCE_NAME_SIZE];
+    const char* materials[PICTURE_EFFECTS_MAX];
+    u32 found = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (!resource_name_get(shown[i].effect.material, ASSET_TYPE_MATERIAL, "PictureEffect", "material", "materials", names[found])) continue;
+        materials[found] = names[found];
+        ++found;
+    }
+    if (found) sync->picture_effects = render_scene_picture_effects_set(sync->render_scene, materials, found);
+    else effects_release(sync);
+    sync->shown_effects = hash;
+}
+
 // ---- Cameras ----
 
 // The angles that Matrice4_euler_xyz makes the matrix's rotation from.
@@ -357,6 +413,7 @@ void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     point_lights_update(sync, tree);
     sun_update(sync, tree);
     sky_update(sync, tree);
+    effects_update(sync, tree);
 }
 
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity) {
@@ -396,4 +453,5 @@ void scene_sync_destroy(SCENE_SYNC* sync) {
     if (!sync->render_scene) return;
     sun_release(sync);
     sky_release(sync);
+    effects_release(sync);
 }

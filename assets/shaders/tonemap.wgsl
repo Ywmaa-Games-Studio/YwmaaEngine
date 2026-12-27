@@ -12,24 +12,38 @@ struct VertexOutput {
 struct global_uniform_object {
     // x = exposure, y = gamma (1.0 disables extra pow), z = mode (0=ACES, 1=Reinhard, 2=passthrough), w = bloom_intensity
     params: vec4f,
-    // x = anti-aliasing (0 = off, 1 = FXAA), y = 1 with ambient occlusion
+    // x = anti-aliasing (0 = off, 1 = FXAA), y = 1 with ambient occlusion, z = the time in seconds
     options: vec4f,
 };
 
 #ifdef MULTIVIEW
 // One layer per eye.
-alias picture = texture_2d_array<f32>;
+alias eye_picture = texture_2d_array<f32>;
 #else
-alias picture = texture_2d<f32>;
+alias eye_picture = texture_2d<f32>;
 #endif
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+#ifdef PICTURE
+// Tonemapping together with an author's picture(), a .y_picture.wgsl file that only needs the color of the same place.
+struct object_uniform_object {
+    material: material_data,
+};
+@group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+@group(2) @binding(0) var hdr_sampler: sampler;
+@group(2) @binding(1) var hdr_texture: eye_picture;
+@group(2) @binding(2) var bloom_sampler: sampler;
+@group(2) @binding(3) var bloom_texture: eye_picture;
+@group(2) @binding(4) var occlusion_sampler: sampler;
+@group(2) @binding(5) var occlusion_texture: eye_picture;
+#else
 @group(1) @binding(0) var hdr_sampler: sampler;
-@group(1) @binding(1) var hdr_texture: picture;
+@group(1) @binding(1) var hdr_texture: eye_picture;
 @group(1) @binding(2) var bloom_sampler: sampler;
-@group(1) @binding(3) var bloom_texture: picture;
+@group(1) @binding(3) var bloom_texture: eye_picture;
 @group(1) @binding(4) var occlusion_sampler: sampler;
-@group(1) @binding(5) var occlusion_texture: picture;
+@group(1) @binding(5) var occlusion_texture: eye_picture;
+#endif
 
 fn tonemap_aces(x: vec4f) -> vec4f {
     let a = 2.51;
@@ -165,6 +179,8 @@ fn target_color(color: vec4f) -> vec4f {
 }
 #endif
 
+// @material
+
 @fragment
 #ifdef MULTIVIEW
 fn fs_main(in: VertexOutput, @builtin(view_index) eye: u32) -> @location(0) vec4f {
@@ -189,5 +205,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     if (global_ubo.options.x > 0.5) {
         color = fxaa(in.texcoord, color, glow, eye);
     }
+#ifdef PICTURE
+    let size = vec2f(textureDimensions(hdr_texture));
+    color = picture(picture_input(in.texcoord, in.texcoord * size, size, color, global_ubo.options.z, eye), material_load());
+#endif
     return target_color(vec4f(color, 1.0));
 }

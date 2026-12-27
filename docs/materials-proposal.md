@@ -91,7 +91,52 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 - **`ambient_input`** has the sky's diffuse and reflected light for this pixel, the plain ambient color, all with the surface's occlusion, and the direction to the eye. Without an own `ambient()`, toon surfaces would still look realistic in the shade.
 - **Four ready-made ones:** `pbr` (default), `toon`, `blinn_phong` and `unlit`. They are files like an author's (`assets/shaders/light_*.wgsl`), and serve as examples. The global switch `pbr_enabled` is gone: Blinn-Phong is a look that a material chooses, not a second path for all of them.
 - **Only objects with such a shader pay for it.**
-- **Not possible with `light()`:** outlines and looks for the whole picture, such as a painted style. They are a step of their own (6).
+- **Not possible with `light()`:** outlines and looks for the whole picture. They have their own functions, below.
+
+### Outlines
+
+`outline = 0.02` in a `.y_material` draws a line around the object, 2 cm wide, and `outline_color` gives it another color than black. It needs no shader. A shader can say it too, and give each place a color of its own:
+
+```wgsl
+struct material_values {
+    thickness: f32,  // @range(0, 0.1) @default(0.02)
+};
+
+// @outline thickness * 0.5
+fn outline(in: surface_input, m: material_values) -> vec3f {
+    return vec3f(0.1, 0.0, 0.2);
+}
+```
+
+- **The object is drawn a second time,** larger and from behind. Only objects with an outline pay for that.
+- **It follows `vertex()` and the holes of a cutout,** and culling knows how wide it is.
+- **The width is in meters,** so it gets thinner with the distance, and is the same for both eyes in VR.
+- **The material's keys come first,** then the shader's line. A width of 0 is no outline, also while the game runs.
+- **See-through materials (`blend`) have none.** Neither has a single sheet without a back: it needs `double_sided = true`.
+
+### Effects over the whole picture
+
+A `.y_picture.wgsl` file has a `picture()` in place of `fragment()`, and the same kind of values and textures. Its material goes into a `PictureEffect` component of the scene:
+
+```wgsl
+// @stage light
+struct material_values {
+    color: vec3f,    // @color
+    distance: f32,   // @range(1, 1000) @default(120)
+};
+
+fn picture(in: picture_input, m: material_values) -> vec3f {
+    let hidden = 1.0 - exp(-picture_depth(in.uv) / m.distance);
+    return mix(in.color, m.color, hidden);
+}
+```
+
+- **`// @stage` says when it is drawn:** `light` comes before bloom and tonemapping, with linear colors that can be brighter than white. `display` comes after them, with colors as on the screen, and is meant if the line is missing. The UI is never changed.
+- **`picture_input`** has the place (`uv`, `pixel`, `size`), the `color` there, the `time` and the `eye`.
+- **`picture_at(uv)`** reads the picture in another place, and **`picture_depth(uv)`** says how far away something is, in meters. For the sky that is the camera's `far_clip`.
+- **Several effects** come in the order of the component's number.
+- **An effect that only changes colors costs very little:** if it is the first one of `display`, the engine draws it together with tonemapping. All others are a pass of their own.
+- **Examples** are `fog`, `grade`, `lens` and `ink` in `assets/shaders`. `--picture-demo` shows the first three.
 
 ## How it works inside
 
@@ -138,7 +183,7 @@ Each fits in about one session and leaves the engine working.
 3. **Done: custom `fragment()`,** with groups in multi-draw, the fallback, and errors with the right line. The built-in material is such a file. Results are in the [history](renderer-history.md#custom-fragment).
 4. **Done: `light()` and `ambient()`,** with the four ready-made looks as files, and without `pbr_enabled`. `--look-demo` shows them side by side. Results are in the [history](renderer-history.md#light-and-ambient).
 5. **Done: `vertex()` and caching.** Reloading while the game runs came with step 3. Results are in the [history](renderer-history.md#vertex-and-kept-shaders).
-6. **Outlines and looks for the whole picture:** outlines per material, and an author's own full-screen passes.
+6. **Done: outlines and effects over the whole picture,** with the `PictureEffect` component. Results are in the [history](renderer-history.md#outlines-and-effects-over-the-whole-picture).
 7. **Node editor,** with the editor.
 
 ## Decided
@@ -156,3 +201,6 @@ Owner, 2026-12-27:
 6. **`light()` and `ambient()` can have the material's values** as an optional third parameter.
 7. **`vertex()` works in the world,** like `fragment()`.
 8. **`// @move_max` says how far `vertex()` moves things,** with a value of the material, a number or both. The shader holds vertices to it, and leaving the line out is an error, so that nothing disappears without a reason.
+9. **Outlines are the object drawn once more, larger and from behind,** with a width in meters. Lines found in the finished picture's depth would cost all objects and all scenes, and can't differ per material. As an effect (`ink`) they are there for those who want them.
+10. **Effects over the whole picture can be in two places,** and the shader says which: before bloom (`light`) or after tonemapping (`display`).
+11. **A component, `PictureEffect`, puts them into a scene,** with a number for their order, so that the Inspector shows them and games can switch them.

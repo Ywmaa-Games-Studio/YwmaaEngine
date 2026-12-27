@@ -21,6 +21,7 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/light_grid.h"
+#include "renderer/shader_preprocessor.h"
 #include "renderer/shader_source.h"
 #include "resources/image_mips.h"
 #include "platform/platform.h"
@@ -1433,8 +1434,7 @@ static b8 pipeline_create_unchecked(
     WEBGPU_PIPELINE_REQUEST* request) {
     WEBGPU_SHADER* shader_internal_data = (WEBGPU_SHADER*)shader->internal_data;
     char defined_names[128];
-    snprintf(defined_names, sizeof(defined_names), "WEBGPU%s%s %s", (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "",
-             (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "", shader_internal_data->config.defines);
+    snprintf(defined_names, sizeof(defined_names), "WEBGPU%s %s", shader_variant_names(variant), shader_internal_data->config.defines);
 
     // Create a module for each stage.
     yzero_memory(out_modules, sizeof(WGPUShaderModule) * WEBGPU_SHADER_MAX_STAGES);
@@ -1520,7 +1520,7 @@ static b8 pipeline_create_unchecked(
     pipeline_config.bind_group_layouts = shader_internal_data->bind_group_layouts;
     pipeline_config.vertex_stage = &vertex_stage_desc;
     pipeline_config.fragment_stage = has_fragment_stage ? &fragment_stage_desc : NULL;
-    pipeline_config.cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : shader_internal_data->config.cull_mode;
+    pipeline_config.cull_mode = shader_variant_cull_mode(variant, shader_internal_data->config.cull_mode);
     pipeline_config.is_wireframe = false;
     pipeline_config.shader_flags = shader->flags;
     pipeline_config.pass_has_depth = shader_internal_data->renderpass->descriptor.depthStencilAttachment != NULL;

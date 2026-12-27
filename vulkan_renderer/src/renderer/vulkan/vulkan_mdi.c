@@ -18,6 +18,7 @@
 #include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_commands.h"
+#include "renderer/shader_preprocessor.h"
 #include "renderer/shader_source.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
@@ -28,7 +29,8 @@
 #define VULKAN_MDI_UPLOAD_GAP 16u
 #define VULKAN_MDI_MAX_BINDLESS_TEXTURES 2048u
 #define VULKAN_MDI_GLOBAL_UBO_STRIDE 1280u
-#define VULKAN_MDI_MAX_RANGES GPU_CULL_CAMERA_LISTS
+// Each list can be drawn a second time, for outlines.
+#define VULKAN_MDI_MAX_RANGES (2 * GPU_CULL_CAMERA_LISTS)
 
 /**
  * @brief Parts of global_uniform_object in shader.wgsl (MDI), as std140 lays them out. What the shader is seen from is
@@ -391,8 +393,7 @@ static VULKAN_PIPELINE* world_pipeline_get(VULKAN_CONTEXT* context, VULKAN_MDI_S
 
     u32 binding_count = sizeof(vulkan_mdi_world_bindings) / sizeof(vulkan_mdi_world_bindings[0]);
     char defined_names[64];
-    snprintf(defined_names, sizeof(defined_names), "VULKAN MDI%s%s%s", pass->view_mask ? " MULTIVIEW" : "",
-             (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "", (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "");
+    snprintf(defined_names, sizeof(defined_names), "VULKAN MDI%s%s", pass->view_mask ? " MULTIVIEW" : "", shader_variant_names(variant));
     VkShaderModule vert_mod = vulkan_wgsl_module_create(context, shader, YNAGA_STAGE_VERTEX, "vs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
     VkShaderModule frag_mod = vert_mod ? vulkan_wgsl_module_create(context, shader, YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, vulkan_mdi_world_bindings, binding_count) : 0;
     if (!vert_mod || !frag_mod) {
@@ -437,7 +438,7 @@ static VULKAN_PIPELINE* world_pipeline_get(VULKAN_CONTEXT* context, VULKAN_MDI_S
     pipe_cfg.stages = stages;
     pipe_cfg.viewport = viewport;
     pipe_cfg.scissor = scissor;
-    pipe_cfg.cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : FACE_CULL_MODE_BACK;
+    pipe_cfg.cull_mode = shader_variant_cull_mode(variant, FACE_CULL_MODE_BACK);
     pipe_cfg.is_wireframe = false;
     pipe_cfg.shader_flags = SHADER_FLAG_DEPTH_TEST | SHADER_FLAG_DEPTH_WRITE;
     pipe_cfg.push_constant_range_count = 0;

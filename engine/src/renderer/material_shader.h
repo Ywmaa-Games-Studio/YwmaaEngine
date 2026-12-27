@@ -55,6 +55,33 @@
 //     }
 //
 // Of the textures, only sample_<name>_level() and _grad() can be used there.
+//
+// Outlines: a line says how wide an outline is, in meters, in the same way: a number, one of the values, or both multiplied.
+// The material's own "outline" key comes first, and without either there is none. It is black, has the material's
+// outline_color, or outline() says for each place what color it has, as on the screen:
+//
+//     // @outline thickness * 0.5
+//     fn outline(in: surface_input, m: material_values) -> vec3f {
+//         return m.tint.rgb * 0.2;
+//     }
+//
+// It follows vertex() and the holes of a cutout material. See-through materials (blend) have none.
+//
+// Pictures: a .y_picture.wgsl file has picture() instead of fragment(), and changes the whole picture instead of a surface. It
+// has values and textures in the same way, and materials with it are for the PictureEffect component. A line says when it is
+// drawn: "// @stage light" before bloom and tonemapping, with linear light that can be brighter than 1, or "// @stage display"
+// afterwards, with colors as on the screen. Without one it is display. The UI is never changed.
+//
+//     // @stage display
+//     fn picture(in: picture_input, m: material_values) -> vec3f {
+//         let gray = dot(in.color, vec3f(0.3, 0.6, 0.1));
+//         return mix(in.color, vec3f(gray), m.amount);
+//     }
+//
+// picture_input is in assets/shaders/picture_common.wgsl. There are two more functions, for anywhere, also in branches:
+// - picture_at(uv), the picture at another place;
+// - picture_depth(uv), how far away what is seen there is, in meters.
+// A shader for display that uses neither is put into tonemapping, and so costs no pass of its own if it is the first one.
 
 #define MATERIAL_SHADER_MAX_VALUES 32
 /** @brief Of one value: 16 vec4f. */
@@ -63,6 +90,8 @@
 
 /** @brief Bits of material_flags, which follows the author's values. The lowest ones are for has_<name>(). Also in the shaders. */
 #define MATERIAL_FLAG_BLEND 0x10000u
+/** @brief The color of the outline is the material's own, and not what outline() says. */
+#define MATERIAL_FLAG_OUTLINE_COLOR 0x20000u
 /** @brief The built-in material's occlusion is in the texture with metallic and roughness, so it needs no reading of its own. */
 #define MATERIAL_FLAG_OCCLUSION_PACKED 0x1000000u
 
@@ -106,6 +135,8 @@ typedef struct MATERIAL_SHADER_INFO {
     // The engine adds two values of its own to the author's struct.
     u32 alpha_cutoff_offset;
     u32 flags_offset;
+    /** @brief Behind the struct: the color of the outline and how wide it is, as a vec4f. */
+    u32 outline_offset;
     /** @brief Of all values, a multiple of 16. The numbers of the textures follow, for multi-draw. */
     u32 values_size;
 
@@ -118,6 +149,12 @@ typedef struct MATERIAL_SHADER_INFO {
     u32 move_value;
     f32 move_factor;
 
+    /** @brief Of "@outline", in the same way. The number is 0 without such a line. */
+    u32 outline_value;
+    f32 outline_factor;
+    /** @brief It has an outline(). */
+    b8 has_outline_color;
+
     /** @brief Its "@light" line, MATERIAL_LOOK_PBR without one. */
     E_MATERIAL_LOOK look;
     // Functions of its own, and whether they want the material's values.
@@ -125,6 +162,14 @@ typedef struct MATERIAL_SHADER_INFO {
     b8 light_takes_values, ambient_takes_values;
     /** @brief The looks it calls functions of, by bit. */
     u32 called_looks;
+
+    /** @brief It has a picture(), and nothing of what surfaces have. */
+    b8 is_picture;
+    /** @brief Its "@stage" line: before bloom and tonemapping, not after. */
+    b8 is_light_stage;
+    b8 has_stage;
+    /** @brief It calls picture_at() or picture_depth(). */
+    b8 reads_picture, reads_depth;
 
     /** @brief Where the engine's values go into the text. INVALID_ID_U64 if there is no struct, then the engine writes one. */
     u64 struct_end;
@@ -152,6 +197,14 @@ YAPI void material_shader_defaults_write(const MATERIAL_SHADER_INFO* info, void*
 
 /** @brief How far a material's vertex() can move things, in meters. 0 without one. */
 YAPI f32 material_shader_move_max(const MATERIAL_SHADER_INFO* info, const void* data);
+
+/** @brief How wide the outline is that the shader itself wants, in meters. 0 without one. */
+YAPI f32 material_shader_outline_width(const MATERIAL_SHADER_INFO* info, const void* data);
+
+/** @brief Whether it can be a part of tonemapping, because it only needs the color of the same place. */
+YINLINE b8 material_shader_is_fusable(const MATERIAL_SHADER_INFO* info) {
+    return info->is_picture && !info->is_light_stage && !info->reads_picture && !info->reads_depth;
+}
 
 /** @brief "toon", as in files. */
 YAPI const char* material_look_name(E_MATERIAL_LOOK look);

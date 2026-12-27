@@ -183,6 +183,16 @@ YAPI b8 engine_shader_cache_clear_get(void);
 /** @brief Asks the application to add waving flags to its main scene (used by --flag-demo). */
 YAPI void engine_flag_demo_set(b8 enabled);
 YAPI b8 engine_flag_demo_get(void);
+/** @brief Asks the application to add objects with outlines to its main scene (used by --outline-demo). */
+YAPI void engine_outline_demo_set(b8 enabled);
+YAPI b8 engine_outline_demo_get(void);
+/**
+ * @brief Asks the application to add effects over the whole picture to its scene (used by --picture-demo).
+ * @param materials Names with commas in between, in their order.
+ */
+YAPI void engine_picture_demo_set(const char* materials);
+/** @brief Empty if there should be none. */
+YAPI const char* engine_picture_demo_get(void);
 /**
  * @brief The look of all materials with the built-in shader that don't say which one they want, for comparing how fast they are
  * (used by --look). Before materials are loaded.

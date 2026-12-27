@@ -16,6 +16,8 @@ typedef struct SCENE_SYNC {
     ENTITY_HANDLE sky;
     ASSET_ID shown_sky;  // Also if it can't be shown, so that it isn't tried every frame.
     RENDER_SKYBOX_HANDLE skybox;
+    u32 picture_effects;
+    u64 shown_effects;  // A hash of the active PictureEffects in their order. 0: none.
 } SCENE_SYNC;
 
 // render_scene and camera are set. False without memory.

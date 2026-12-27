@@ -148,6 +148,17 @@ YAPI b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HAN
 YAPI void render_scene_skybox_clear(struct RENDER_SCENE* scene);
 //END Skybox
 
+//START Effects over the whole picture
+/**
+ * @brief The materials that change the whole picture, in their order, in place of those before (renderer/picture_effects.h).
+ * @param material_names Up to PICTURE_EFFECTS_MAX. Their shaders need a picture(). Each works as soon as it is loaded.
+ * @return For removing them. Never 0.
+ */
+YAPI u32 render_scene_picture_effects_set(struct RENDER_SCENE* scene, const char* const* material_names, u32 count);
+/** @brief Does nothing if there are others by now. */
+YAPI void render_scene_picture_effects_remove(struct RENDER_SCENE* scene, u32 effects);
+//END Effects over the whole picture
+
 //START Lights
 YAPI RENDER_LIGHT_HANDLE render_scene_directional_light_set(struct RENDER_SCENE* scene, const char* name, Vector4 color, Vector4 direction);
 YAPI b8 render_scene_directional_light_direction_set(struct RENDER_SCENE* scene, Vector4 direction);

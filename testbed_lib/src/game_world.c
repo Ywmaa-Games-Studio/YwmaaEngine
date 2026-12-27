@@ -92,6 +92,7 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     world->sun = entity_find(world->tree, scene, "sun");
     world->point_light_1 = entity_find(world->tree, scene, "point_light_1");
     world->first_mesh = entity_find(world->tree, scene, "sponza");
+    game_world_picture_effects_set(world, engine_picture_demo_get());
     return true;
 }
 
@@ -108,6 +109,11 @@ b8 game_world_load_main(TESTBED_GAME_STATE* state) {
         game_world_flags_place(&state->world, position, 0.0f, 1.0f);
         camera_position_set(state->world_camera, (Vector3){{{position.x, position.y + 2.0f, position.z + 8.0f}}});
         camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-4.0f), 0.0f, 0.0f}}});
+    } else if (engine_outline_demo_get()) {
+        const Vector3 position = {{{-88.0f, 40.0f, 60.0f}}};
+        game_world_outlines_place(&state->world, position, 0.0f, 1.0f);
+        camera_position_set(state->world_camera, (Vector3){{{position.x, position.y + 2.0f, position.z + 7.0f}}});
+        camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-6.0f), 0.0f, 0.0f}}});
     }
     return true;
 }
@@ -282,6 +288,58 @@ void game_world_flags_remove(GAME_WORLD* world) {
     if (!world->tree || !entity_handle_is_valid(world->flags)) return;
     yworld_despawn(world->tree->world, world->flags);
     world->flags = ENTITY_HANDLE_INVALID;
+}
+
+void game_world_outlines_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale) {
+    static const char* const materials[] = {"outline_toon", "outline_box", "outline_flag", "outline_flag_holes"};
+    if (!world->tree || entity_handle_is_valid(world->outlines)) return;
+    SCENE_TREE* tree = world->tree;
+    TRANSFORM_COMP place = place_make(position, (Vector3){{{scale, scale, scale}}});
+    place.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(yaw_deg), false);
+    world->outlines = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("outlines")}}, {tree->transform, &place}, {tree->world_transform, 0}}, 3);
+    ENTITY_HANDLE parts[6];
+    parts[0] = mesh_spawn(tree, "outlines_floor", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, -0.1f, 0.0f}}}, (Vector3){{{10.0f, 0.2f, 3.6f}}}));
+    parts[1] = mesh_spawn(tree, "outlines_wall", SCENE_BOX_MESH, place_make((Vector3){{{0.0f, 1.5f, -1.7f}}}, (Vector3){{{10.0f, 3.0f, 0.2f}}}));
+    parts[2] = mesh_spawn(tree, materials[0], model_find("Duck"), place_make((Vector3){{{-3.9f, 0.0f, 0.0f}}}, Vector3_one()));
+    TRANSFORM_COMP box = place_make((Vector3){{{-1.9f, 0.6f, 0.0f}}}, (Vector3){{{1.0f, 1.2f, 0.8f}}});
+    box.rotation = Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(35.0f), false);
+    parts[3] = mesh_spawn(tree, materials[1], SCENE_BOX_MESH, box);
+    for (u32 i = 0; i < 2; ++i) {
+        parts[4 + i] = mesh_spawn(tree, materials[2 + i], model_find("flag"), place_make((Vector3){{{-0.7f + 2.8f * (f32)i, 1.5f, 0.0f}}}, (Vector3){{{0.75f, 0.75f, 0.75f}}}));
+    }
+    for (u32 i = 0; i < 2; ++i) game_world_material_set(world, parts[i], "look_floor");
+    for (u32 i = 0; i < 4; ++i) game_world_material_set(world, parts[2 + i], materials[i]);
+    for (u32 i = 0; i < 6; ++i) scene_tree_parent_set(tree, parts[i], world->outlines);
+}
+
+void game_world_outlines_remove(GAME_WORLD* world) {
+    if (!world->tree || !entity_handle_is_valid(world->outlines)) return;
+    yworld_despawn(world->tree->world, world->outlines);
+    world->outlines = ENTITY_HANDLE_INVALID;
+}
+
+void game_world_picture_effects_set(GAME_WORLD* world, const char* materials) {
+    static const char* const extensions[] = {".y_material"};
+    if (!world->tree) return;
+    SCENE_TREE* tree = world->tree;
+    if (entity_handle_is_valid(world->picture_effects)) yworld_despawn(tree->world, world->picture_effects);
+    world->picture_effects = ENTITY_HANDLE_INVALID;
+    if (!materials[0]) return;
+    const TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
+    world->picture_effects = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create("picture_effects")}}, {tree->transform, &place}, {tree->world_transform, 0}}, 3);
+    for (i32 order = 0; materials[0]; ++order) {
+        char name[128];
+        u32 length = 0;
+        while (materials[length] && materials[length] != ',') ++length;
+        string_ncopy(name, materials, YMIN(length, (u32)sizeof(name) - 1));
+        name[YMIN(length, (u32)sizeof(name) - 1)] = 0;
+        materials += length + (materials[length] == ',');
+        PICTURE_EFFECT_COMP effect = PICTURE_EFFECT_COMP_DEFAULT;
+        effect.material = asset_find("materials", name, extensions, 1);
+        effect.order = order;
+        const ENTITY_HANDLE entity = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->name, &(NAME_COMP){yname_create(name)}}, {tree->transform, &place}, {tree->world_transform, 0}, {tree->picture_effect, &effect}}, 4);
+        scene_tree_parent_set(tree, entity, world->picture_effects);
+    }
 }
 
 static void point_light_1_animate(GAME_WORLD* world, f32 time) {

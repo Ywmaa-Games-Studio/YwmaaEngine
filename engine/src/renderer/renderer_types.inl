@@ -1184,6 +1184,9 @@ typedef struct RENDER_VIEW_PACKET {
     /** @brief World views only: where the shadow cascades are and extend to. Both XR eyes share the shadows, so this is the first one's. */
     Vector3 shadow_position;
     Vector3 shadow_forward;
+    /** @brief World views only: the materials that change the whole picture, in their order. All of them can be drawn. */
+    MATERIAL* picture_effects[PICTURE_EFFECTS_MAX];
+    u32 picture_effect_count;
     /** @brief World views only: nothing in the picture may come from the frame before, neither what is hidden nor shadows. */
     b8 is_exact;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
@@ -1210,6 +1213,9 @@ typedef struct WORLD_PACKET_DATA {
     struct Camera* camera;
     f32 aspect;
     b8 is_exact;
+    /** @brief As in RENDER_VIEW_PACKET. */
+    MATERIAL* const* picture_effects;
+    u32 picture_effect_count;
 } WORLD_PACKET_DATA;
 
 typedef struct UI_PACKET_DATA {

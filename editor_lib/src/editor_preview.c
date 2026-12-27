@@ -62,6 +62,7 @@ static void tree_load(EDITOR* editor) {
     // The scene has its own.
     component_remove(tree, tree->directional_light);
     component_remove(tree, tree->sky);
+    component_remove(tree, tree->picture_effect);
     component_remove(tree, tree->camera);
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->mesh_instance}});
     while (yquery_next(&query)) {

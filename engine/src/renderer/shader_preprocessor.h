@@ -13,3 +13,6 @@
  * @return False if #else/#endif don't match an #ifdef, an #ifdef isn't closed, or there are too many names.
  */
 YAPI b8 shader_preprocess(char* source, u64 size, const char* defined_names);
+
+/** @brief The names that E_SHADER_VARIANT bits define, each with a space before it. */
+YAPI const char* shader_variant_names(u32 variant);

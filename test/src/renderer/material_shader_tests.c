@@ -5,12 +5,14 @@
 #include <core/ymemory.h>
 #include <math/ymath.h>
 #include <renderer/material_shader.h>
+#include <renderer/picture_effects.h>
 #include <renderer/shader_source.h>
 #include <stdio.h>
 #include <string.h>
 
 #define FRAGMENT "fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {}"
 
+#define PICTURE "fn picture(in: picture_input, m: material_values) -> vec3f { return in.color; }"
 #define VERTEX "fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {}"
 #define STRENGTH "struct material_values {\n  strength: f32,\n  way: vec3f,\n}\n"
 
@@ -50,15 +52,16 @@ static u8 test_material_shader_values(void) {
     }
     expect_should_be(148, info.alpha_cutoff_offset);
     expect_should_be(152, info.flags_offset);
-    expect_should_be(160, info.values_size);
+    expect_should_be(160, info.outline_offset);
+    expect_should_be(176, info.values_size);
     expect_to_be_true(info.values[0].is_color && info.values[1].is_color && !info.values[2].is_color);
     expect_to_be_true(info.values[2].has_range && info.values[2].range[1] == 4.0);
     expect_to_be_true(info.uses_time);
     expect_should_be(2, info.texture_count);
     expect_to_be_true(strcmp(info.textures[1].name, "ripples") == 0 && info.textures[1].use == TEXTURE_USE_MAP_NORMAL);
-    expect_should_be(168, material_shader_data_size(&info));
+    expect_should_be(184, material_shader_data_size(&info));
 
-    u32 data[42];
+    u32 data[46];
     material_shader_defaults_write(&info, data);
     const f32* numbers = (const f32*)data;
     expect_float_to_be(0.2f, numbers[1]);
@@ -67,7 +70,7 @@ static u8 test_material_shader_values(void) {
     expect_float_to_be(0.0f, numbers[8]);
     expect_should_be(-2, (i32)data[10]);
     expect_float_to_be(1.0f, numbers[35]);
-    expect_should_be(0, data[41]);
+    expect_should_be(0, data[45]);
     material_shader_value_write(material_shader_value_find(&info, "bits"), (const f64[]){4000000000.0}, data);
     expect_should_be(4000000000u, data[36]);
     material_shader_value_write(material_shader_value_find(&info, "colors"), (const f64[]){1, 2, 3, 4, 5, 6, 7, 8}, data);
@@ -123,6 +126,20 @@ static u8 test_material_shader_mistakes(void) {
         {"// @move_max 1\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values", "3: it has to be"},
         {"// @move_max 1\n// @texture wind: data\n" FRAGMENT "\nfn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>) {\n  if (true) {}\n  let a = sample_wind(in.uv);\n}",
          "6: vertex() can't find out how much detail it needs, so it has to say it: sample_wind_level(uv, 0.0)"},
+        {"// @outline\n" FRAGMENT, "1: @outline says how wide the outline is, in meters: '// @outline 0.02'"},
+        {"// @outline thickness\n" FRAGMENT, "1: @outline: there is no value 'thickness'"},
+        {"// @outline 1\n// @outline 2\n" FRAGMENT, "2: there are two @outline lines"},
+        {FRAGMENT "\nfn outline(in: surface_input) -> vec3f {}", "2: it has to be 'fn outline(in: surface_input, m: material_values) -> vec3f'"},
+        {FRAGMENT "\nfn outline(in: surface_input, m: material_values) -> vec4f {}", "2: it has to be 'fn outline("},
+        {"struct material_values {\n  outline_color: vec3f,\n}", "2: 'outline_color' is a name of the engine"},
+        {"\n// @stage light\n" FRAGMENT, "2: @stage is for picture(), which isn't there"},
+        {"// @stage early\n" PICTURE, "1: there is no stage 'early'"},
+        {"// @stage light\n// @stage light\n" PICTURE, "2: there are two @stage lines"},
+        {PICTURE "\n" FRAGMENT, "2: fragment() is for surfaces, and this shader has a picture()"},
+        {"// @light toon\n" PICTURE, "1: '@light' is for surfaces"},
+        {"// @outline 1\n" PICTURE, "1: '@outline' is for surfaces"},
+        {"\nfn picture(in: picture_input) -> vec3f {}", "2: it has to be 'fn picture(in: picture_input, m: material_values) -> vec3f'"},
+        {"fn picture(in: picture_input, m: material_values) -> vec4f {}", "1: it has to be 'fn picture("},
     };
     MATERIAL_SHADER_INFO info;
     char error[MATERIAL_SHADER_ERROR_MAX];
@@ -154,6 +171,87 @@ static u8 test_material_shader_move_max(void) {
     expect_to_be_true(material_shader_parse(FRAGMENT, &info, error));
     expect_to_be_false(info.has_vertex);
     expect_float_to_be(0.0f, material_shader_move_max(&info, 0));
+    return true;
+}
+
+// How wide a shader's outline is, which color it has, and that only the shader for the world gets it.
+static u8 test_material_shader_outline(void) {
+    MATERIAL_SHADER_INFO info;
+    char error[MATERIAL_SHADER_ERROR_MAX];
+    SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+    u32 part_count = 0;
+    MATERIAL_SHADER_FILES files = {.engine = {"t", "// first\n// @material\n"}, .common = {"c", ""}, .author = {"a", FRAGMENT}, .look = MATERIAL_LOOK_PBR, .is_lit = true};
+    files.looks[MATERIAL_LOOK_PBR] = (MATERIAL_SHADER_FILE){"pbr", ""};
+    for (u32 i = 0; i < 3; ++i) {
+        static const char* const authors[] = {FRAGMENT, STRENGTH "// @outline strength * 0.5\n" FRAGMENT, STRENGTH FRAGMENT "\nfn outline(in: surface_input, m: material_values) -> vec3f {}"};
+        static const f32 widths[] = {0.0f, 1.5f, 0.0f};
+        files.author.text = authors[i];
+        expect_to_be_true(material_shader_parse(authors[i], &info, error));
+        const f32 data[8] = {-3.0f};
+        expect_float_to_be(widths[i], material_shader_outline_width(&info, data));
+        expect_should_be(i == 2, info.has_outline_color);
+        files.is_lit = true;
+        char* text = material_shader_assemble(&info, &files, 0, parts, &part_count);
+        expect_to_be_true(strstr(text, "fn material_outline_color(") != 0);
+        expect_should_be(i == 2, strstr(text, "return outline(in, m);") != 0);
+        expect_to_be_true(strstr(text, i == 0 ? "material_place + 1u" : "material_place + 3u") != 0);
+        yfree(text);
+        files.is_lit = false;
+        text = material_shader_assemble(&info, &files, 0, parts, &part_count);
+        expect_to_be_true(strstr(text, "fn material_outline") == 0);
+        yfree(text);
+    }
+    return true;
+}
+
+// What a shader for the whole picture reads, what the engine makes of it, and which place it gets.
+static u8 test_material_shader_picture(void) {
+    static const struct {
+        const char* text;
+        b8 is_light, reads_picture, reads_depth, is_fusable;
+    } cases[] = {
+        {PICTURE, false, false, false, true},
+        {"// @stage display\n// picture_at() isn't called\n" PICTURE, false, false, false, true},
+        {"// @stage light\n" PICTURE, true, false, false, false},
+        {"fn near(uv: vec2f) -> vec3f { return picture_at(uv); }\n" PICTURE, false, true, false, false},
+        {"// @stage light\nfn picture(in: picture_input, m: material_values) -> vec3f { return vec3f(picture_depth(in.uv)); }", true, false, true, false},
+    };
+    MATERIAL_SHADER_INFO infos[5];
+    char error[MATERIAL_SHADER_ERROR_MAX];
+    SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
+    u32 part_count = 0;
+    for (u32 i = 0; i < 5; ++i) {
+        expect_to_be_true(material_shader_parse(cases[i].text, &infos[i], error));
+        expect_to_be_true(infos[i].is_picture);
+        expect_should_be(cases[i].is_light, infos[i].is_light_stage);
+        expect_should_be(cases[i].reads_picture, infos[i].reads_picture);
+        expect_should_be(cases[i].reads_depth, infos[i].reads_depth);
+        expect_should_be(cases[i].is_fusable, material_shader_is_fusable(&infos[i]));
+        const MATERIAL_SHADER_FILES files = {.engine = {"t", "first\n// @material\n"}, .common = {"c", "common\n"}, .author = {"a", cases[i].text}};
+        char* text = material_shader_assemble(&infos[i], &files, 0, parts, &part_count);
+        expect_to_be_true(strncmp(text, "#define PICTURE\n", 16) == 0);
+        expect_should_be(cases[i].is_light, strstr(text, "#define PICTURE_LIGHT\n") != 0);
+        expect_should_be(cases[i].reads_depth, strstr(text, "#define PICTURE_DEPTH\n") != 0);
+        yfree(text);
+    }
+
+    // Who is drawn when. Effects for light always come first, and only the first one for display can go into tonemapping.
+    MATERIAL materials[6] = {0};
+    MATERIAL* const all[] = {&materials[0], &materials[1], &materials[2], &materials[3], &materials[4], &materials[5]};
+    const MATERIAL_SHADER_INFO *own = &infos[0], *light = &infos[2], *reads = &infos[3], *fog = &infos[4];
+    PICTURE_PLAN plan = picture_plan_create(all, (const MATERIAL_SHADER_INFO* const[]){own, fog, own, light, reads, 0}, 6);
+    expect_should_be(2, plan.light_count);
+    expect_to_be_true(plan.light[0].material == &materials[1] && plan.light[0].place == 1);
+    expect_to_be_true(plan.light[1].material == &materials[3] && plan.light[1].place == 3);
+    expect_to_be_true(plan.fused.material == &materials[0]);
+    expect_should_be(2, plan.display_count);
+    expect_to_be_true(plan.display[0].material == &materials[2] && plan.display[1].material == &materials[4]);
+    expect_to_be_true(plan.reads_depth);
+    // One that comes after another one can't go before it.
+    plan = picture_plan_create(all, (const MATERIAL_SHADER_INFO* const[]){reads, own}, 2);
+    expect_to_be_true(!plan.fused.material && plan.display_count == 2 && !plan.reads_depth);
+    plan = picture_plan_create(all, 0, 0);
+    expect_to_be_true(!plan.fused.material && !plan.light_count && !plan.display_count && !plan.reads_depth);
     return true;
 }
 
@@ -235,7 +333,7 @@ static u8 test_material_shader_empty(void) {
     char error[MATERIAL_SHADER_ERROR_MAX];
     const char* const author = FRAGMENT;
     expect_to_be_true(material_shader_parse(author, &info, error));
-    expect_should_be(16, material_shader_data_size(&info));
+    expect_should_be(32, material_shader_data_size(&info));
     expect_to_be_false(info.uses_time);
     SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
     u32 part_count = 0;
@@ -322,6 +420,8 @@ void material_shader_register_tests(void) {
     test_manager_register_test(test_material_shader_values, "Material shaders: where values are, and their defaults");
     test_manager_register_test(test_material_shader_mistakes, "Material shaders: mistakes have the author's line");
     test_manager_register_test(test_material_shader_move_max, "Material shaders: how far vertex() can move things");
+    test_manager_register_test(test_material_shader_outline, "Material shaders: how wide an outline is, and its color");
+    test_manager_register_test(test_material_shader_picture, "Material shaders: effects over the whole picture");
     test_manager_register_test(test_material_shader_vertex_assembly, "Material shaders: vertex() only costs those that have one");
     test_manager_register_test(test_material_shader_assembly, "Material shaders: what the engine writes, and lines of errors in it");
     test_manager_register_test(test_material_shader_looks, "Material shaders: which light() and ambient() they get");

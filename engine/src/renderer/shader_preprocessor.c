@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ystring.h"
+#include "resources/resource_types.h"
 
 #define SHADER_PREPROCESSOR_MAX_DEPTH 16
 #define SHADER_PREPROCESSOR_NAMES_MAX 256
@@ -144,4 +145,10 @@ b8 shader_preprocess(char* source, u64 size, const char* defined_names) {
         return false;
     }
     return true;
+}
+
+const char* shader_variant_names(u32 variant) {
+    static const char* const names[SHADER_VARIANT_COUNT] = {"", " CUTOUT", " DOUBLE_SIDED", " CUTOUT DOUBLE_SIDED",
+                                                            " OUTLINE", " CUTOUT OUTLINE", " DOUBLE_SIDED OUTLINE", " CUTOUT DOUBLE_SIDED OUTLINE"};
+    return variant < SHADER_VARIANT_COUNT ? names[variant] : "";
 }

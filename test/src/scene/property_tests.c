@@ -45,6 +45,7 @@ static u8 builtin_tables(void) {
         {tree->point_light, &light, "PointLight", {"color", "range", "falloff_constant", "falloff_linear", "falloff_quadratic"}},
         {tree->camera, &camera, "Camera", {"fov_degrees", "near_clip", "far_clip", "is_active"}},
         {tree->sky, &(SKY_COMP){0}, "Sky", {"sky"}},
+        {tree->picture_effect, &PICTURE_EFFECT_COMP_DEFAULT, "PictureEffect", {"material", "order", "is_active"}},
         {tree->mesh_materials, &materials, "MeshMaterials", {"slots"}},
         {tree->rigid_body, &RIGID_BODY_COMP_DEFAULT, "RigidBody", {"type", "mass", "linear_damping", "angular_damping", "gravity_factor", "linear_velocity", "angular_velocity", "constant_force", "is_continuous", "never_sleeps", "reports_contacts", "reports_stay"}},
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
@@ -77,7 +78,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(14, with_properties);
+    expect_should_be(15, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

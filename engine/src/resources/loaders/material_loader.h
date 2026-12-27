@@ -23,9 +23,11 @@
  *     alpha = "opaque"                  # opaque, cutout or blend
  *     alpha_cutoff = 0.5
  *     double_sided = false
+ *     outline = 0.02                    # how wide its outline is, in meters. Without it, what its shader says, or none
+ *     outline_color = [0.0, 0.0, 0.0]   # as on the screen. Without it, what its shader says, or black
  *
- * With a shader of its own (renderer/material_shader.h), a material has light, alpha, alpha_cutoff and double_sided as
- * above, and the values and textures that its shader declares. Those it leaves out have the shader's defaults:
+ * With a shader of its own (renderer/material_shader.h), a material has light, alpha, alpha_cutoff, double_sided and both
+ * for the outline as above, and the values and textures that its shader declares. Those it leaves out have the shader's defaults:
  *
  *     shader = "res://shaders/water.y_shader.wgsl"  # or @ext(1)
  *     tint = [0.1, 0.3, 0.4, 1.0]                   # lists for vectors, matrices (by column) and arrays

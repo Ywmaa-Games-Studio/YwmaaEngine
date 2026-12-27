@@ -158,6 +158,20 @@ typedef struct SKY_COMP {
 
 "Sky": what is behind everything, and the light that comes from it. If there are several, one is used until it is gone. It needs no Transform.
 
+### PICTURE_EFFECT_COMP
+
+```c
+typedef struct PICTURE_EFFECT_COMP {
+    // A .y_material file whose shader has a picture() (renderer/material_shader.h). The shader also says if it comes before or after bloom and tonemapping.
+    ASSET_ID material;
+    // Those with a lower number come first. At most 8 can be active.
+    i32 order;
+    b8 is_active;
+} PICTURE_EFFECT_COMP;
+```
+
+"PictureEffect": changes the whole picture, such as fog, or everything in gray. The UI stays as it is. It needs no Transform.
+
 ## Physics (scene/scene_physics.h)
 
 ### E_RIGID_BODY_TYPE
@@ -378,6 +392,12 @@ What the components have when they are added without a value, and what files lea
 
 ```c
 #define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})
+```
+
+### PICTURE_EFFECT_COMP_DEFAULT
+
+```c
+#define PICTURE_EFFECT_COMP_DEFAULT ((PICTURE_EFFECT_COMP){.is_active = true})
 ```
 
 ### RIGID_BODY_COMP_DEFAULT

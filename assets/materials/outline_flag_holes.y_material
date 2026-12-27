@@ -1,0 +1,14 @@
+!version = 1
+id = "be9d6b51-8587-4d67-9661-d916d5aebb23"
+# For --outline-demo: each hole has an outline too.
+shader = @ext(1)
+colors = [[0.05, 0.25, 0.6, 1.0], [0.95, 0.75, 0.15, 1.0]]
+holes = 0.6
+light = "toon"
+alpha = "cutout"
+double_sided = true
+outline = 0.02
+outline_color = [0.45, 0.05, 0.25]
+
+[ext_resource]
+1 = { id = "e0d619ea-9f75-43c2-9454-2b7263dee236", path = "res://shaders/flag.y_shader.wgsl" }

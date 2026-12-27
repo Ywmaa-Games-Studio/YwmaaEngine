@@ -1,6 +1,7 @@
 #include "renderer_frontend.h"
 
 #include "renderer/ambient_occlusion.h"
+#include "renderer/picture_effects.h"
 #include "renderer/camera_texture.h"
 #include "renderer/skinning.h"
 #include "renderer/debug_lines.h"
@@ -57,6 +58,7 @@ static void rf_stats_unlock(_Atomic u32* lock) {
 
 #include "systems/resource_system.h"
 #include "systems/texture_system.h"
+#include "systems/material_shader_system.h"
 #include "systems/material_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
@@ -93,6 +95,7 @@ typedef struct RENDERER_GEOMETRY_DATA {
 #define CAMERA_OUTPUT_COUNT 4
 #define CAMERA_OUTPUT_FIRST (RENDERER_MAX_HDR_TARGETS - CAMERA_OUTPUT_COUNT)
 #define CAMERA_OUTPUT_MAX_PASSES 4
+STATIC_ASSERT(PICTURE_EFFECTS_OUTPUTS == 1 + CAMERA_OUTPUT_COUNT && PICTURE_EFFECTS_MAX_TARGETS == RENDERER_MAX_HDR_TARGETS, "Effects over the picture have other outputs than the renderer.");
 
 /** @brief The targets of a view's pass for a camera output. */
 typedef struct CAMERA_OUTPUT_TARGET {
@@ -187,6 +190,11 @@ typedef struct RENDERER_SYSTEM_STATE {
     b8 bloom_failed;
     AMBIENT_OCCLUSION ambient_occlusion;
     b8 ambient_occlusion_drawn;  // in this frame
+    PICTURE_EFFECTS picture_effects;
+    // Of the picture that is being drawn.
+    PICTURE_PLAN picture_plan;
+    // Its linear light when all effects are done: the world's HDR color without any.
+    TEXTURE_MAP* light_map;
     //END Quarter-resolution HDR Bloom pass state.
     //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
@@ -312,6 +320,9 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->tonemap_bloom_texture_location = INVALID_ID_U16;
     state_ptr->tonemap_occlusion_texture_location = INVALID_ID_U16;
     yzero_memory(&state_ptr->ambient_occlusion, sizeof(state_ptr->ambient_occlusion));
+    yzero_memory(&state_ptr->picture_effects, sizeof(state_ptr->picture_effects));
+    yzero_memory(&state_ptr->picture_plan, sizeof(state_ptr->picture_plan));
+    state_ptr->light_map = 0;
     for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
         state_ptr->tonemap_instance_ids[i] = INVALID_ID;
         state_ptr->tonemap_target_widths[i] = 0;
@@ -478,6 +489,7 @@ void renderer_system_shutdown(void* state) {
             //START Destroy HDR offscreen color targets, Bloom, & tone-mapping resources.
             // Note: shader_system_shutdown() runs before renderer_system_shutdown() and releases shader instances.
             ambient_occlusion_destroy(&typed_state->ambient_occlusion);
+            picture_effects_destroy(&typed_state->picture_effects);
             for (u32 i = 0; i < CAMERA_OUTPUT_COUNT; ++i) camera_output_release(&typed_state->camera_outputs[i]);
             if (typed_state->bloom_initialized) {
                 for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
@@ -774,6 +786,7 @@ static Matrice4 xr_eye_view(Matrice4 camera_view, const PLATFORM_XR_EYE* eye) {
 }
 
 typedef struct RENDERER_VIEW_GRAPH_EXEC_DATA {
+    RENDERER_SYSTEM_STATE* state_ptr;
     RENDER_VIEW_PACKET* view_packet;
     // Drawn before the view, in the same renderpass: another view, or the tonemap pass. Both optional.
     RENDER_VIEW_PACKET* first_packet;
@@ -793,6 +806,13 @@ typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
 } RENDERER_TONEMAP_GRAPH_EXEC_DATA;
 
 static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data);
+
+static void renderer_post_timing_begin(RENDERER_SYSTEM_STATE* state_ptr) {
+    if (!state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = true;
+    }
+}
 
 static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->post_timing_open) {
@@ -851,7 +871,7 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) || gfx.ambient_occlusion_enabled ||
-                         debug_lines_need_depth() || render_view_ui_panels_visible(&exec->view_packet->eyes);
+                         exec->state_ptr->picture_plan.reads_depth || debug_lines_need_depth() || render_view_ui_panels_visible(&exec->view_packet->eyes);
         renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
         if (exec->first_packet) {
             renderer_view_depth_store_set(exec->first_packet->view, exec->attachment_index, store_depth);
@@ -1112,11 +1132,11 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
     Vector4 pass_params = {0};
 
     if (exec->subpass == 0) {
-        TEXTURE* hdr_tex = &state_ptr->hdr_color_textures[idx];
+        const TEXTURE* hdr_tex = state_ptr->light_map->texture;
         // Four bilinear samples between the pixels cover all 4x4 pixels.
         f32 step_x = (hdr_tex->width > 0) ? (1.0f / (f32)hdr_tex->width) : 0.0f;
         f32 step_y = (hdr_tex->height > 0) ? (1.0f / (f32)hdr_tex->height) : 0.0f;
-        src_map = &state_ptr->hdr_color_maps[idx];
+        src_map = state_ptr->light_map;
         inst_id = state_ptr->bloom_extract_instance_ids[idx];
         pass_params = (Vector4){{{0.0f, step_x, step_y, 0.0f}}};
     } else {
@@ -1128,10 +1148,7 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
         pass_params = (Vector4){{{1.0f, distance / (f32)bw, distance / (f32)bh, 0.0f}}};
     }
 
-    if (exec->subpass == 0 && !state_ptr->post_timing_open) {
-        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
-        state_ptr->post_timing_open = true;
-    }
+    if (exec->subpass == 0) renderer_post_timing_begin(state_ptr);
 
     state_ptr->bloom_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw, (f32)bh}}};
     if (!renderer_renderpass_begin(&state_ptr->bloom_pass, target)) {
@@ -1178,10 +1195,7 @@ static b8 renderer_occlusion_pass_execute(const RENDER_GRAPH* graph, u32 pass_in
     (void)pass_index;
     RENDERER_OCCLUSION_GRAPH_EXEC_DATA* exec = (RENDERER_OCCLUSION_GRAPH_EXEC_DATA*)user_data;
     RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
-    if (!state_ptr->post_timing_open) {
-        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
-        state_ptr->post_timing_open = true;
-    }
+    renderer_post_timing_begin(state_ptr);
     b8 is_foveated = state_ptr->capabilities.supports_xr_foveation && state_ptr->graphics_settings.xr_foveation > 0;
     if (!ambient_occlusion_pass_draw(&state_ptr->ambient_occlusion, exec->pass, exec->attachment_index, &state_ptr->world_eyes, is_foveated, &state_ptr->tonemap_vertex_buffer)) {
         PRINT_ERROR("Failed to draw ambient occlusion (pass %u).", exec->pass);
@@ -1312,6 +1326,149 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     return true;
 }
 
+//START Effects of authors (renderer/picture_effects.h)
+RENDERPASS* renderer_picture_pass_get(b8 is_light_stage) {
+    renderer_flush_if_main();
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (is_light_stage) return picture_effects_light_pass_get(&state_ptr->picture_effects);
+    return renderer_tonemap_ensure_initialized(state_ptr) ? &state_ptr->tonemap_pass : 0;
+}
+
+static PICTURE_PLAN picture_plan_get(const RENDER_VIEW_PACKET* world) {
+    const MATERIAL_SHADER_INFO* infos[PICTURE_EFFECTS_MAX] = {0};
+    for (u32 i = 0; i < world->picture_effect_count; ++i) {
+        const MATERIAL_SHADER_VERSION* version = material_shader_get(world->picture_effects[i]->material_shader);
+        infos[i] = version ? &version->info : 0;
+    }
+    return picture_plan_create(world->picture_effects, infos, world->picture_effect_count);
+}
+
+static u32 picture_output_get(u8 idx) {
+    return idx >= CAMERA_OUTPUT_FIRST ? 1u + idx - CAMERA_OUTPUT_FIRST : 0u;
+}
+
+static TEXTURE_MAP* occlusion_map_get(RENDERER_SYSTEM_STATE* state_ptr, u8 idx) {
+    return state_ptr->ambient_occlusion_drawn ? &state_ptr->ambient_occlusion.stages[AMBIENT_OCCLUSION_PASS_SMOOTH].maps[idx] : 0;
+}
+
+// Effects before bloom. The world's light goes from one image to the other.
+static b8 renderer_picture_light_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    const RENDERER_TONEMAP_GRAPH_EXEC_DATA* exec = (const RENDERER_TONEMAP_GRAPH_EXEC_DATA*)user_data;
+    RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
+    PICTURE_EFFECTS* effects = &state_ptr->picture_effects;
+    const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    const u8 idx = output_index_get(state_ptr, exec->attachment_index);
+    PICTURE_IMAGE* images = effects->light[picture_output_get(idx)];
+    // Fog that comes over dark corners isn't darkened by them, so they come first.
+    PICTURE_SOURCE source = {&state_ptr->hdr_color_maps[idx], occlusion_map_get(state_ptr, idx), &state_ptr->world_eyes, exec->attachment_index};
+    renderer_post_timing_begin(state_ptr);
+    for (u32 i = 0; i < plan->light_count; ++i) {
+        const PICTURE_STEP* step = &plan->light[i];
+        PICTURE_IMAGE* image = &images[i % 2];
+        const b8 reads_depth = picture_step_reads_depth(step);
+        if (reads_depth && !picture_depth_read_begin(effects, exec->attachment_index)) return false;
+        const f32 width = (f32)image->texture.width, height = (f32)image->texture.height;
+        effects->light_pass.render_area = (Vector4){{{0.0f, 0.0f, width, height}}};
+        b8 is_drawn = renderer_renderpass_begin(&effects->light_pass, &image->target);
+        if (is_drawn) {
+            renderer_viewport_set((Vector4){{{0.0f, height, width, -height}}});
+            renderer_scissor_set((Vector4){{{0.0f, 0.0f, width, height}}});
+            is_drawn = picture_step_draw(effects, step, &source, &state_ptr->tonemap_vertex_buffer);
+            is_drawn = renderer_renderpass_end(&effects->light_pass) && is_drawn;
+        }
+        if (reads_depth) picture_depth_read_end(exec->attachment_index);
+        if (!is_drawn) {
+            PRINT_ERROR("Failed to draw the effect '%s'.", step->material->name);
+            return false;
+        }
+        // The graph does it for the last one.
+        if (i + 1 < plan->light_count) renderer_texture_transition(&image->texture, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+        source.picture = &image->map;
+        source.occlusion = 0;
+    }
+    return true;
+}
+
+// Into the renderpass that is open, together with an effect that can be a part of it.
+static b8 tonemap_draw(RENDERER_SYSTEM_STATE* state_ptr, u8 idx) {
+    const PICTURE_STEP* fused = &state_ptr->picture_plan.fused;
+    MATERIAL_PICTURE_SHADER* picture = fused->material ? material_picture_shader_get(fused->material->material_shader, true) : 0;
+    SHADER* shader = picture ? shader_system_get_by_id(picture->id) : state_ptr->tonemap_shader;
+    if (!shader || !shader_system_use_by_id(shader->id)) return false;
+
+    const b8 use_bloom = state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled;
+    // Effects before bloom have applied it already.
+    TEXTURE_MAP* occlusion = state_ptr->picture_plan.light_count ? 0 : occlusion_map_get(state_ptr, idx);
+    // The shader doesn't read what is off, but something has to be there.
+    TEXTURE_MAP* maps[3 + MATERIAL_MAX_TEXTURES] = {state_ptr->light_map, use_bloom ? &state_ptr->bloom_b_maps[idx] : state_ptr->light_map,
+                                                    occlusion ? occlusion : state_ptr->light_map};
+    u32 instance = state_ptr->tonemap_instance_ids[idx];
+    if (picture) {
+        for (u32 i = 0; i < fused->material->map_count; ++i) maps[3 + i] = &fused->material->maps[i];
+        instance = picture_instance_get(picture, fused->place, maps);
+        if (instance == INVALID_ID) return false;
+    }
+
+    renderer_shader_use(shader);
+    renderer_shader_bind_globals(shader);
+    const RENDERER_GRAPHICS_SETTINGS* settings = &state_ptr->graphics_settings;
+    const Vector4 params = {{{settings->tonemap_exposure, settings->tonemap_gamma, (f32)settings->tonemap_mode, use_bloom ? settings->bloom_intensity : 0.0f}}};
+    const Vector4 options = {{{(f32)settings->antialiasing, occlusion ? 1.0f : 0.0f, picture ? material_system_time_get() : 0.0f, 0.0f}}};
+    // Both shaders have these uniforms at the same places.
+    shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
+    shader_system_uniform_set_by_index(state_ptr->tonemap_options_location, &options);
+    shader_system_apply_global();
+
+    shader_system_bind_instance(instance);
+    shader_system_uniform_set_by_index(state_ptr->tonemap_texture_location, maps[0]);
+    shader_system_uniform_set_by_index(state_ptr->tonemap_bloom_texture_location, maps[1]);
+    shader_system_uniform_set_by_index(state_ptr->tonemap_occlusion_texture_location, maps[2]);
+    if (picture && !material_system_apply_values(fused->material, picture->values)) return false;
+    shader_system_apply_instance(true);
+
+    renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
+    return true;
+}
+
+// Tonemapping into an image, and the effects after it, apart from the last one, which is drawn into the window.
+static b8 renderer_picture_display_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    const RENDERER_TONEMAP_GRAPH_EXEC_DATA* exec = (const RENDERER_TONEMAP_GRAPH_EXEC_DATA*)user_data;
+    RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
+    PICTURE_EFFECTS* effects = &state_ptr->picture_effects;
+    const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    const u8 idx = output_index_get(state_ptr, exec->attachment_index);
+    PICTURE_IMAGE* images = effects->display[picture_output_get(idx)];
+    renderer_post_timing_begin(state_ptr);
+    for (u32 i = 0; i < plan->display_count; ++i) {
+        const PICTURE_STEP* step = i > 0 ? &plan->display[i - 1] : 0;
+        PICTURE_IMAGE* image = &images[i % 2];
+        const b8 reads_depth = step && picture_step_reads_depth(step);
+        if (reads_depth && !picture_depth_read_begin(effects, exec->attachment_index)) return false;
+        state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)image->texture.width, (f32)image->texture.height}}};
+        b8 is_drawn = renderer_renderpass_begin(&state_ptr->tonemap_pass, &image->target);
+        if (is_drawn) {
+            renderer_viewport_reset();
+            renderer_scissor_reset();
+            const PICTURE_SOURCE source = {&images[(i + 1) % 2].map, 0, &state_ptr->world_eyes, exec->attachment_index};
+            is_drawn = step ? picture_step_draw(effects, step, &source, &state_ptr->tonemap_vertex_buffer) : tonemap_draw(state_ptr, idx);
+            is_drawn = renderer_renderpass_end(&state_ptr->tonemap_pass) && is_drawn;
+        }
+        if (reads_depth) picture_depth_read_end(exec->attachment_index);
+        if (!is_drawn) {
+            PRINT_ERROR("Failed to draw the effect '%s'.", step ? step->material->name : "tonemapping");
+            return false;
+        }
+        if (i + 1 < plan->display_count) renderer_texture_transition(&image->texture, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+    }
+    return true;
+}
+//END Effects of authors
+
+// The last pass of all that change the picture: tonemapping, or the last effect.
 static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
     (void)graph;
     (void)pass_index;
@@ -1344,10 +1501,12 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
     state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)window_color->width, (f32)window_color->height}}};
 
-    if (!state_ptr->post_timing_open && !exec->only_clears) {
-        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
-        state_ptr->post_timing_open = true;
-    }
+    if (!exec->only_clears) renderer_post_timing_begin(state_ptr);
+    const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    const PICTURE_STEP* last = !exec->only_clears && plan->display_count ? &plan->display[plan->display_count - 1] : 0;
+    // Then the renderpass isn't shared, see renderer_execute_views_via_graph().
+    const b8 reads_depth = last && picture_step_reads_depth(last);
+    if (reads_depth && !picture_depth_read_begin(&state_ptr->picture_effects, exec->attachment_index)) return false;
 
     if (!renderer_renderpass_begin(&state_ptr->tonemap_pass, target)) {
         renderer_post_timing_end(state_ptr);
@@ -1357,31 +1516,14 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     renderer_viewport_reset();
     renderer_scissor_reset();
 
-    if (!exec->only_clears && shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
-        renderer_shader_use(state_ptr->tonemap_shader);
-        renderer_shader_bind_globals(state_ptr->tonemap_shader);
-        b8 use_bloom = state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled;
-        f32 bloom_amount = use_bloom ? state_ptr->graphics_settings.bloom_intensity : 0.0f;
-        Vector4 params = {{{state_ptr->graphics_settings.tonemap_exposure, state_ptr->graphics_settings.tonemap_gamma, (f32)state_ptr->graphics_settings.tonemap_mode, bloom_amount}}};
-        shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
-        b8 use_occlusion = state_ptr->ambient_occlusion_drawn;
-        Vector4 options = {{{(f32)state_ptr->graphics_settings.antialiasing, use_occlusion ? 1.0f : 0.0f, 0.0f, 0.0f}}};
-        shader_system_uniform_set_by_index(state_ptr->tonemap_options_location, &options);
-        shader_system_apply_global();
-
-        shader_system_bind_instance(state_ptr->tonemap_instance_ids[idx]);
-        shader_system_uniform_set_by_index(state_ptr->tonemap_texture_location, &state_ptr->hdr_color_maps[idx]);
-        shader_system_uniform_set_by_index(
-            state_ptr->tonemap_bloom_texture_location,
-            use_bloom ? &state_ptr->bloom_b_maps[idx] : &state_ptr->hdr_color_maps[idx]);
-        // The shader doesn't read it when off, but something has to be there.
-        shader_system_uniform_set_by_index(
-            state_ptr->tonemap_occlusion_texture_location,
-            use_occlusion ? &state_ptr->ambient_occlusion.stages[AMBIENT_OCCLUSION_PASS_SMOOTH].maps[idx] : &state_ptr->hdr_color_maps[idx]);
-        shader_system_apply_instance(true);
-
-        renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
+    b8 is_drawn = true;
+    if (last) {
+        const PICTURE_SOURCE source = {&state_ptr->picture_effects.display[picture_output_get(idx)][(plan->display_count - 1) % 2].map, 0, &state_ptr->world_eyes, exec->attachment_index};
+        is_drawn = picture_step_draw(&state_ptr->picture_effects, last, &source, &state_ptr->tonemap_vertex_buffer);
+    } else if (!exec->only_clears) {
+        is_drawn = tonemap_draw(state_ptr, idx);
     }
+    if (!is_drawn) PRINT_ERROR("Failed to draw %s.", last ? last->material->name : "tonemapping");
     if (has_lines) render_view_ui_lines_camera_draw(idx);
 
     if (!renderer_renderpass_end(&state_ptr->tonemap_pass)) {
@@ -1389,6 +1531,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         PRINT_ERROR("renderer_tonemap_pass_execute: failed to end tonemap renderpass.");
         return false;
     }
+    if (reads_depth) picture_depth_read_end(exec->attachment_index);
     if (!exec->shares_pass) {
         renderer_post_timing_end(state_ptr);
     }
@@ -1419,6 +1562,80 @@ static b8 renderer_occlusion_passes_add(RENDER_GRAPH* graph, RENDERER_OCCLUSION_
     render_graph_pass_read(graph, smooth, results[0], RHI_RESOURCE_STATE_SHADER_READ);
     render_graph_pass_write(graph, smooth, results[1], RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     return true;
+}
+
+// What the passes between the world and the UI read and write.
+typedef struct POST_RESOURCES {
+    RG_RESOURCE_HANDLE hdr, depth;
+    RG_RESOURCE_HANDLE bloom[2];
+    RG_RESOURCE_HANDLE occlusion[AMBIENT_OCCLUSION_PASS_COUNT];
+    // After the effects for light: the same as hdr without any.
+    RG_RESOURCE_HANDLE light;
+    // After those for the display, apart from the last one.
+    RG_RESOURCE_HANDLE display;
+    b8 has_bloom;
+} POST_RESOURCES;
+
+static void renderer_tonemap_reads_add(RENDER_GRAPH* graph, const RENDERER_SYSTEM_STATE* state_ptr, u32 pass, const POST_RESOURCES* post) {
+    render_graph_pass_read(graph, pass, post->light, RHI_RESOURCE_STATE_SHADER_READ);
+    if (post->has_bloom) render_graph_pass_read(graph, pass, post->bloom[1], RHI_RESOURCE_STATE_SHADER_READ);
+    if (state_ptr->ambient_occlusion_drawn) render_graph_pass_read(graph, pass, post->occlusion[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
+}
+
+static void renderer_last_pass_reads_add(RENDER_GRAPH* graph, const RENDERER_SYSTEM_STATE* state_ptr, u32 pass, const POST_RESOURCES* post) {
+    if (state_ptr->picture_plan.display_count) {
+        render_graph_pass_read(graph, pass, post->display, RHI_RESOURCE_STATE_SHADER_READ);
+        if (state_ptr->picture_plan.reads_depth) render_graph_pass_read(graph, pass, post->depth, RHI_RESOURCE_STATE_SHADER_READ);
+    } else {
+        renderer_tonemap_reads_add(graph, state_ptr, pass, post);
+    }
+}
+
+static b8 renderer_post_passes_add(RENDER_GRAPH* graph, const RENDERER_SYSTEM_STATE* state_ptr, RENDERER_OCCLUSION_GRAPH_EXEC_DATA* occlusion_exec,
+                                   RENDERER_BLOOM_GRAPH_EXEC_DATA* bloom_exec, RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap_exec, const POST_RESOURCES* post) {
+    const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    if (state_ptr->ambient_occlusion_drawn && !renderer_occlusion_passes_add(graph, occlusion_exec, post->depth, post->occlusion)) return false;
+    if (plan->light_count) {
+        const u32 pass = render_graph_add_pass(graph, "picture_light", renderer_picture_light_execute, tonemap_exec, false);
+        if (pass == INVALID_ID) return false;
+        render_graph_pass_read(graph, pass, post->hdr, RHI_RESOURCE_STATE_SHADER_READ);
+        if (state_ptr->ambient_occlusion_drawn) render_graph_pass_read(graph, pass, post->occlusion[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
+        if (plan->reads_depth) render_graph_pass_read(graph, pass, post->depth, RHI_RESOURCE_STATE_SHADER_READ);
+        render_graph_pass_write(graph, pass, post->light, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    }
+    if (post->has_bloom && !renderer_bloom_passes_add(graph, bloom_exec, post->light, post->bloom[0], post->bloom[1])) return false;
+    if (plan->display_count) {
+        const u32 pass = render_graph_add_pass(graph, "picture_display", renderer_picture_display_execute, tonemap_exec, false);
+        if (pass == INVALID_ID) return false;
+        renderer_tonemap_reads_add(graph, state_ptr, pass, post);
+        if (plan->reads_depth) render_graph_pass_read(graph, pass, post->depth, RHI_RESOURCE_STATE_SHADER_READ);
+        render_graph_pass_write(graph, pass, post->display, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    }
+    return true;
+}
+
+static b8 renderer_last_pass_add(RENDER_GRAPH* graph, const RENDERER_SYSTEM_STATE* state_ptr, RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap_exec, const POST_RESOURCES* post, RG_RESOURCE_HANDLE color) {
+    const u32 pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, tonemap_exec, false);
+    if (pass == INVALID_ID) return false;
+    renderer_last_pass_reads_add(graph, state_ptr, pass, post);
+    render_graph_pass_write(graph, pass, color, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    return true;
+}
+
+// Finds out which effects the picture has, and makes the images they need.
+static void renderer_picture_plan_prepare(RENDERER_SYSTEM_STATE* state_ptr, const RENDER_VIEW_PACKET* world, u8 idx, const TEXTURE* hdr) {
+    PICTURE_EFFECTS* effects = &state_ptr->picture_effects;
+    PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    *plan = world->picture_effect_count ? picture_plan_get(world) : (PICTURE_PLAN){0};
+    const u32 output = picture_output_get(idx);
+    if (plan->light_count && (!picture_effects_light_pass_get(effects) ||
+                              !picture_images_prepare(effects->light[output], plan->light_count, true, &effects->light_pass, hdr->width, hdr->height))) {
+        plan->light_count = 0;
+    }
+    if (plan->display_count && !picture_images_prepare(effects->display[output], plan->display_count, false, &state_ptr->tonemap_pass, hdr->width, hdr->height)) {
+        plan->display_count = 0;
+    }
+    if (plan->light_count) state_ptr->light_map = &effects->light[output][(plan->light_count - 1) % 2].map;
 }
 
 static const RENDER_VIEW_PACKET* world_packet_find(const RENDER_PACKET* packet) {
@@ -1514,46 +1731,55 @@ static b8 renderer_execute_views_via_graph(
     }
 
     RG_RESOURCE_HANDLE scene_color_res = color_res;
-    RG_RESOURCE_HANDLE hdr_res = {RG_HANDLE_INVALID_ID};
-    RG_RESOURCE_HANDLE bloom_a_res = {RG_HANDLE_INVALID_ID};
-    RG_RESOURCE_HANDLE bloom_b_res = {RG_HANDLE_INVALID_ID};
-    b8 bloom_active = false;
-    RG_RESOURCE_HANDLE occlusion_res[AMBIENT_OCCLUSION_PASS_COUNT] = {{RG_HANDLE_INVALID_ID}, {RG_HANDLE_INVALID_ID}};
+    POST_RESOURCES post = {.depth = depth_res};
     state_ptr->ambient_occlusion_drawn = false;
+    state_ptr->picture_plan = (PICTURE_PLAN){0};
     b8 tonemap_pending = false;
     if (packet->has_no_world) {
         tonemap_pending = hdr_active;
     } else if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
         TEXTURE* hdr_color = renderer_hdr_attachment_get(attachment_index);
         if (hdr_color) {
-            hdr_res = render_graph_import_texture(
+            const u8 output = output_index_get(state_ptr, attachment_index);
+            state_ptr->light_map = &state_ptr->hdr_color_maps[output];
+            if (world) renderer_picture_plan_prepare(state_ptr, world, output, hdr_color);
+            const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+            post.hdr = render_graph_import_texture(
                 graph,
                 "hdr_color",
                 hdr_color,
                 RHI_RESOURCE_STATE_UNDEFINED,
                 RHI_RESOURCE_STATE_UNDEFINED);
+            post.light = post.hdr;
+            if (plan->light_count) {
+                post.light = render_graph_import_texture(graph, "picture_light", state_ptr->light_map->texture, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_UNDEFINED);
+            }
+            if (plan->display_count) {
+                TEXTURE* display = &state_ptr->picture_effects.display[picture_output_get(output)][(plan->display_count - 1) % 2].texture;
+                post.display = render_graph_import_texture(graph, "picture_display", display, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_UNDEFINED);
+            }
             if (state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled) {
                 u8 b_idx = output_index_get(state_ptr, attachment_index);
                 renderer_bloom_ensure_targets_for_index(state_ptr, b_idx, hdr_color->width, hdr_color->height);
-                bloom_a_res = render_graph_import_texture(
+                post.bloom[0] = render_graph_import_texture(
                     graph,
                     "bloom_a",
                     &state_ptr->bloom_a_textures[b_idx],
                     RHI_RESOURCE_STATE_UNDEFINED,
                     RHI_RESOURCE_STATE_UNDEFINED);
-                bloom_b_res = render_graph_import_texture(
+                post.bloom[1] = render_graph_import_texture(
                     graph,
                     "bloom_b",
                     &state_ptr->bloom_b_textures[b_idx],
                     RHI_RESOURCE_STATE_UNDEFINED,
                     RHI_RESOURCE_STATE_UNDEFINED);
-                bloom_active = true;
+                post.has_bloom = true;
             }
             if (world && state_ptr->graphics_settings.ambient_occlusion_enabled &&
                 ambient_occlusion_prepare(&state_ptr->ambient_occlusion, RENDERER_MAX_HDR_TARGETS, attachment_index, hdr_color->width, hdr_color->height)) {
                 const char* names[AMBIENT_OCCLUSION_PASS_COUNT] = {"ambient_occlusion", "ambient_occlusion_smooth"};
                 for (u32 s = 0; s < AMBIENT_OCCLUSION_PASS_COUNT; ++s) {
-                    occlusion_res[s] = render_graph_import_texture(
+                    post.occlusion[s] = render_graph_import_texture(
                         graph,
                         names[s],
                         &state_ptr->ambient_occlusion.stages[s].textures[attachment_index],
@@ -1562,11 +1788,13 @@ static b8 renderer_execute_views_via_graph(
                 }
                 state_ptr->ambient_occlusion_drawn = true;
             }
-            scene_color_res = hdr_res;
+            scene_color_res = post.hdr;
             tonemap_pending = true;
         }
     }
 
+    const PICTURE_PLAN* plan = &state_ptr->picture_plan;
+    const b8 last_reads_depth = plan->display_count && picture_step_reads_depth(&plan->display[plan->display_count - 1]);
     RENDER_VIEW_PACKET* skybox_packet = 0;
     for (u32 i = 0; i < clamped_count; ++i) {
         RENDER_VIEW_PACKET* view_packet = &packet->views[i];
@@ -1587,19 +1815,18 @@ static b8 renderer_execute_views_via_graph(
         // Insert Bloom and ACES tone-mapping passes after scene passes and before SDR UI.
         RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap = 0;
         if (tonemap_pending && type == RENDERER_VIEW_KNOWN_TYPE_UI) {
-            if (state_ptr->ambient_occlusion_drawn && !renderer_occlusion_passes_add(graph, occlusion_exec, depth_res, occlusion_res)) {
-                return false;
+            if (!tonemap_exec.only_clears && !renderer_post_passes_add(graph, state_ptr, occlusion_exec, bloom_exec, &tonemap_exec, &post)) return false;
+            if (last_reads_depth) {
+                // What the UI draws may need the depth buffer again, and that can't change in the middle of a pass.
+                if (!renderer_last_pass_add(graph, state_ptr, &tonemap_exec, &post, color_res)) return false;
+            } else {
+                tonemap = &tonemap_exec;  // In the same pass as the UI.
+                tonemap_exec.shares_pass = true;
             }
-            if (bloom_active) {
-                if (!renderer_bloom_passes_add(graph, bloom_exec, hdr_res, bloom_a_res, bloom_b_res)) {
-                    return false;
-                }
-            }
-            tonemap = &tonemap_exec;  // In the same pass as the UI.
-            tonemap_exec.shares_pass = true;
             tonemap_pending = false;
         }
 
+        exec_data[i].state_ptr = state_ptr;
         exec_data[i].view_packet = view_packet;
         exec_data[i].first_packet = skybox_packet;
         exec_data[i].tonemap = tonemap;
@@ -1634,13 +1861,7 @@ static b8 renderer_execute_views_via_graph(
                 if (tonemap && tonemap->only_clears) {
                     render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 } else if (tonemap) {
-                    render_graph_pass_read(graph, pass_idx, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
-                    if (bloom_active) {
-                        render_graph_pass_read(graph, pass_idx, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
-                    }
-                    if (state_ptr->ambient_occlusion_drawn) {
-                        render_graph_pass_read(graph, pass_idx, occlusion_res[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
-                    }
+                    renderer_last_pass_reads_add(graph, state_ptr, pass_idx, &post);
                     render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 } else {
                     render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
@@ -1656,27 +1877,9 @@ static b8 renderer_execute_views_via_graph(
         }
     }
 
-    if (tonemap_pending) {
-        if (state_ptr->ambient_occlusion_drawn && !renderer_occlusion_passes_add(graph, occlusion_exec, depth_res, occlusion_res)) {
-            return false;
-        }
-        if (bloom_active) {
-            if (!renderer_bloom_passes_add(graph, bloom_exec, hdr_res, bloom_a_res, bloom_b_res)) {
-                return false;
-            }
-        }
-        u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
-        if (tm_pass == INVALID_ID) {
-            return false;
-        }
-        render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
-        if (bloom_active) {
-            render_graph_pass_read(graph, tm_pass, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
-        }
-        if (state_ptr->ambient_occlusion_drawn) {
-            render_graph_pass_read(graph, tm_pass, occlusion_res[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
-        }
-        render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    if (tonemap_pending && (!renderer_post_passes_add(graph, state_ptr, occlusion_exec, bloom_exec, &tonemap_exec, &post) ||
+                            !renderer_last_pass_add(graph, state_ptr, &tonemap_exec, &post, color_res))) {
+        return false;
     }
 
     if (!render_graph_compile(graph)) {

@@ -527,6 +527,7 @@ static const char* entity_icon(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     if (yworld_has(world, entity, tree->mesh_instance)) return UI_ICON_BOX;
     if (yworld_has(world, entity, tree->sky)) return UI_ICON_CLOUD_SUN;
     if (yworld_has(world, entity, tree->audio_source)) return UI_ICON_VOLUME_2;
+    if (yworld_has(world, entity, tree->picture_effect)) return UI_ICON_WAND_SPARKLES;
     return UI_ICON_CIRCLE_DOT;
 }
 

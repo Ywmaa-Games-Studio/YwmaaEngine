@@ -35,7 +35,8 @@ YAPI MATERIAL* material_system_get_placeholder(void);
 
 /**
  * @brief Changes one of a material's values, such as "albedo" or "roughness": all numbers of a .y_material file, also those
- * of the material's own shader. Everything drawn with the material shows it from the next frame on.
+ * of the material's own shader. "outline" (0 for none) and "outline_color" work for every material. Everything drawn with the
+ * material shows it from the next frame on.
  *
  * @param count How many numbers the value has.
  * @return False if the material has no such value.
@@ -134,6 +135,12 @@ b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number, const Ma
 b8 material_system_apply_pick_global(u32 material_shader, const Matrice4* projection, const Matrice4* view);
 /** @brief Applies a material with a vertex() for picking an object. False if that isn't possible. */
 b8 material_system_apply_pick(MATERIAL* m, u64 renderer_frame_number, const Matrice4* model, Vector3 id_color);
+
+/**
+ * @brief Sets a material's values and textures for the shader in use, whose instance is bound.
+ * @param location Of the values. The textures follow.
+ */
+b8 material_system_apply_values(MATERIAL* m, u16 location);
 
 /**
  * @brief Applies local-level material data (typically just model matrix).

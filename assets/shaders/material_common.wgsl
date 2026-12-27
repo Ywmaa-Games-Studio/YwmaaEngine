@@ -83,7 +83,7 @@ struct vertex_input {
 };
 
 // Where the vertex goes. It starts as it is without vertex(), which changes what it wants to be different. fragment() gets
-// all of it. The normal and the tangent don't have to be 1 long.
+// all of it. The normal and the tangent don't have to be 1 long. They turn with the surface: normal maps and outlines follow them.
 struct vertex_result {
     // Not further away than the material's "@move_max".
     position: vec3f,

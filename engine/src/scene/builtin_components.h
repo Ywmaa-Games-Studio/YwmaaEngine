@@ -101,6 +101,15 @@ typedef struct SKY_COMP {
     ASSET_ID sky;
 } SKY_COMP;
 
+/** @brief "PictureEffect": changes the whole picture, such as fog, or everything in gray. The UI stays as it is. It needs no Transform. */
+typedef struct PICTURE_EFFECT_COMP {
+    /** @brief A .y_material file whose shader has a picture() (renderer/material_shader.h). The shader also says if it comes before or after bloom and tonemapping. */
+    ASSET_ID material;
+    /** @brief Those with a lower number come first. At most 8 can be active. */
+    i32 order;
+    b8 is_active;
+} PICTURE_EFFECT_COMP;
+
 //START Physics (scene/scene_physics.h)
 typedef enum E_RIGID_BODY_TYPE {
     RIGID_BODY_DYNAMIC,    // Falls, and is pushed by others.
@@ -281,6 +290,7 @@ typedef struct AUDIO_LISTENER_COMP {
 #define DIRECTIONAL_LIGHT_COMP_DEFAULT ((DIRECTIONAL_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}})
 #define POINT_LIGHT_COMP_DEFAULT ((POINT_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}, .falloff_constant = 1.0f, .falloff_linear = 0.35f, .falloff_quadratic = 0.44f})
 #define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})
+#define PICTURE_EFFECT_COMP_DEFAULT ((PICTURE_EFFECT_COMP){.is_active = true})
 #define RIGID_BODY_COMP_DEFAULT ((RIGID_BODY_COMP){.linear_damping = 0.05f, .angular_damping = 0.05f, .gravity_factor = 1.0f})
 #define COLLIDER_COMP_DEFAULT ((COLLIDER_COMP){.size = {{{1, 1, 1}}}, .radius = 0.5f, .height = 2.0f, .density = 1000.0f, .friction = 0.5f, .layer = 1U, .mask = 0xFFFFFFFFU})
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})

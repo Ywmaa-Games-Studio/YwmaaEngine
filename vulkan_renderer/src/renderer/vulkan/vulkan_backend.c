@@ -28,6 +28,7 @@
 #include "math/math_types.h"
 
 #include "renderer/renderer_frontend.h"
+#include "renderer/shader_preprocessor.h"
 #include "resources/image_mips.h"
 
 #include "platform/platform.h"
@@ -2260,7 +2261,7 @@ static b8 shader_variant_create(VULKAN_CONTEXT* context, SHADER* shader, u32 var
     for (u32 i = 0; i < internal->config.stage_count && result; ++i) {
         result = vulkan_create_shader_module(context, shader, internal->config.stages[i], variant, &stages[i]);
     }
-    const E_FACE_CULL_MODE cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : internal->config.cull_mode;
+    const E_FACE_CULL_MODE cull_mode = shader_variant_cull_mode(variant, internal->config.cull_mode);
     result = result && shader_pipeline_create(context, shader, stages, cull_mode, &internal->variants[variant]);
     for (u32 i = 0; i < internal->config.stage_count; ++i) {
         if (stages[i].handle) vkDestroyShaderModule(context->device.logical_device, stages[i].handle, context->allocator);
@@ -3790,9 +3791,9 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, V
     b8 is_srgb = target == VK_FORMAT_R8G8B8A8_SRGB || target == VK_FORMAT_B8G8R8A8_SRGB;
     b8 is_multiview = pass && pass->view_mask;
     char defined_names[160];
-    snprintf(defined_names, sizeof(defined_names), "VULKAN%s%s%s%s %s",
+    snprintf(defined_names, sizeof(defined_names), "VULKAN%s%s%s %s",
              is_srgb ? " SRGB_TARGET" : "", is_multiview ? " MULTIVIEW" : "",
-             (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "", (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "",
+             shader_variant_names(variant),
              ((VULKAN_SHADER*)shader->internal_data)->config.defines);
     YNAGA_BINDING bindings[3 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
     u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);

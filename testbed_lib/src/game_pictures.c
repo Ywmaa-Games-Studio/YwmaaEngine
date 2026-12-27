@@ -88,6 +88,16 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_MOVED_ADDED,
     // Back to where it is, by a value of its material.
     PICTURE_CHANGE_MOVED_BACK,
+    // Outlines of something round, of hard edges, and of waving cloth with and without holes.
+    PICTURE_CHANGE_OUTLINES_ADDED,
+    // Wider, with another color, by values of a material.
+    PICTURE_CHANGE_OUTLINES_CHANGED,
+    PICTURE_CHANGE_OUTLINES_REMOVED,
+    // Effects over the whole picture: one before the bloom that reads the depth, one together with tonemapping, and a last one.
+    PICTURE_CHANGE_EFFECTS_ADDED,
+    // Others: two before the bloom, and one after it that reads the depth.
+    PICTURE_CHANGE_EFFECTS_CHANGED,
+    PICTURE_CHANGE_EFFECTS_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
@@ -104,7 +114,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "looks-added", "looks-removed", "flags-added", "flags-waved", "flags-removed", "moved-added", "moved-back", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "looks-added", "looks-removed", "flags-added", "flags-waved", "flags-removed", "moved-added", "moved-back", "outlines-added", "outlines-changed", "outlines-removed", "effects-added", "effects-changed", "effects-removed", "shadows-off", "shadows-on", "lines-shown", "physics-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define HOLES_MATERIAL "pictures_holes"
 #define SHADER_MATERIAL "pictures_shader"
@@ -397,9 +407,34 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
         case PICTURE_CHANGE_MOVED_BACK:
             material_number_set(MOVED_MATERIAL, "distance", 0.0f);
             return false;
-        case PICTURE_CHANGE_SHADOWS_OFF:
+        case PICTURE_CHANGE_OUTLINES_ADDED:
             material_number_set(MOVED_MATERIAL, "distance", 200.0f);
             box_remove(state);
+            game_world_outlines_place(&state->world, (Vector3){{{-97.0f, 67.0f, 67.0f}}}, -55.0f, 4.5f);
+            return true;
+        case PICTURE_CHANGE_OUTLINES_CHANGED:
+            material_number_set("outline_toon", "outline", 0.3f);
+            material_values_set("outline_toon", "outline_color", (const f32[]){0.0f, 0.5f, 0.1f}, 3);
+            material_number_set("outline_box", "thickness", 0.0f);
+            return false;
+        case PICTURE_CHANGE_OUTLINES_REMOVED:
+            material_number_set("outline_toon", "outline", 0.03f);
+            material_values_set("outline_toon", "outline_color", (const f32[]){0.0f, 0.0f, 0.0f}, 3);
+            material_number_set("outline_box", "thickness", 4.0f);
+            game_world_outlines_remove(&state->world);
+            return false;
+        case PICTURE_CHANGE_EFFECTS_ADDED:
+            game_world_picture_effects_set(&state->world, "picture_fog,picture_grade,picture_lens");
+            return true;
+        case PICTURE_CHANGE_EFFECTS_CHANGED:
+            material_number_set("picture_fog", "distance", 200.0f);
+            game_world_picture_effects_set(&state->world, "picture_ink,picture_fog,pictures_glow");
+            return true;
+        case PICTURE_CHANGE_EFFECTS_REMOVED:
+            material_number_set("picture_fog", "distance", 120.0f);
+            game_world_picture_effects_set(&state->world, "");
+            return false;
+        case PICTURE_CHANGE_SHADOWS_OFF:
             shadows_set(false);
             return false;
         case PICTURE_CHANGE_SHADOWS_ON:

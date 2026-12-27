@@ -7,6 +7,7 @@
 
 #include <core/ymemory.h>
 #include <core/yname.h>
+#include <resources/resource_types.h>
 #include <scene/scene_file.h>
 #include <scene/scene_tree.h>
 #include <systems/job_system.h>
@@ -247,6 +248,54 @@ static u8 sky(void) {
     return true;
 }
 
+static u8 picture_effects(void) {
+    MOCK_RENDER_SCENE* scene = mock_render_scene_create(true);
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    YWORLD* world = tree->world;
+    // They need no Transform, and come in the order that they ask for, or else as they were made.
+    const ENTITY_HANDLE last = yworld_spawn(world, &(COMPONENT_VALUE){tree->picture_effect, &(PICTURE_EFFECT_COMP){MOCK_MATERIAL, 5, true}}, 1);
+    const ENTITY_HANDLE first = yworld_spawn(world, &(COMPONENT_VALUE){tree->picture_effect, &(PICTURE_EFFECT_COMP){MOCK_MATERIAL_2, -1, true}}, 1);
+    expect_should_be(1, calls_of_update(tree, scene));
+    expect_to_be_true(strcmp(scene->effects, "gray;fur;") == 0);
+    expect_should_be(0, calls_of_update(tree, scene));
+    yworld_property_set(world, first, tree->picture_effect, yname_hash("order"), &(i32){5});
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->effects, "fur;gray;") == 0);
+    // Switched off, without a material, and with one that isn't there.
+    yworld_property_set(world, last, tree->picture_effect, yname_hash("is_active"), &(b8){false});
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->effects, "gray;") == 0);
+    yworld_property_set(world, last, tree->picture_effect, yname_hash("is_active"), &(b8){true});
+    yworld_property_set(world, first, tree->picture_effect, yname_hash("material"), &(ASSET_ID){99, 99});
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->effects, "fur;") == 0);
+    expect_should_be(0, calls_of_update(tree, scene));
+    yworld_despawn(world, first);
+    yworld_despawn(world, last);
+    expect_should_be(1, calls_of_update(tree, scene));
+    expect_to_be_true(!scene->effects[0]);
+
+    // More than there is room for: the first ones stay, also if they were made last.
+    for (i32 i = 0; i < 2 * PICTURE_EFFECTS_MAX; ++i) {
+        yworld_spawn(world, &(COMPONENT_VALUE){tree->picture_effect, &(PICTURE_EFFECT_COMP){i < PICTURE_EFFECTS_MAX ? MOCK_MATERIAL : MOCK_MATERIAL_2, -i, true}}, 1);
+    }
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->effects, "gray;gray;gray;gray;gray;gray;gray;gray;") == 0);
+    expect_should_be(0, calls_of_update(tree, scene));
+
+    // Another tree shows its own. Those stay when this one goes.
+    SCENE_TREE* other = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    yworld_spawn(other->world, &(COMPONENT_VALUE){other->picture_effect, &(PICTURE_EFFECT_COMP){MOCK_MATERIAL, 0, true}}, 1);
+    scene_tree_update(other);
+    scene_tree_destroy(tree);
+    expect_to_be_true(strcmp(scene->effects, "fur;") == 0);
+    scene_tree_destroy(other);
+    expect_to_be_true(!scene->effects[0]);
+    expect_should_be(0, scene->errors);
+    mock_render_scene_destroy(scene);
+    return true;
+}
+
 static u8 headless(void) {
     MOCK_RENDER_SCENE* scene = mock_render_scene_create(false);
     SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
@@ -359,6 +408,7 @@ void scene_sync_register_tests(void) {
     test_manager_register_test(meshes_that_fail, "Scene sync: meshes that can't be shown");
     test_manager_register_test(lights, "Scene sync: lights");
     test_manager_register_test(sky, "Scene sync: the sky");
+    test_manager_register_test(picture_effects, "Scene sync: effects over the whole picture");
     test_manager_register_test(headless, "Scene sync: without a GPU nothing is called");
     test_manager_register_test(two_trees, "Scene sync: two trees in one RENDER_SCENE");
     test_manager_register_test(parallel_sync_parity, "Scene sync: parallel scene_tree_update matches single-threaded");

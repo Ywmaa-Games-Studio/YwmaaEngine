@@ -483,6 +483,8 @@ YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
  * window's have none of, and by generation, which they count up for every depth attachment they create.
  */
 void renderer_depth_texture_copy(TEXTURE* copy, const TEXTURE* depth, u32 id);
+/** @brief What the passes of authors over the whole picture are drawn in (renderer/picture_effects.h). Makes it on first use, 0 if that fails. */
+RENDERPASS* renderer_picture_pass_get(b8 is_light_stage);
 /** @brief Before creating a texture that is drawn per eye: gives it a layer for each eye in XR, and none otherwise. */
 void renderer_eye_layers_set(TEXTURE* texture);
 

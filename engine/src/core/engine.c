@@ -787,6 +787,7 @@ void post_render_shutdown(void) {
     file_watch_stop();
     platform_process_stop_all();
     picked_stop();
+    renderer_device_wait_idle();  // Shaders are destroyed before the renderer, and the last frame may still use them.
     systems_manager_shutdown(&engine_state->sys_manager_state);
 
     // What was made before the systems. The memory system is last, and reports what is left.
@@ -1078,6 +1079,8 @@ b8 engine_character_course_get(void) {
 
 static b8 look_demo_enabled = false;
 static b8 flag_demo_enabled = false;
+static b8 outline_demo_enabled = false;
+static char picture_demo[256] = "";
 static E_MATERIAL_LOOK material_look = MATERIAL_LOOK_OF_SHADER;
 
 void engine_look_demo_set(b8 enabled) {
@@ -1104,6 +1107,22 @@ void engine_flag_demo_set(b8 enabled) {
 
 b8 engine_flag_demo_get(void) {
     return flag_demo_enabled;
+}
+
+void engine_outline_demo_set(b8 enabled) {
+    outline_demo_enabled = enabled;
+}
+
+b8 engine_outline_demo_get(void) {
+    return outline_demo_enabled;
+}
+
+void engine_picture_demo_set(const char* materials) {
+    string_ncopy(picture_demo, materials, sizeof(picture_demo) - 1);
+}
+
+const char* engine_picture_demo_get(void) {
+    return picture_demo;
 }
 
 b8 engine_material_look_set(const char* name) {

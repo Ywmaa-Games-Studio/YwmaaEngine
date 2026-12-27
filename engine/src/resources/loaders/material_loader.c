@@ -31,7 +31,8 @@ MATERIAL_CONFIG material_config_default(void) {
         .emissive_strength = 1.0f,
         .normal_scale = 1.0f,
         .occlusion = 1.0f,
-        .alpha_cutoff = 0.5f};
+        .alpha_cutoff = 0.5f,
+        .outline = -1.0f};
 }
 
 // Without these, a texture alone would change nothing.
@@ -154,7 +155,7 @@ static b8 numbers_collect(const YTEXT_VALUE* value, f64* numbers, u32* count) {
 
 // Everything that the engine doesn't know is for the material's own shader. That says whether it fits.
 static void custom_values_read(YTEXT* text, const char* path, MATERIAL_CONFIG* config) {
-    static const char* const engine_keys[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided"};
+    static const char* const engine_keys[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided", "outline", "outline_color"};
     const YTEXT_TABLE* root = ytext_root(text);
     if (root->count == 0) return;
     config->custom_values = yallocate_aligned(root->count * sizeof(MATERIAL_CUSTOM_VALUE), 8, MEMORY_TAG_MATERIAL_INSTANCE);
@@ -201,7 +202,7 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
     const YTEXT_TABLE* root = ytext_root(text);
 
     static const char* const known_keys[] = {"id", "shader", "light", "albedo", "metallic", "roughness", "roughness_range", "normal_scale", "occlusion",
-                                             "emissive", "emissive_strength", "alpha", "alpha_cutoff", "double_sided"};
+                                             "emissive", "emissive_strength", "alpha", "alpha_cutoff", "double_sided", "outline", "outline_color"};
     shader_read(text, path, config);
     const b8 is_custom = material_config_is_custom(config);
     if (is_custom) custom_values_read(text, path, config);
@@ -227,6 +228,16 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
     }
     config->alpha_cutoff = (f32)ytext_get_f64(root, "alpha_cutoff", config->alpha_cutoff);
     config->double_sided = ytext_get_b8(root, "double_sided", config->double_sided);
+    if (ytext_get(root, "outline")) config->outline = YCLAMP((f32)ytext_get_f64(root, "outline", 0.0), 0.0f, 1e6f);
+    // As the numbers of albedo, it may have an alpha, which means nothing.
+    f32 outline_color[4];
+    const YTEXT_VALUE* color = ytext_get(root, "outline_color");
+    config->has_outline_color = color && (ytext_get_f32s(root, "outline_color", outline_color, 3) || ytext_get_f32s(root, "outline_color", outline_color, 4));
+    if (config->has_outline_color) {
+        ycopy_memory(config->outline_color.elements, outline_color, sizeof(config->outline_color));
+    } else if (color) {
+        PRINT_WARNING("'%s': outline_color has to be a list of 3 numbers.", path);
+    }
     const char* look = ytext_get_string(root, "light", "");
     config->look = material_look_find(look);
     if (config->look == MATERIAL_LOOK_OF_SHADER && ytext_get(root, "light")) PRINT_WARNING("'%s': light can be pbr, toon, blinn_phong or unlit, not '%s'.", path, look);
@@ -238,6 +249,7 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
         is_alpha_known = true;
     }
     if (!is_alpha_known) PRINT_WARNING("'%s': alpha can be opaque, cutout or blend, not '%s'.", path, alpha);
+    if (config->alpha == MATERIAL_ALPHA_BLEND && config->outline > 0.0f) PRINT_WARNING("'%s': materials that are see-through (blend) have no outline.", path);
     ytext_destroy(text);
     return true;
 }
@@ -272,6 +284,8 @@ b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
     if (config->look != MATERIAL_LOOK_OF_SHADER) ytext_set_string(text, root, "light", material_look_name(config->look));
     if (config->alpha != defaults.alpha) ytext_set_string(text, root, "alpha", alpha_names[config->alpha]);
     if (config->double_sided) ytext_set_b8(text, root, "double_sided", true);
+    if (config->outline >= 0.0f) ytext_set_f32(text, root, "outline", config->outline);
+    if (config->has_outline_color) ytext_set_f32s(text, root, "outline_color", config->outline_color.elements, 3);
     for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
         if (config->map_names[i][0]) ytext_set_string(text, root, map_keys[i], config->map_names[i]);
     }

@@ -1,0 +1,9 @@
+!version = 1
+id = "58b16d5d-d6d6-4643-93de-9a9d2493c73d"
+# For --picture-demo: fog, before the bloom.
+shader = @ext(1)
+color = [0.25, 0.3, 0.36]
+distance = 120.0
+
+[ext_resource]
+1 = { id = "f500ed35-93e5-47bf-b251-7781031cab2d", path = "res://shaders/fog.y_picture.wgsl" }

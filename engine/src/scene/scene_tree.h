@@ -47,6 +47,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID point_light;
     COMPONENT_ID camera;
     COMPONENT_ID sky;
+    COMPONENT_ID picture_effect;
     COMPONENT_ID mesh_materials;
     /** @brief A sparse tag for entities whose components changed since the last update. */
     COMPONENT_ID dirty;

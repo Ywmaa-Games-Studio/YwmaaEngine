@@ -13,6 +13,7 @@ New here? Start with the [guide](../README.md).
 - [PointLight](components/PointLight.md): Shines in all directions from where the entity is, like a lamp.
 - [Camera](components/Camera.md): What the player sees.
 - [Sky](components/Sky.md): What is behind everything, and the light that comes from it.
+- [PictureEffect](components/PictureEffect.md): Changes the whole picture, such as fog or everything in gray, with a material whose shader has a picture().
 - [MeshMaterials](components/MeshMaterials.md): Other materials for single parts of the entity's MeshInstance.
 - [RigidBody](components/RigidBody.md): Makes the entity fall, push and be pushed while the game runs.
 - [Collider](components/Collider.md): The shape that others bump into.

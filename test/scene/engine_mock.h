@@ -9,6 +9,7 @@
 
 #define MOCK_MODEL ((ASSET_ID){1, 1})          // res://models/fox.glb
 #define MOCK_MODEL_PART ((ASSET_ID){2, 1})     // A mesh in it.
+#define MOCK_MATERIAL_2 ((ASSET_ID){3, 2})     // res://materials/gray.y_material
 #define MOCK_MATERIAL ((ASSET_ID){3, 1})       // res://materials/fur.y_material
 #define MOCK_SKY ((ASSET_ID){4, 1})            // res://skies/clouds.y_sky
 #define MOCK_SKY_2 ((ASSET_ID){5, 1})          // res://skies/night.y_sky
@@ -47,6 +48,8 @@ typedef struct RENDER_SCENE {
     Vector4 sun_direction;
     char sky[32];  // "": none.
     u32 sky_generation;
+    char effects[128];  // "fur;gray;"
+    u32 effects_generation;
 } MOCK_RENDER_SCENE;
 
 MOCK_RENDER_SCENE* mock_render_scene_create(b8 has_gpu);

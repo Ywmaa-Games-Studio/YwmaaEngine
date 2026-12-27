@@ -1,0 +1,8 @@
+!version = 1
+id = "b7a489a4-ede8-47c6-a9dc-bffb5d71a6c5"
+# For the test pictures.
+shader = @ext(1)
+strength = 4.0
+
+[ext_resource]
+1 = { id = "d5fd742a-7c35-46a3-b2a8-b615939bf905", path = "res://shaders/_glow.y_picture.wgsl" }

@@ -20,7 +20,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
   └── WebGPU: web and compatibility (wgpu-native on desktop and Android)
 ```
 
-**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → ambient occlusion (half size, if on) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once for both eyes: images have a layer per eye, and Vulkan multiview draws into both (`view_index` in the shaders, `MULTIVIEW` variants). An object is drawn if one of the eyes can see it.
+**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → ambient occlusion (half size, if on) → effects of authors for light, if any → bloom (quarter size) → tonemapping, effects for the finished picture, if any, and UI (one pass; each further effect is one more) → picking, if the pointer moved. In VR all of this runs once for both eyes: images have a layer per eye, and Vulkan multiview draws into both (`view_index` in the shaders, `MULTIVIEW` variants). An object is drawn if one of the eyes can see it.
 
 ## Constraints
 
@@ -40,6 +40,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/renderer_frontend.c` | Frame, render graph setup, bloom, tonemapping, culling choice, VR eyes |
 | `engine/src/renderer/render_graph.c` | Pass order, barriers, transient images |
 | `engine/src/renderer/ambient_occlusion.c` | Ambient occlusion: its two passes and images |
+| `engine/src/renderer/picture_effects.c`, `assets/shaders/picture.wgsl` | Effects of authors over the whole picture: which are drawn when, and their images |
 | `engine/src/renderer/render_scene.c`, `render_objects.c` | Scene handles, list of objects with revision numbers |
 | `engine/src/renderer/views/render_view_world.c` | World and shadow drawing, object uploads, GPU culling |
 | `engine/src/renderer/shadow_map.c` | Cascade sizes, matrices and culling planes, and which cascades are out of date (`SHADOW_CACHE`) |
@@ -53,7 +54,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
 | `vulkan_renderer/src/renderer/vulkan/` | `vulkan_backend.c`, `vulkan_mdi.c` (multi-draw), `vulkan_upload.c`, `vulkan_timing.c` (GPU times), `vulkan_xr.c` (VR) |
 | `webgpu_renderer/src/renderer/webgpu/webgpu_backend.c` | WebGPU backend |
-| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT` and `MOVES` (the material has a `vertex()`), and the world also `DOUBLE_SIDED`. An author's file goes in at the `// @material` line |
+| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT` and `MOVES` (the material has a `vertex()`), and the world also `DOUBLE_SIDED` and `OUTLINE`. An author's file goes in at the `// @material` line |
 | `assets/shaders/material_common.wgsl`, `builtin.y_shader.wgsl` | What an author's functions can use, and the built-in material |
 | `assets/shaders/light_*.wgsl` | The ready-made looks: how light falls on a material |
 | `builtin.cull.compute.wgsl`, `builtin.cull_pack.compute.wgsl` | GPU culling: what is visible, then one list of draws per pipeline |
@@ -107,6 +108,8 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--look-demo` adds a duck with each look beside the building and starts in front of them. `--look=toon` (or `blinn_phong`, `unlit`) gives that look to all materials with the built-in shader that don't choose one, for measuring. On Android: `--es look_demo 1` and `--es look toon`.
 - `--flag-demo` puts two waving flags with their shadows in front of the start position. On Android: `--es flag_demo 1`.
+- `--outline-demo` puts four objects with outlines in front of the start position: something round, a box with a shader's own outline, and flags with and without holes. On Android: `--es outline_demo 1`.
+- `--picture-demo` adds three effects over the whole picture to any scene, also together with other demos. `--picture-demo=picture_fog,picture_ink` takes the materials that are named, in that order. On Android: `--es picture_demo 1`, or the names.
 - `--clear-shader-cache` starts as if for the first time: all shaders are made again. On Android: `--es clear_shader_cache 1`. `[PERF] start` has the time until the first frame, and `[PERF] shaders` how many were made and loaded, about 2 seconds after the last one. Drivers keep shaders of their own too; on NVIDIA, `__GL_SHADER_DISK_CACHE=0` turns that off.
 - `gpu_ms` in the `[PERF]` line is of the last frame only and jumps by 15% when the GPU has little to do. Compare several runs.
 - `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are made by the asset cooker in `.ywmaa/cache/assets`, which can be deleted. Builds with `-Druntime-importers=false` have only those, so this shows no textures there.
@@ -126,16 +129,12 @@ Each step should fit in one session. Finished steps are removed, and the others 
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
-- **Its steps 1 to 5 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)); then shaders by authors with `fragment()` ([history](renderer-history.md#custom-fragment)); then looks: realistic, toon, Blinn-Phong, unlit and an author's own ([history](renderer-history.md#light-and-ambient)); then `vertex()`, and shaders that are kept for the next start ([history](renderer-history.md#vertex-and-kept-shaders)).
-- **Still to measure and look at on the phone and the Quest,** because neither was ready when step 5 was built (2026-12-27; the Quest waited for its power button). The builds for both pass.
-  - **Sponza, old and new in turns:** `686f6b0` against the commit of step 5, as under [Benchmark](#build-test-benchmark), the phone also with `--es renderer WEBGPU`. It must not be slower. On the PC it isn't.
-  - **The start:** once with `--es clear_shader_cache 1`, then without. `[PERF] shaders` has to say `made=0` the second time, and `[PERF] start` tells the time.
-  - **The flags,** `--es flag_demo 1 --es load_scene 1`: they wave without tearing at the edges, their shadows on the wall move with them and have the same holes, both eyes show the same, and nothing disappears at the edge of the view when the head turns.
-- **Next is its step 6: outlines and looks for the whole picture.** Outlines per material, such as for toon, and an author's own full-screen passes.
-- **To decide first:** how outlines are drawn (the mesh once more, a bit larger and from behind, or found in the depth and normals of the finished picture), and where an author's full-screen passes go: before or after bloom and tonemapping, and in which order.
-- **Watch out:** a second draw per object costs phones and headsets the most; an outline that is made larger in `vertex()` also has to be known to culling (`@move_max`); a full-screen pass that reads neighboring pixels can't stay in tile memory.
-- **Files:** `material_shader.c`, `material_shader_system.c`, `render_view_world.c`, `renderer_frontend.c`, `render_graph.c`, `tonemap.wgsl`.
-- **Done when:** a toon object has an outline that follows its `vertex()`, and an author's pass changes the whole picture, on both backends and in VR, and Sponza without them is not slower.
+- **Its steps 1 to 6 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)); then shaders by authors with `fragment()` ([history](renderer-history.md#custom-fragment)); then looks: realistic, toon, Blinn-Phong, unlit and an author's own ([history](renderer-history.md#light-and-ambient)); then `vertex()`, and shaders that are kept for the next start ([history](renderer-history.md#vertex-and-kept-shaders)); then outlines and effects over the whole picture ([history](renderer-history.md#outlines-and-effects-over-the-whole-picture)).
+- **Its step 7, the node editor, comes with the [editor](roadmap-editor.md).** Nothing else of the proposal is left here.
+- **Small things that remain:**
+  - **Outline directions in the asset cooker:** they are calculated for every model that loads, which takes the phone 0.5 s of its loading threads for Sponza. Needs a new version of cooked models, so do it together with the next change to them.
+  - **The images of effects** stay in memory after the effects are gone. A window's size each, so it only matters on small devices.
+  - **To look at with the head moving,** in the headset: the outlines and flags at the edge of the view.
 
 ### 6. Compressed textures: size of Android apps
 Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)). `-Druntime-importers=false` leaves the images out: 231 instead of 445 MB for the testbed ([history](assets-history.md#step-3-part-2-cooked-textures-memory-footprints-and-builds-without-importers-2026-12-26)).
@@ -219,13 +218,12 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 **Sky, fog and weather**
 - Sky from an HDR panorama **(G)**, and a calculated sky that follows the sun **(G)**. Only cubemap pictures work today
 - Updating the sky's light while the game runs **(G)**; it is baked on the CPU when a sky loads
-- Distance and height fog **(G)**, volumetric fog with light shafts **(G)**, clouds
+- Distance and height fog **(G)** as a setting; the example `fog.y_picture.wgsl` only knows the distance. Also volumetric fog with light shafts **(G)**, clouds
 
 **Materials**
 - Node editor for shaders **(G)**; the UI already has a node graph widget
 - Depth from textures (parallax) **(G)**, detail textures **(G)**, projection from three sides (triplanar) **(G)**, vertex colors **(G)**
 - Clear coat, anisotropic highlights, skin (subsurface), glass with refraction **(G)**
-- Outlines and own full-screen looks (step 6 of the [materials proposal](materials-proposal.md#steps))
 - Fading objects by distance, with dithering **(G)**
 - Fewer sparkles on shiny bumpy surfaces (roughness limiter) **(G)**
 - Texture filter and repeat set per material **(G)**
@@ -247,7 +245,6 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Color grading with a lookup texture **(G)**, brightness, contrast and saturation **(G)**
 - AgX tonemapping **(G)**, and dithering against visible color steps **(G)**
 - HDR displays **(G)**
-- Custom full-screen effects written by the game **(G)**
 
 **Smooth edges and resolution**
 - MSAA **(G)**, which is cheap on phones and usual in VR. Compare it with FXAA there
@@ -327,5 +324,4 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 
 - `vulkan_renderer_texture_read_data` takes the image from an undefined layout, so a driver may throw its content away before it is copied. Found by reading the code on 2026-12-27, not seen: nothing calls it. To fix with step 9 of the [2D renderer](roadmap-2d.md).
 - `vkQueueSubmit` failed once while loading on the phone. An experiment that removed an upload barrier was on. Not seen again in about 50 runs; failed calls now print their error code.
-- When the testbed closes after the picture tests, validation says that one or two pipelines are destroyed while a command buffer still uses them (`VUID-vkDestroyPipeline-pipeline-00765`; with `--vulkan-legacy` also a framebuffer and a render pass). Seen on 2026-12-27 in all Vulkan modes and in VR; nothing visible comes of it.
 - One of six RTX 3070 runs took 4.5 instead of 1.4–1.7 ms per frame. The cause is unknown.

@@ -1,0 +1,8 @@
+!version = 1
+id = "fc0bb046-448e-42c0-adf8-7668f47ef948"
+# For --picture-demo: warm and pale colors.
+shader = @ext(1)
+saturation = 0.5
+
+[ext_resource]
+1 = { id = "d23639bb-2b75-4edc-a0a4-8864709772a4", path = "res://shaders/grade.y_picture.wgsl" }

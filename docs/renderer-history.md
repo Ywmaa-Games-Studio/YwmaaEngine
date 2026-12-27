@@ -1141,4 +1141,54 @@ Sponza on the PC, old and new in turns, without a screen (Xvfb). It limits frame
 | WebGPU, 3 runs each | 1.77 | 1.71 |
 
 - **No difference that matters:** single runs of the same version differ by up to 0.35 ms, more than old and new do.
-- **The phone and the Quest weren't measured,** see the [roadmap](roadmap-renderer.md#4-materials-and-custom-shaders).
+- **The phone and the Quest** were measured together with step 6, [below](#outlines-and-effects-over-the-whole-picture). Neither got slower.
+
+### Outlines and effects over the whole picture
+
+Step 6 of the [materials proposal](materials-proposal.md#steps) (2026-12-27). What authors write is described there.
+
+**Outlines**
+
+- **The mesh is drawn once more, larger and from behind** (shader variant `OUTLINE`). Only objects with an outline are drawn twice; with multi-draw they are one more call per shader. The width is in meters.
+- **Each vertex has a direction for it,** calculated from all triangles that meet at its place, because the normals of a box or a cloth would tear the outline apart at the edges. It is made while a model loads, for all models, so any material can get an outline at any time. Sponza's 224,806 vertices take 80 ms on the PC, 127 ms on the Quest and 535 ms on the phone, spread over the loading threads. Doing that in the asset cooker would save it, but needs a new version of cooked models.
+- **It follows `vertex()`, skinning and holes.** Around a hole, the outline's pixels look whether something solid is near. The box for culling grows by `@move_max` and the outline.
+- **Limits:** `blend` has none. A sheet without a back needs `double_sided`. In sharp corners it is at most twice as wide.
+- **The flag's tangent was wrong** in the example from step 5 and is corrected. Its picture didn't change visibly.
+
+**Effects over the whole picture** (`picture_effects.h`)
+
+- **The order:** world → `light` effects → bloom → tonemapping and FXAA → `display` effects → UI. Within a stage, the component's number decides.
+- **The first `display` effect that only needs its own pixel is a part of the tonemapping shader.** The last one is drawn into the window together with the UI, unless it reads the depth. All others need an image, two per stage at most, which are made when they are first used and stay until the renderer ends.
+- **Ambient occlusion** is applied before the first `light` effect instead of in tonemapping, so that fog lies over it.
+- **The world's depth is only kept if an effect reads it.** Phones otherwise throw it away.
+- **Colors of `display` are the same everywhere,** also on headsets, whose images the GPU converts itself.
+- **Camera textures have them too,** as the editor's Viewport shows. Lines and gizmos there stay on top.
+- **At most 8 at a time.** While a shader is missing or broken, its effect is left out.
+- **Also fixed:** at the end of the program, shaders were destroyed without waiting for the GPU, which Vulkan's validation reported.
+
+**Checked:** pictures of outlines, and of effects of both stages, in all five modes, also in VR; older ones are all the same in Release and Debug. The demos in Brave, the editor on both backends, and on the Quest, where both eyes show the same. `--outline-demo` and `--picture-demo` show them, on Android with extras of the same names (`outline_demo`, `picture_demo`).
+
+**Sponza without outlines and effects,** in turns. GPU time per frame in ms, averaged over about 256 frames with a temporary change in all versions; in brackets the frame's p50. "Before step 5" is `686f6b0`, "before" is main with step 5:
+
+| | Before step 5 | Before | Outlines and effects |
+| --- | ---: | ---: | ---: |
+| PC, Vulkan (8 and 11 runs) | | 2.44 | 2.47 |
+| PC, WebGPU (2 runs each) | | 2.39 | 2.38 |
+| Phone, Vulkan (6 runs each) | 21.4 (21.9) | 21.4 (21.8) | 20.7 (21.5) |
+| Phone, WebGPU (2 runs each) | 20.5 (23.6) | 20.5 (23.8) | 20.0 (23.5) |
+| Quest 3S (5, 6 and 6 runs) | 12.8 (13.9) | 12.6 (13.9) | 12.6 (13.8) |
+
+- **Nothing got slower.** On the PC, runs of the same version differ by up to 0.13 ms. Single draws on the PC (2 runs each) are the same within that, too.
+- **The Quest reached its 72 FPS here,** so its frame time says nothing; compare the GPU time.
+
+**What they cost** in Sponza, GPU ms per frame more than without:
+
+| | PC | Phone | Quest 3S |
+| --- | ---: | ---: | ---: |
+| Outlines around everything (262,000 triangles) | 0.1 to 0.2 | 0.9 | 1.6 |
+| `grade`, a part of tonemapping | 0 | 0.3 | 0.1 |
+| `lens`, a pass of its own that reads the picture three times | 0.15 | 0.7 | 0.6 |
+| `fog`, for light, with depth | 0.3 | 1.4 | 1.6 |
+| All three | 0.4 | 2.5 | not measured |
+
+**Kept shaders, step 5's open numbers:** the phone's first frame comes after 0.69 s with an empty cache and 0.35 s with a filled one (2 runs each), where pipelines take 493 instead of 3 ms. On the Quest pipelines take 432 instead of 4 ms. Both make no SPIR-V in the second start.

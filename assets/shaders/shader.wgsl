@@ -3,7 +3,8 @@
 // How a surface looks, and how light falls on it, comes from its material's own file and from light_*.wgsl. The engine puts
 // them in at "@material" (material_shader.h).
 // MOVES: the material has a vertex(), which the engine's material_move() calls.
-// Variants for some materials only: CUTOUT throws pixels away, DOUBLE_SIDED is also drawn from behind.
+// Variants for some materials only: CUTOUT throws pixels away, DOUBLE_SIDED is also drawn from behind. OUTLINE draws the outline
+// instead of the object: the same mesh, larger and seen from inside, so that it only shows around the object.
 // MULTIVIEW, here and in other shaders: both XR eyes are drawn at once, and view_index says which one it is.
 
 // Materials can sample in branches. That is only right if all pixels of a draw take the same one, which not every compiler sees.
@@ -33,6 +34,10 @@ struct VertexOutput {
     @location(7) view_depth: f32,
 #ifdef MDI
     @location(8) @interpolate(flat) material: u32,
+#endif
+#ifdef OUTLINE
+    // Where the vertex is without the outline.
+    @location(9) surface_position: vec3f,
 #endif
 };
 
@@ -361,6 +366,97 @@ fn shade(material: surface, values: material_values, view_direction: vec3f, ambi
     return clamp(total + material.emissive, vec3f(0.0), vec3f(65000.0));
 }
 
+#ifdef OUTLINE
+//START Outlines
+// The inside of a larger mesh isn't seen where the surface can be seen through or ends. There all of it is drawn, behind the
+// object.
+#ifdef CUTOUT
+const OUTLINE_IS_BEHIND = true;
+#else
+#ifdef DOUBLE_SIDED
+const OUTLINE_IS_BEHIND = true;
+#else
+const OUTLINE_IS_BEHIND = false;
+#endif
+#endif
+
+// The rotation, without what a scale does to it.
+fn unit_columns(m: mat4x4<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(m[0].xyz / max(length(m[0].xyz), 1e-10), m[1].xyz / max(length(m[1].xyz), 1e-10), m[2].xyz / max(length(m[2].xyz), 1e-10));
+}
+
+// Tangent, bitangent and normal, at right angles.
+fn surface_axes(normal: vec3f, tangent: vec3f) -> mat3x3<f32> {
+    let along = tangent - normal * dot(tangent, normal);
+    let unit = select(vec3f(0.0), along / max(length(along), 1e-10), dot(along, along) > 1e-12);
+    return mat3x3<f32>(unit, cross(normal, unit), normal);
+}
+
+// Which way the outline goes from a vertex, 1 to 2 long, in the vertex's axes: geometry_outline_ways_write() says how the lengths
+// of the normal and the tangent tell it.
+fn outline_way(normal: vec3f, tangent: vec3f) -> vec3f {
+    let lengths = vec2f(length(normal), length(tangent));
+    if (min(lengths.x, lengths.y) < 0.4) {
+        return vec3f(0.0, 0.0, 1.0);
+    }
+    let steps = floor(log2(lengths * 2.0) * 0.5 + 0.1);
+    let at = (lengths * exp2(-2.0 * steps) - 1.0) * 2.0;
+    var way = vec3f(at, 1.0 - abs(at.x) - abs(at.y));
+    if (way.z < 0.0) {
+        way = vec3f((1.0 - abs(at.yx)) * select(vec2f(-1.0), vec2f(1.0), at >= vec2f(0.0)), way.z);
+    }
+    return normalize(way) * (1.0 + (steps.x + 4.0 * steps.y) / 15.0);
+}
+
+// Where all of it is drawn, it goes to the side of the surface that is away from the eye. So it can't cover the object, however
+// steep that is, and still goes past the ends of the surface.
+fn outline_way_behind(way: vec3f, normal: vec3f, to_eye: vec3f) -> vec3f {
+    let part = dot(way, normal);
+    return way - normal * (part + select(-1.0, 1.0, dot(normal, to_eye) > 0.0) * abs(part));
+}
+
+#ifdef CUTOUT
+fn alpha_at(in: surface_input, values: material_values, uv: vec2f) -> f32 {
+    var place = in;
+    place.uv = uv;
+    var material = surface(vec3f(1.0), 1.0, normal_or_up(in.normal), 0.0, 1.0, vec3f(0.0), 1.0);
+    fragment(place, values, &material);
+    return material.alpha;
+}
+
+// Whether the surface has something solid at most as far away as the outline is wide. surface_position is the place on the
+// surface that has this uv, but in the larger mesh it is somewhere else.
+fn is_near_solid(in: surface_input, values: material_values, surface_position: vec3f, width: f32) -> bool {
+    let a = dpdx(surface_position);
+    let b = dpdy(surface_position);
+    let uv_a = dpdx(in.uv);
+    let uv_b = dpdy(in.uv);
+    let square = vec3f(dot(a, a), dot(a, b), dot(b, b));
+    let area = square.x * square.z - square.y * square.y;
+    let inverse = select(vec3f(0.0), vec3f(square.z, -square.y, square.x) / max(area, 1e-30), area > 1e-6 * square.x * square.z);
+    // From here along the view to the surface.
+    let normal = cross(a, b);
+    let away = in.world_position - surface_position;
+    let slope = dot(in.view_direction, normal);
+    let along = select(0.0, dot(away, normal) / slope, abs(slope) > 0.05 * length(normal));
+    let shift = away - in.view_direction * along;
+    let first = normal_or_up(a);
+    let second = normal_or_up(b - first * dot(first, b));
+
+    var most = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let angle = f32(i) * 0.78539816;
+        let way = shift + select((first * cos(angle) + second * sin(angle)) * width, vec3f(0.0), i == 8);
+        let parts = vec2f(dot(way, a), dot(way, b));
+        let uv = in.uv + uv_a * dot(inverse.xy, parts) + uv_b * dot(inverse.yz, parts);
+        most = max(most, alpha_at(in, values, uv));
+    }
+    return most >= values.material_alpha_cutoff;
+}
+#endif
+//END Outlines
+#endif
+
 @vertex
 #ifdef MDI
 fn vs_main(in: VertexInput, @builtin(instance_index) draw_id: u32) -> VertexOutput {
@@ -417,6 +513,28 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 	out.tangent = normalize(m3_model * in.tangent);
 #endif
 
+#ifdef OUTLINE
+#ifdef MDI
+    let outline_values = material_load(out.material);
+#else
+    let outline_values = material_load();
+#endif
+    let width = material_outline().w;
+    let turned = unit_columns(model);
+    var way = turned * (surface_axes(normal_or_up(in.normal), normal_or(in.tangent, vec3f(1.0, 0.0, 0.0))) * outline_way(in.normal, in.tangent));
+#ifdef MOVES
+    // It turns with the normal that vertex() gave.
+    let still = surface_axes(normal_or_up(turned * in.normal), normal_or(turned * in.tangent, vec3f(1.0, 0.0, 0.0)));
+    way = surface_axes(out.normal, out.tangent) * (way * still);
+#endif
+    out.surface_position = out.frag_position;
+    if (OUTLINE_IS_BEHIND) {
+        way = outline_way_behind(way, normal_or_up(out.normal), view_position - out.frag_position);
+    }
+    out.frag_position += way * width;
+    out.position = projection * view * vec4f(out.frag_position, 1.0);
+#endif
+
 	out.ambient = global_ubo.ambient_color;
     out.view_position = view_position;
     out.view_depth = -(view * vec4f(out.frag_position, 1.0)).z;
@@ -442,6 +560,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let is_front_side = true;
 #endif
     let input = surface_input(in.tex_coord, in.frag_position, in.normal, in.tangent, in.color, view_direction, is_front_side, global_ubo.time);
+#ifdef OUTLINE
+#ifdef CUTOUT
+    if (!is_near_solid(input, values, in.surface_position, material_outline().w)) {
+        discard;
+    }
+#endif
+    // As on the screen, which is also how the picture is kept.
+    return vec4f(clamp(material_outline_color(input, values), vec3f(0.0), vec3f(65000.0)), 1.0);
+#else
     var material = surface(vec3f(1.0), 1.0, normal_or_up(in.normal), 0.0, 1.0, vec3f(0.0), 1.0);
     fragment(input, values, &material);
 
@@ -490,4 +617,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
 
     return color;
+#endif
 }

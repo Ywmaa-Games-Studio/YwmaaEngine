@@ -23,6 +23,8 @@ typedef struct GAME_WORLD {
     ENTITY_HANDLE looks;
     CHARACTER_COURSE course;
     ENTITY_HANDLE flags;
+    ENTITY_HANDLE outlines;
+    ENTITY_HANDLE picture_effects;
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
     SCENE_AUDIO* audio;
 } GAME_WORLD;
@@ -71,3 +73,13 @@ void game_world_looks_remove(GAME_WORLD* world);
  */
 void game_world_flags_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale);
 void game_world_flags_remove(GAME_WORLD* world);
+
+/**
+ * @brief Outlines, from the left: around something round, something with hard edges, a cloth that waves, and one with holes.
+ * @param position The middle of the floor.
+ */
+void game_world_outlines_place(GAME_WORLD* world, Vector3 position, f32 yaw_deg, f32 scale);
+void game_world_outlines_remove(GAME_WORLD* world);
+
+/** @brief Effects over the whole picture, in place of those from here before. @param materials Names with commas in between, in their order. */
+void game_world_picture_effects_set(GAME_WORLD* world, const char* materials);

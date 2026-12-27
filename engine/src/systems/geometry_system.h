@@ -58,7 +58,9 @@ YAPI void geometry_system_config_dispose(GEOMETRY_CONFIG* config);
 YAPI void geometry_system_config_dispose_later(GEOMETRY_CONFIG* config);
 
 /**
- * @brief Fills config->analysis from its vertices and indices. Safe to call from a job thread.
+ * @brief Fills config->analysis from its vertices and indices, and gives the vertices what outlines need, see
+ * geometry_outline_ways_write(). geometry_system_create() does it for geometries that weren't analyzed. Safe to call from a
+ * job thread.
  */
 YAPI void geometry_config_analyze(GEOMETRY_CONFIG* config);
 

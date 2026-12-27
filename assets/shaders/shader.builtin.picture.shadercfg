@@ -1,0 +1,19 @@
+# shader config file: an author's pass over the whole picture. Its depth buffer, values and textures are added to the uniforms
+version=1.0
+name=shader.builtin.picture
+renderpass=renderpass.builtin.picture
+stages=vertex,fragment
+vulkan_stagefiles=shaders/picture.wgsl,shaders/picture.wgsl
+webgpu_stagefiles=shaders/picture.wgsl,shaders/picture.wgsl
+depth_test=0
+depth_write=0
+cull_mode=none
+
+attribute=vec2,in_position
+attribute=vec2,in_texcoord
+
+uniform=vec4,0,depth_params
+uniform=vec4,0,frame
+uniform=vec4,1,pass_params
+uniform=samp,1,source_texture
+uniform=samp,1,occlusion_texture

@@ -25,6 +25,9 @@ extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_look_demo_set(enabled: bool) void;
 extern fn engine_character_course_set(enabled: bool) void;
 extern fn engine_flag_demo_set(enabled: bool) void;
+extern fn engine_outline_demo_set(enabled: bool) void;
+extern fn engine_picture_demo_set(materials: [*:0]const u8) void;
+const picture_demo_materials = "picture_fog,picture_grade,picture_lens";
 extern fn engine_shader_cache_clear_set(enabled: bool) void;
 extern fn engine_material_look_set(name: [*:0]const u8) bool;
 extern fn engine_light_stress_set(count: u32) void;
@@ -84,7 +87,7 @@ fn android_main(app: *anyopaque) callconv(.c) void {
 
     // Same as --renderer on desktop, passed as an Intent extra: adb shell am start ... --es renderer WEBGPU
     var backend: RendererBackend = .VULKAN;
-    var value_buffer: [32]u8 = undefined;
+    var value_buffer: [256]u8 = undefined;
     if (platform_android_get_launch_extra("renderer", &value_buffer, value_buffer.len)) {
         const value = std.mem.sliceTo(&value_buffer, 0);
         backend = std.meta.stringToEnum(RendererBackend, value) orelse .VULKAN;
@@ -118,6 +121,14 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("flag_demo")) {
         engine_flag_demo_set(true);
+    }
+    if (android_extra_bool("outline_demo")) {
+        engine_outline_demo_set(true);
+    }
+    // 1, or the names of materials.
+    if (platform_android_get_launch_extra("picture_demo", &value_buffer, value_buffer.len)) {
+        const names = std.mem.sliceTo(&value_buffer, 0);
+        if (std.mem.eql(u8, names, "1")) engine_picture_demo_set(picture_demo_materials) else if (!std.mem.eql(u8, names, "0")) engine_picture_demo_set(@ptrCast(&value_buffer));
     }
     if (android_extra_bool("clear_shader_cache")) {
         engine_shader_cache_clear_set(true);
@@ -347,6 +358,13 @@ pub fn main(init: std.process.Init) !void {
             engine_look_demo_set(true);
         } else if (std.mem.eql(u8, arg, "--flag-demo")) {
             engine_flag_demo_set(true);
+        } else if (std.mem.eql(u8, arg, "--outline-demo")) {
+            engine_outline_demo_set(true);
+        } else if (std.mem.eql(u8, arg, "--picture-demo")) {
+            engine_picture_demo_set(picture_demo_materials);
+        } else if (std.mem.startsWith(u8, arg, "--picture-demo=")) {
+            // The names of materials, with commas in between.
+            engine_picture_demo_set(arg["--picture-demo=".len..]);
         } else if (std.mem.eql(u8, arg, "--clear-shader-cache")) {
             // As in the first start, to measure it.
             engine_shader_cache_clear_set(true);

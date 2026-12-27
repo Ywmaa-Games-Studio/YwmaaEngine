@@ -47,9 +47,9 @@ b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_inf
         out_info->type = ASSET_TYPE_MESH;
         out_info->path = "res://models/fox.glb";
         out_info->file_id = MOCK_MODEL;
-    } else if (asset_id_equal(id, MOCK_MATERIAL)) {
+    } else if (asset_id_equal(id, MOCK_MATERIAL) || asset_id_equal(id, MOCK_MATERIAL_2)) {
         out_info->type = ASSET_TYPE_MATERIAL;
-        out_info->path = "res://materials/fur.y_material";
+        out_info->path = asset_id_equal(id, MOCK_MATERIAL) ? "res://materials/fur.y_material" : "res://materials/gray.y_material";
     } else if (asset_id_equal(id, MOCK_SKY) || asset_id_equal(id, MOCK_SKY_2)) {
         out_info->type = ASSET_TYPE_SKY;
         out_info->path = asset_id_equal(id, MOCK_SKY) ? "res://skies/clouds.y_sky" : "res://skies/night.y_sky";
@@ -179,6 +179,20 @@ b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE h
     scene->sky[0] = 0;
     ++scene->sky_generation;
     return true;
+}
+
+u32 render_scene_picture_effects_set(struct RENDER_SCENE* scene, const char* const* material_names, u32 count) {
+    ++scene->calls;
+    scene->effects[0] = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const size_t length = strlen(scene->effects);
+        snprintf(scene->effects + length, sizeof(scene->effects) - length, "%s;", material_names[i]);
+    }
+    return ++scene->effects_generation;
+}
+
+void render_scene_picture_effects_remove(struct RENDER_SCENE* scene, u32 effects) {
+    if (effects == scene->effects_generation) render_scene_picture_effects_set(scene, 0, 0);
 }
 
 static MOCK_LIGHT* light_change(MOCK_RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle) {

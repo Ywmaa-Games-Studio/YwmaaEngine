@@ -55,7 +55,7 @@ typedef struct WORLD_HIZ_HISTORY {
 typedef struct WORLD_GROUP {
     /** @brief In the material shader system. */
     u32 shader;
-    /** @brief E_SHADER_VARIANT bits. */
+    /** @brief E_SHADER_VARIANT bits. With SHADER_VARIANT_OUTLINE, the objects are drawn, and then their outlines. */
     u32 variant;
 } WORLD_GROUP;
 
@@ -69,8 +69,8 @@ typedef struct WORLD_FRAME {
     b8 gpu_cull;
     b8 world_mdi;
     b8 cubes_active;
-    // One draw call each, only for the pipelines that some object needs.
-    RHI_MDI_DRAW_RANGE world_ranges[GPU_CULL_CAMERA_LISTS];
+    // One draw call each, only for the pipelines that some object needs. Those with outlines are drawn once more for them.
+    RHI_MDI_DRAW_RANGE world_ranges[2 * GPU_CULL_CAMERA_LISTS];
     u32 world_range_count;
     u64 commands_offset;
     u64 cube_indirect_offset;
@@ -414,11 +414,12 @@ static b8 world_groups_same(WORLD_GROUP a, WORLD_GROUP b) {
 
 // Returns INVALID_ID if there are too many groups.
 static u32 world_camera_group_ensure(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const MATERIAL* m) {
+    const WORLD_GROUP group = {.shader = m->material_shader, .variant = m->variant | (m->has_outline ? SHADER_VARIANT_OUTLINE : 0)};
     for (u32 i = 0; i < data->camera_group_count; ++i) {
-        if (data->camera_groups[i].shader == m->material_shader && data->camera_groups[i].variant == m->variant) return i;
+        if (world_groups_same(data->camera_groups[i], group)) return i;
     }
     if (data->camera_group_count == GPU_CULL_CAMERA_LISTS) return INVALID_ID;
-    data->camera_groups[data->camera_group_count] = (WORLD_GROUP){.shader = m->material_shader, .variant = m->variant};
+    data->camera_groups[data->camera_group_count] = group;
     return data->camera_group_count++;
 }
 
@@ -883,6 +884,8 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     const f32 aspect = world_data->camera ? world_data->aspect : self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
     const Matrice4 projection = camera_projection_get(camera, aspect);
     out_packet->is_exact = world_data->is_exact;
+    out_packet->picture_effect_count = YMIN(world_data->picture_effect_count, PICTURE_EFFECTS_MAX);
+    for (u32 i = 0; i < out_packet->picture_effect_count; ++i) out_packet->picture_effects[i] = world_data->picture_effects[i];
     out_packet->shadow_position = camera_position_get(camera);
     out_packet->shadow_forward = Matrice4_forward(view);
     out_packet->eyes = render_eyes_single(projection, view, out_packet->shadow_position);
@@ -1025,9 +1028,9 @@ typedef struct WORLD_BINDINGS {
     u32 variant;
 } WORLD_BINDINGS;
 
-// Draws one object with everything it needs. False only if nothing can be drawn at all.
+// Draws one object with everything it needs, or its outline. False only if nothing can be drawn at all.
 static b8 world_object_draw(
-    RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_VIEW_PACKET* packet, WORLD_BINDINGS* bindings, u32 index, b8 use_commands, u64 frame_number) {
+    RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_VIEW_PACKET* packet, WORLD_BINDINGS* bindings, u32 index, b8 is_outline, b8 use_commands, u64 frame_number) {
     RENDER_OBJECT* object = &packet->objects->objects[index];
     MATERIAL* m = material_system_drawn_get(object->draw.material);
     SHADER* shader = shader_system_get_by_id(m->shader_id);
@@ -1045,10 +1048,11 @@ static b8 world_object_draw(
         }
         *bindings = (WORLD_BINDINGS){.shader_id = m->shader_id, .variant = INVALID_ID};
     }
-    if (bindings->variant != m->variant) {
+    const u32 variant = m->variant | (is_outline ? SHADER_VARIANT_OUTLINE : 0);
+    if (bindings->variant != variant) {
         bindings->variant = INVALID_ID;
-        if (!renderer_shader_variant_use(shader, m->variant)) return true;
-        bindings->variant = m->variant;
+        if (!renderer_shader_variant_use(shader, variant)) return true;
+        bindings->variant = variant;
     }
 
     if (!material_system_apply_instance(m, m->render_frame_number != (u32)frame_number)) {
@@ -1194,7 +1198,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     gpu_cull_shadows = gpu_cull_shadows && gpu_cull;
 
     // Where the commands for the camera are. Pipelines that nothing needs get no draw call.
-    RHI_MDI_DRAW_RANGE world_ranges[GPU_CULL_CAMERA_LISTS];
+    RHI_MDI_DRAW_RANGE world_ranges[2 * GPU_CULL_CAMERA_LISTS];
     u32 world_range_count = 0;
     if (world_mdi) {
         u32 cpu_counts[GPU_CULL_CAMERA_LISTS];
@@ -1207,15 +1211,17 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         } else if (!gpu_cull) {
             world_mdi = false;
         }
-        // Those with holes come last, when more of what they cover is drawn already.
-        for (u32 cutout = 0; cutout < 2 && world_mdi; ++cutout) {
+        // Those with holes come later, when more of what they cover is drawn already, and the outlines last.
+        for (u32 pass = 0; pass < 3 && world_mdi; ++pass) {
+            const b8 is_outline = pass == 2;
             u64 first = 0;
             for (u32 i = 0; i < data->camera_group_count; first += list_counts[i++]) {
                 const WORLD_GROUP group = data->camera_groups[i];
-                if (list_counts[i] == 0 || ((group.variant & SHADER_VARIANT_CUTOUT) != 0) != (cutout == 1)) continue;
+                const b8 is_drawn = is_outline ? (group.variant & SHADER_VARIANT_OUTLINE) != 0 : ((group.variant & SHADER_VARIANT_CUTOUT) != 0) == (pass == 1);
+                if (list_counts[i] == 0 || !is_drawn) continue;
                 world_ranges[world_range_count++] = (RHI_MDI_DRAW_RANGE){
                     .shader = material_shader_get(group.shader)->world_source,
-                    .variant = group.variant,
+                    .variant = is_outline ? group.variant : group.variant & ~(u32)SHADER_VARIANT_OUTLINE,
                     .draw_count = list_counts[i],
                     .indirect_offset = commands_offset + first * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
                     .count_offset = visibility_offset + i * sizeof(u32)};
@@ -1450,10 +1456,12 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             b8 are_drawn = true;
             // Opaque objects first (unless they are already drawn), shader by shader so that there is little to switch.
             const u32 opaque_count = mdi_drawn ? 0 : (packet->opaque_indices ? packet->opaque_count : object_count);
-            u32 shaders = 0;
+            u32 shaders = 0, outline_shaders = 0;
             for (u32 n = 0; n < opaque_count; ++n) {
                 const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
-                shaders |= 1u << material_system_drawn_get(list->objects[index].draw.material)->material_shader;
+                const MATERIAL* m = material_system_drawn_get(list->objects[index].draw.material);
+                shaders |= 1u << m->material_shader;
+                if (m->has_outline) outline_shaders |= 1u << m->material_shader;
             }
             for (u32 s = 0; s < MATERIAL_SHADERS_MAX && are_drawn; ++s) {
                 if (!(shaders & (1u << s))) continue;
@@ -1461,12 +1469,22 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                     const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
                     if (list->objects[index].transparent || material_system_drawn_get(list->objects[index].draw.material)->material_shader != s) continue;
                     // world_mdi: the commands are for a single call, so they can't be used here if that call failed.
-                    are_drawn = world_object_draw(data, packet, &bindings, index, gpu_cull && !world_mdi, frame_number);
+                    are_drawn = world_object_draw(data, packet, &bindings, index, false, gpu_cull && !world_mdi, frame_number);
+                }
+            }
+            // Outlines are mostly behind their objects, so they come after all of them.
+            for (u32 s = 0; s < MATERIAL_SHADERS_MAX && are_drawn; ++s) {
+                if (!(outline_shaders & (1u << s))) continue;
+                for (u32 n = 0; n < opaque_count && are_drawn; ++n) {
+                    const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
+                    const MATERIAL* m = material_system_drawn_get(list->objects[index].draw.material);
+                    if (list->objects[index].transparent || !m->has_outline || m->material_shader != s) continue;
+                    are_drawn = world_object_draw(data, packet, &bindings, index, true, gpu_cull && !world_mdi, frame_number);
                 }
             }
             // Then the transparent ones, in their order.
             for (u32 n = 0; n < packet->transparent_count && are_drawn; ++n) {
-                are_drawn = world_object_draw(data, packet, &bindings, packet->transparent_indices[n], false, frame_number);
+                are_drawn = world_object_draw(data, packet, &bindings, packet->transparent_indices[n], false, false, frame_number);
             }
             if (!are_drawn) {
                 renderer_renderpass_end(pass);

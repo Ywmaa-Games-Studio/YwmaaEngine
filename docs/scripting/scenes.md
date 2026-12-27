@@ -126,6 +126,16 @@ New entities, removed ones and other parents are noticed without it. Your own co
 - An entity's `position` counts from its parent. Where it is in the world is in `WORLD_TRANSFORM_COMP`, which is only for reading.
 - Removing an entity removes everything below it.
 
+## Change the whole picture
+
+Fog, pale colors or lines as in a comic: a `PictureEffect` changes everything the camera sees, but not the UI.
+
+1. Add an entity with a `PictureEffect`.
+2. Choose its material, such as `picture_fog`. The engine's examples are in `assets/materials`, and their names start with `picture_`.
+3. To switch it from code, get its component with `yworld_get(tree->world, entity, tree->picture_effect)` and change `is_active`. It works right away, without `tree->dirty`.
+
+If there are several, those with a lower `order` come first. How to write one is at the top of `engine/src/renderer/material_shader.h`.
+
 ## Scenes in scenes
 
 An enemy, a tree or a room is best a scene of its own. You build it once and use it often.

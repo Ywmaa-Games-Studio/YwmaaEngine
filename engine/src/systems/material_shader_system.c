@@ -16,12 +16,19 @@
 #include <stdio.h>
 
 #define COMMON_PATH "shaders/material_common.wgsl"
+#define PICTURE_COMMON_PATH "shaders/picture_common.wgsl"
 #define WORLD_TEMPLATE_PATH "shaders/shader.wgsl"
 #define SHADOW_TEMPLATE_PATH "shaders/shadow.wgsl"
 #define PICK_TEMPLATE_PATH "shaders/worldpick_shader.wgsl"
+#define PICTURE_TEMPLATE_PATH "shaders/picture.wgsl"
+#define TONEMAP_TEMPLATE_PATH "shaders/tonemap.wgsl"
 #define PICK_CONFIG_NAME "shader.builtin.worldpick_moved"
 // The bindings in group 2 that shader.wgsl has itself.
 #define WORLD_FIRST_BINDING 10
+// And those in picture.wgsl, without and with the depth buffer, and in tonemap.wgsl.
+#define PICTURE_FIRST_BINDING 4
+#define PICTURE_DEPTH_FIRST_BINDING 6
+#define TONEMAP_FIRST_BINDING 6
 // Editors write files in several steps.
 #define RELOAD_DELAY_SECONDS 0.2
 
@@ -68,22 +75,35 @@ static void version_destroy(MATERIAL_SHADER_VERSION* version) {
     if (!version) return;
     // Frames that are still being drawn can use it.
     renderer_device_wait_idle();
-    renderer_mdi_shader_release(version->world_source);
-    renderer_mdi_shader_release(version->shadow_source);
+    if (version->world_source[0]) renderer_mdi_shader_release(version->world_source);
+    if (version->shadow_source[0]) renderer_mdi_shader_release(version->shadow_source);
     if (version->world_shader != INVALID_ID) shader_system_destroy_by_id(version->world_shader);
     for (u32 i = 0; i < 2; ++i) {
         if (version->shadows[i].id != INVALID_ID) shader_system_destroy_by_id(version->shadows[i].id);
     }
     if (version->pick.id != INVALID_ID) shader_system_destroy_by_id(version->pick.id);
-    shader_source_remove(version->world_source);
-    shader_source_remove(version->shadow_source);
+    if (version->world_source[0]) shader_source_remove(version->world_source);
+    if (version->shadow_source[0]) shader_source_remove(version->shadow_source);
     if (version->pick_source[0]) shader_source_remove(version->pick_source);
+    // Their instances go with them.
+    if (version->picture.id != INVALID_ID) shader_system_destroy_by_id(version->picture.id);
+    if (version->tonemap.id != INVALID_ID) shader_system_destroy_by_id(version->tonemap.id);
+    if (version->picture_source[0]) shader_source_remove(version->picture_source);
+    if (version->tonemap_source[0]) shader_source_remove(version->tonemap_source);
     yfree(version);
+}
+
+static u32 first_binding_get(const MATERIAL_SHADER_INFO* info, const char* engine_path) {
+    if (strings_equal(engine_path, WORLD_TEMPLATE_PATH)) return WORLD_FIRST_BINDING;
+    if (strings_equal(engine_path, TONEMAP_TEMPLATE_PATH)) return TONEMAP_FIRST_BINDING;
+    if (strings_equal(engine_path, PICTURE_TEMPLATE_PATH)) return info->reads_depth ? PICTURE_DEPTH_FIRST_BINDING : PICTURE_FIRST_BINDING;
+    return 0;
 }
 
 static b8 source_create(const MATERIAL_SHADER_INFO* info, const char* engine_path, const char* author_path, const char* author_text, E_MATERIAL_LOOK look, char* out_name) {
     const b8 is_lit = strings_equal(engine_path, WORLD_TEMPLATE_PATH);
-    MATERIAL_SHADER_FILES files = {.engine = {engine_path, text_load(engine_path)}, .common = {COMMON_PATH, text_load(COMMON_PATH)},
+    const char* common_path = info->is_picture ? PICTURE_COMMON_PATH : COMMON_PATH;
+    MATERIAL_SHADER_FILES files = {.engine = {engine_path, text_load(engine_path)}, .common = {common_path, text_load(common_path)},
                                    .author = {author_path, author_text}, .look = look, .is_lit = is_lit};
     b8 result = files.engine.text && files.common.text;
     const u32 looks = material_shader_looks_needed(info, look, is_lit);
@@ -97,7 +117,7 @@ static b8 source_create(const MATERIAL_SHADER_INFO* info, const char* engine_pat
     if (result) {
         SHADER_SOURCE_PART parts[SHADER_SOURCE_MAX_PARTS];
         u32 part_count = 0;
-        char* text = material_shader_assemble(info, &files, is_lit ? WORLD_FIRST_BINDING : 0, parts, &part_count);
+        char* text = material_shader_assemble(info, &files, first_binding_get(info, engine_path), parts, &part_count);
         if (!text) PRINT_ERROR("'%s' has no place for a material's shader.", engine_path);
         result = text && shader_source_add(text, parts, part_count, out_name);
     }
@@ -111,6 +131,11 @@ static b8 source_create(const MATERIAL_SHADER_INFO* info, const char* engine_pat
 
 // Adds the material's values and textures behind the uniforms that all have.
 static void uniforms_add(SHADER_CONFIG* config, const MATERIAL_SHADER_INFO* info) {
+    if (info->reads_depth) {
+        SHADER_UNIFORM_CONFIG depth = {.name = string_duplicate("world_depth"), .type = SHADER_UNIFORM_TYPE_DEPTH_SAMPLER, .scope = SHADER_SCOPE_INSTANCE};
+        depth.name_length = (u8)string_length(depth.name);
+        darray_push(config->uniforms, depth);
+    }
     SHADER_UNIFORM_CONFIG values = {
         .name = string_duplicate("material_values"), .size = (u16)info->values_size, .type = SHADER_UNIFORM_TYPE_CUSTOM, .scope = SHADER_SCOPE_INSTANCE};
     values.name_length = (u8)string_length(values.name);
@@ -129,7 +154,7 @@ static SHADER* shader_create(const char* config_name, RENDERPASS* pass, const ch
     RESOURCE resource;
     if (!resource_system_load(config_name, RESOURCE_TYPE_SHADER, 0, &resource)) return 0;
     SHADER_CONFIG* config = resource.data;
-    *out_values_location = config->uniform_count;
+    *out_values_location = (u16)(config->uniform_count + (info->reads_depth ? 1 : 0));
     uniforms_add(config, info);
     config->is_async = is_async;
     char** const files[2] = {config->vulkan_stage_filenames, config->webgpu_stage_filenames};
@@ -177,6 +202,30 @@ static b8 pick_ensure(MATERIAL_SHADER_VERSION* version) {
     return true;
 }
 
+static b8 picture_shader_create(MATERIAL_PICTURE_SHADER* picture, const char* config_name, b8 is_light_stage, const char* source, const MATERIAL_SHADER_INFO* info) {
+    RENDERPASS* pass = renderer_picture_pass_get(is_light_stage);
+    SHADER* shader = pass ? shader_create(config_name, pass, source, info, true, &picture->values) : 0;
+    if (!shader) return false;
+    picture->id = shader->id;
+    picture->depth = info->reads_depth ? (u16)(picture->values - 1) : INVALID_ID_U16;
+    return true;
+}
+
+static b8 picture_version_fill(MATERIAL_SHADER_VERSION* version, const char* path, const char* author_text) {
+    const MATERIAL_SHADER_INFO* info = &version->info;
+    return source_create(info, PICTURE_TEMPLATE_PATH, path, author_text, MATERIAL_LOOK_OF_SHADER, version->picture_source) &&
+           picture_shader_create(&version->picture, "shader.builtin.picture", info->is_light_stage, version->picture_source, info) &&
+           (!material_shader_is_fusable(info) ||
+            (source_create(info, TONEMAP_TEMPLATE_PATH, path, author_text, MATERIAL_LOOK_OF_SHADER, version->tonemap_source) &&
+             picture_shader_create(&version->tonemap, "shader.builtin.tonemap_picture", false, version->tonemap_source, info)));
+}
+
+static E_RHI_SHADER_STATUS picture_status(const MATERIAL_SHADER_VERSION* version) {
+    const E_RHI_SHADER_STATUS status = renderer_shader_variant_prepare(shader_system_get_by_id(version->picture.id), 0);
+    if (status != RHI_SHADER_READY || version->tonemap.id == INVALID_ID) return status;
+    return renderer_shader_variant_prepare(shader_system_get_by_id(version->tonemap.id), 0);
+}
+
 // Returns 0 if the file is missing or wrong, which it logs.
 static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK look, b8 is_builtin) {
     // The Render Thread uses the tables of shaders and sources too.
@@ -187,12 +236,21 @@ static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK
         return 0;
     }
     MATERIAL_SHADER_VERSION* version = yallocate_aligned(sizeof(MATERIAL_SHADER_VERSION), 8, MEMORY_TAG_RENDERER);
-    *version = (MATERIAL_SHADER_VERSION){.world_shader = INVALID_ID, .shadows = {{.id = INVALID_ID}, {.id = INVALID_ID}}, .pick = {.id = INVALID_ID}};
+    *version = (MATERIAL_SHADER_VERSION){.world_shader = INVALID_ID, .shadows = {{.id = INVALID_ID}, {.id = INVALID_ID}}, .pick = {.id = INVALID_ID},
+                                         .picture = {.id = INVALID_ID}, .tonemap = {.id = INVALID_ID}};
+    for (u32 i = 0; i < PICTURE_EFFECTS_MAX; ++i) version->picture.instances[i] = version->tonemap.instances[i] = INVALID_ID;
     char error[MATERIAL_SHADER_ERROR_MAX];
     b8 result = material_shader_parse(author_text, &version->info, error);
     if (!result) {
         PRINT_ERROR("A material's shader is wrong:");
         PRINT_ERROR("%s:%s", path, error);
+    }
+    if (result && version->info.is_picture) {
+        result = picture_version_fill(version, path, author_text);
+        string_free(author_text);
+        if (result) return version;
+        version_destroy(version);
+        return 0;
     }
     result = result && source_create(&version->info, WORLD_TEMPLATE_PATH, path, author_text, look, version->world_source) &&
              source_create(&version->info, SHADOW_TEMPLATE_PATH, path, author_text, look, version->shadow_source) &&
@@ -212,6 +270,7 @@ static MATERIAL_SHADER_VERSION* version_create(const char* path, E_MATERIAL_LOOK
 }
 
 static E_RHI_SHADER_STATUS version_status(MATERIAL_SHADER_VERSION* version, u32 variant) {
+    if (version->info.is_picture) return picture_status(version);
     const RENDERER_GRAPHICS_SETTINGS settings = renderer_graphics_settings_get();
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
     const b8 is_multi_draw = caps->supports_bindless && renderer_graphics_settings_multi_draw(&settings, caps);
@@ -222,6 +281,8 @@ static E_RHI_SHADER_STATUS version_status(MATERIAL_SHADER_VERSION* version, u32 
     } else {
         status = renderer_shader_variant_prepare(shader_system_get_by_id(version->world_shader), variant);
     }
+    // An outline has no shadow and can't be picked.
+    if (variant & SHADER_VARIANT_OUTLINE) return status;
     if (status != RHI_SHADER_FAILED && version->info.has_vertex && pick_pass) {
         if (!pick_ensure(version)) return RHI_SHADER_FAILED;
         const E_RHI_SHADER_STATUS pick_status = renderer_shader_variant_prepare(shader_system_get_by_id(version->pick.id), variant & SHADER_VARIANT_DOUBLE_SIDED);
@@ -325,6 +386,10 @@ u32 material_shader_acquire(const char* path, E_MATERIAL_LOOK look, u32 variant)
     return free_place;
 }
 
+void material_shader_variant_acquire(u32 shader, u32 variant) {
+    if (state && shader < MATERIAL_SHADERS_MAX) state->shaders[shader].references[variant]++;
+}
+
 void material_shader_release(u32 index, u32 variant) {
     if (!state || index >= MATERIAL_SHADERS_MAX || index == MATERIAL_SHADER_BUILTIN) return;
     MATERIAL_SHADER* shader = &state->shaders[index];
@@ -337,6 +402,13 @@ void material_shader_release(u32 index, u32 variant) {
 
 const MATERIAL_SHADER_VERSION* material_shader_get(u32 shader) {
     return state && shader < MATERIAL_SHADERS_MAX ? state->shaders[shader].current : 0;
+}
+
+MATERIAL_PICTURE_SHADER* material_picture_shader_get(u32 shader, b8 with_tonemapping) {
+    if (!material_shader_get(shader)) return 0;
+    MATERIAL_SHADER_VERSION* version = state->shaders[shader].current;
+    MATERIAL_PICTURE_SHADER* picture = with_tonemapping ? &version->tonemap : &version->picture;
+    return picture->id != INVALID_ID ? picture : 0;
 }
 
 E_RHI_SHADER_STATUS material_shader_status_get(u32 shader, u32 variant) {

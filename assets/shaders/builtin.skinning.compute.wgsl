@@ -26,13 +26,13 @@ fn vertex_vec3_set(at: u32, value: vec3<f32>) {
     vertices[at + 2u] = value.z;
 }
 
-// A mesh without tangents or normals has zeros there, which can't be normalized.
-fn unit_or_zero(v: vec3<f32>) -> vec3<f32> {
+// Their lengths say which way outlines go, see geometry_outline_ways_write(). A mesh without tangents or normals has zeros.
+fn as_long_as(v: vec3<f32>, source: vec3<f32>) -> vec3<f32> {
     let squared = dot(v, v);
     if (squared <= 1e-20) {
         return vec3<f32>(0.0);
     }
-    return v * inverseSqrt(squared);
+    return v * sqrt(dot(source, source) / squared);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -66,6 +66,6 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let normal = source_vec3(from_at + 3u);
     let tangent = source_vec3(from_at + 6u);
     vertex_vec3_set(to_at, vec3<f32>(dot(row_x, position), dot(row_y, position), dot(row_z, position)));
-    vertex_vec3_set(to_at + VERTEX_NORMAL, unit_or_zero(vec3<f32>(dot(row_x.xyz, normal), dot(row_y.xyz, normal), dot(row_z.xyz, normal))));
-    vertex_vec3_set(to_at + VERTEX_TANGENT, unit_or_zero(vec3<f32>(dot(row_x.xyz, tangent), dot(row_y.xyz, tangent), dot(row_z.xyz, tangent))));
+    vertex_vec3_set(to_at + VERTEX_NORMAL, as_long_as(vec3<f32>(dot(row_x.xyz, normal), dot(row_y.xyz, normal), dot(row_z.xyz, normal)), normal));
+    vertex_vec3_set(to_at + VERTEX_TANGENT, as_long_as(vec3<f32>(dot(row_x.xyz, tangent), dot(row_y.xyz, tangent), dot(row_z.xyz, tangent)), tangent));
 }

@@ -169,7 +169,8 @@ static void* material_asset_finish(ASSET_LOAD* load, void* old_value) {
 
 // Also when its shader is wrong: the shader is read again when it changes, and then the material can be used.
 static E_ASSET_USABLE material_asset_usable(void* value) {
-    return ((const MATERIAL*)value)->is_ready ? ASSET_USABLE_YES : ASSET_USABLE_LATER;
+    const MATERIAL* m = value;
+    return m->is_ready && !m->is_outline_pending ? ASSET_USABLE_YES : ASSET_USABLE_LATER;
 }
 
 static void material_asset_discard(void* data) {
@@ -440,13 +441,63 @@ static b8 config_value_set(MATERIAL* m, const char* name, const f32* numbers, co
     return false;
 }
 
+// The color of the outline and how wide it is, behind the author's values.
+static Vector4 outline_read(const MATERIAL* m, const MATERIAL_SHADER_INFO* info) {
+    Vector4 outline;
+    ycopy_memory(&outline, (const u8*)material_buffer_read(&state_ptr->values, m->place) + info->outline_offset, sizeof(outline));
+    return outline;
+}
+
+// The outline can follow one of the values, and what is drawn gets larger by both.
 static void move_max_update(MATERIAL* m, const MATERIAL_SHADER_INFO* info) {
-    const f32 move_max = info ? material_shader_move_max(info, material_buffer_read(&state_ptr->values, m->place)) : 0.0f;
+    f32 move_max = 0.0f;
+    m->outline_width = 0.0f;
+    if (info && !info->is_picture && m->shader_id != state_ptr->ui_shader_id) {
+        const void* data = material_buffer_read(&state_ptr->values, m->place);
+        Vector4 outline = outline_read(m, info);
+        if (!m->is_outline_own && outline.w != material_shader_outline_width(info, data)) {
+            outline.w = material_shader_outline_width(info, data);
+            material_buffer_write(&state_ptr->values, m->place, info->outline_offset, &outline, sizeof(outline));
+        }
+        // What is see-through is drawn in its own order, where an outline has no place.
+        if (m->alpha != MATERIAL_ALPHA_BLEND) m->outline_width = outline.w;
+        // In corners it goes up to twice as far.
+        move_max = material_shader_move_max(info, data) + 2.0f * m->outline_width;
+    }
     if (m->move_max != move_max) state_ptr->moves_revision++;
     m->move_max = move_max;
 }
 
+// "outline" and "outline_color", which every material has.
+static b8 outline_value_set(MATERIAL* m, b8 is_color, const f32* numbers) {
+    const f32 width = is_color ? 0.0f : YMAX(numbers[0], 0.0f);
+    if (m->config && is_color) {
+        ycopy_memory(m->config->outline_color.elements, numbers, sizeof(m->config->outline_color));
+        m->config->has_outline_color = true;
+    } else if (m->config) {
+        m->config->outline = width;
+    }
+    const MATERIAL_SHADER_VERSION* version = m->is_bound ? version_get(m) : 0;
+    if (!version) return true;
+    Vector4 outline = outline_read(m, &version->info);
+    if (is_color) {
+        ycopy_memory(outline.elements, numbers, 3 * sizeof(f32));
+        u32 flags;
+        ycopy_memory(&flags, (const u8*)material_buffer_read(&state_ptr->values, m->place) + version->info.flags_offset, sizeof(flags));
+        flags |= MATERIAL_FLAG_OUTLINE_COLOR;
+        material_buffer_write(&state_ptr->values, m->place, version->info.flags_offset, &flags, sizeof(flags));
+    } else {
+        outline.w = width;
+        m->is_outline_own = true;
+    }
+    material_buffer_write(&state_ptr->values, m->place, version->info.outline_offset, &outline, sizeof(outline));
+    move_max_update(m, &version->info);
+    return true;
+}
+
 b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count) {
+    if (strings_equal(name, "outline") && count == 1) return outline_value_set(m, false, numbers);
+    if (strings_equal(name, "outline_color") && (count == 3 || count == 4)) return outline_value_set(m, true, numbers);
     const b8 is_cutoff = strings_equal(name, "alpha_cutoff") && count == 1;
     const MATERIAL_SHADER_VERSION* version = m->is_bound ? version_get(m) : 0;
     const MATERIAL_SHADER_VALUE* value = version && !is_cutoff ? material_shader_value_find(&version->info, name) : 0;
@@ -510,8 +561,8 @@ void material_system_fixed_time_set(f32 time) {
 }
 
 MATERIAL* material_system_drawn_get(MATERIAL* m) {
-    // Those for UI can't be used in a world.
-    return m && m->is_ready && m->material_shader != INVALID_ID ? m : &state_ptr->default_material;
+    // Those for UI and for the whole picture can't be used in a world.
+    return m && m->is_ready && m->material_shader != INVALID_ID && !m->is_picture ? m : &state_ptr->default_material;
 }
 
 u64 material_system_shadow_revision_get(void) {
@@ -686,16 +737,19 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
     return true;
 }
 
+b8 material_system_apply_values(MATERIAL* m, u16 location) {
+    MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(location, material_buffer_read(material_buffer_active_get(), m->place)));
+    for (u32 i = 0; i < m->map_count; ++i) {
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index((u16)(location + 1 + i), &m->maps[i]));
+    }
+    return true;
+}
+
 // For draws one by one with a shader that has the material's values and textures from a location on.
 static b8 values_apply(MATERIAL* m, u32 instance, u16 location, u32* frame_number, u64 renderer_frame_number) {
     const b8 needs_update = *frame_number != (u32)renderer_frame_number;
     MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(instance));
-    if (needs_update) {
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(location, material_buffer_read(material_buffer_active_get(), m->place)));
-        for (u32 i = 0; i < m->map_count; ++i) {
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index((u16)(location + 1 + i), &m->maps[i]));
-        }
-    }
+    if (needs_update && !material_system_apply_values(m, location)) return false;
     MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
     *frame_number = (u32)renderer_frame_number;
     return true;
@@ -855,7 +909,7 @@ static b8 values_create(MATERIAL* m, const MATERIAL_CONFIG* config, const MATERI
 
     u8* data = yallocate_aligned(size, 16, MEMORY_TAG_MATERIAL_INSTANCE);
     material_shader_defaults_write(info, data);
-    u32 flags = config->alpha == MATERIAL_ALPHA_BLEND ? MATERIAL_FLAG_BLEND : 0;
+    u32 flags = (config->alpha == MATERIAL_ALPHA_BLEND ? MATERIAL_FLAG_BLEND : 0) | (config->has_outline_color ? MATERIAL_FLAG_OUTLINE_COLOR : 0);
     for (u32 i = 0; i < info->texture_count; ++i) {
         if (texture_names[i][0]) flags |= 1u << i;
     }
@@ -880,6 +934,9 @@ static b8 values_create(MATERIAL* m, const MATERIAL_CONFIG* config, const MATERI
     }
     ycopy_memory(data + info->alpha_cutoff_offset, &config->alpha_cutoff, sizeof(f32));
     ycopy_memory(data + info->flags_offset, &flags, sizeof(flags));
+    m->is_outline_own = config->outline >= 0.0f;
+    const Vector4 outline = {{{config->outline_color.x, config->outline_color.y, config->outline_color.z, YMAX(config->outline, 0.0f)}}};
+    ycopy_memory(data + info->outline_offset, &outline, sizeof(outline));
     material_buffer_write(&state_ptr->values, m->place, 0, data, size);
     yfree(data);
     return true;
@@ -920,6 +977,9 @@ static void material_unbind(MATERIAL* m) {
     m->shadow_frame_number = INVALID_ID;
     m->pick_frame_number = INVALID_ID;
     m->has_vertex = false;
+    m->is_picture = false;
+    m->has_outline = false;
+    m->is_outline_pending = false;
     m->has_animated_shadow = false;
     move_max_update(m, 0);
     m->is_bound = false;
@@ -928,8 +988,10 @@ static void material_unbind(MATERIAL* m) {
 // Gives a material its textures and values, in the way that its shader has them. False if something ran out.
 static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
     const MATERIAL_SHADER_VERSION* version = version_get(m);
+    const b8 is_picture = version->info.is_picture;
     if (m->shader_id != state_ptr->ui_shader_id) m->shader_id = version->world_shader;
-    SHADER* shader = shader_system_get_by_id(m->shader_id);
+    // The passes over the picture have instances of their own.
+    SHADER* shader = is_picture ? 0 : shader_system_get_by_id(m->shader_id);
 
     const char* names[MATERIAL_MAX_TEXTURES];
     TEXTURE_MAP* maps[MATERIAL_MAX_TEXTURES];
@@ -942,21 +1004,22 @@ static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
         m->map_count = i + 1;
         result = map_create(maps[i], &m->textures[i], version->info.textures[i].use, names[i], m->name);
     }
-    if (!result || !renderer_shader_instance_resources_acquire(shader, maps, &m->internal_id)) {
+    if (!result || (!is_picture && !renderer_shader_instance_resources_acquire(shader, maps, &m->internal_id))) {
         PRINT_ERROR("Failed to acquire renderer resources for material '%s'.", m->name);
         maps_release(m);
         m->internal_id = INVALID_ID;
         return false;
     }
     if (!values_create(m, config, &version->info, names)) {
-        renderer_shader_instance_resources_free_unused(shader, m->internal_id);
+        if (!is_picture) renderer_shader_instance_resources_free_unused(shader, m->internal_id);
         maps_release(m);
         m->internal_id = INVALID_ID;
         return false;
     }
     m->is_bound = true;
     m->has_vertex = version->info.has_vertex;
-    m->has_animated_shadow = version->info.uses_time && material_has_own_shadow(m);
+    m->is_picture = is_picture;
+    m->has_animated_shadow = version->info.uses_time && !is_picture && material_has_own_shadow(m);
     move_max_update(m, &version->info);
     return true;
 }
@@ -987,6 +1050,24 @@ static void readiness_update(MATERIAL* m) {
     if (material_has_own_shadow(m)) state_ptr->shadow_revision++;
 }
 
+// The outline's shader is only asked for when there is an outline, which can also start later.
+static void outline_update(MATERIAL* m) {
+    const b8 is_wanted = m->is_ready && m->outline_width > 0.0f && m->material_shader != INVALID_ID;
+    m->is_outline_pending = false;
+    b8 has_outline = is_wanted && m->has_outline;
+    if (is_wanted && !has_outline) {
+        const u32 variant = m->variant | SHADER_VARIANT_OUTLINE;
+        if (!m->has_outline_variant) material_shader_variant_acquire(m->material_shader, variant);
+        m->has_outline_variant = true;
+        const E_RHI_SHADER_STATUS status = material_shader_status_get(m->material_shader, variant);
+        m->is_outline_pending = status == RHI_SHADER_PENDING;
+        has_outline = status == RHI_SHADER_READY;
+    }
+    if (m->has_outline == has_outline) return;
+    m->has_outline = has_outline;
+    state_ptr->revision++;
+}
+
 void material_system_update(void) {
     if (!state_ptr) return;
     // Starts again every hour, or the numbers would get too coarse. Pictures always show the same moment.
@@ -1015,6 +1096,7 @@ void material_system_update(void) {
         MATERIAL* m = &state_ptr->registered_materials[i];
         if (m->id == INVALID_ID) continue;
         readiness_update(m);
+        outline_update(m);
         state_ptr->has_animated_shadows |= m->is_ready && m->has_animated_shadow;
     }
     // For programs that only draw when something changes, and camera textures.
@@ -1046,19 +1128,24 @@ static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m) {
         m->material_shader = MATERIAL_SHADER_BUILTIN;
         if (!material_bind(m, config)) return false;
         readiness_update(m);
+        outline_update(m);
         return true;
     }
 
     // Without a shader that works, it is drawn like the default material until there is one.
     m->material_shader = material_shader_acquire(is_builtin ? MATERIAL_SHADER_BUILTIN_PATH : config->shader_name, look, m->variant);
     m->config = material_config_copy(config);
-    if (material_shader_get(m->material_shader) && material_bind(m, m->config)) readiness_update(m);
+    if (material_shader_get(m->material_shader) && material_bind(m, m->config)) {
+        readiness_update(m);
+        outline_update(m);
+    }
     return true;
 }
 
 // Frees what no picture is drawn with any more.
 static void destroy_material(MATERIAL* m) {
     material_unbind(m);
+    if (m->material_shader != INVALID_ID && m->has_outline_variant) material_shader_release(m->material_shader, m->variant | SHADER_VARIANT_OUTLINE);
     if (m->material_shader != INVALID_ID) material_shader_release(m->material_shader, m->variant);
     if (m->config) {
         material_config_free(m->config);

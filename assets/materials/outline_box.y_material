@@ -1,0 +1,9 @@
+!version = 1
+id = "596e1081-fa27-48c4-92d7-77bb4b7c4e23"
+# For --outline-demo: hard edges, and an outline whose color its shader works out.
+shader = @ext(1)
+tint = [0.15, 0.2, 0.3, 1.0]
+light = "toon"
+
+[ext_resource]
+1 = { id = "0f3f491f-07a1-4a96-8b84-dceae702de12", path = "res://shaders/outline_own.y_shader.wgsl" }

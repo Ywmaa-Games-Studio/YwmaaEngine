@@ -228,6 +228,8 @@ typedef enum E_MATERIAL_MAP {
 
 /** @brief How many textures a material can have. WebGPU has 16 per shader, and the engine needs some of them. */
 #define MATERIAL_MAX_TEXTURES 8
+/** @brief How many materials can change the whole picture, one after the other. See renderer/picture_effects.h. */
+#define PICTURE_EFFECTS_MAX 8
 #define MATERIAL_VALUE_NAME_MAX_LENGTH 64
 
 /** @brief A value or texture of a .y_material file that only the material's own shader knows. */
@@ -263,6 +265,11 @@ typedef struct MATERIAL_CONFIG {
     E_MATERIAL_ALPHA alpha;
     f32 alpha_cutoff;
     b8 double_sided;
+    /** @brief How wide its outline is, in meters. Below 0: what its shader says, or none. */
+    f32 outline;
+    /** @brief As on the screen. Only if has_outline_color, otherwise the shader chooses, or it is black. */
+    Vector3 outline_color;
+    b8 has_outline_color;
     /** @brief By E_MATERIAL_MAP, empty where the material has no texture. */
     char map_names[MATERIAL_MAP_COUNT][TEXTURE_NAME_MAX_LENGTH];
 
@@ -277,8 +284,16 @@ typedef enum E_SHADER_VARIANT {
     SHADER_VARIANT_CUTOUT = 0x1,
     /** @brief Draws back faces too. Defines DOUBLE_SIDED. */
     SHADER_VARIANT_DOUBLE_SIDED = 0x2,
-    SHADER_VARIANT_COUNT = 4
+    /** @brief Draws the outline and not the object itself. Defines OUTLINE. */
+    SHADER_VARIANT_OUTLINE = 0x4,
+    SHADER_VARIANT_COUNT = 8
 } E_SHADER_VARIANT;
+
+/** @brief Which faces a variant leaves out. An outline is the inner side of a larger object, except where that can be seen through. */
+YINLINE E_FACE_CULL_MODE shader_variant_cull_mode(u32 variant, E_FACE_CULL_MODE usual) {
+    if (variant & SHADER_VARIANT_DOUBLE_SIDED) return FACE_CULL_MODE_NONE;
+    return (variant & SHADER_VARIANT_OUTLINE) && !(variant & SHADER_VARIANT_CUTOUT) ? FACE_CULL_MODE_FRONT : usual;
+}
 
 typedef struct MATERIAL {
     u32 id;
@@ -295,10 +310,22 @@ typedef struct MATERIAL {
     E_MATERIAL_ALPHA alpha;
     /** @brief E_SHADER_VARIANT bits. */
     u32 variant;
-    /** @brief How far the vertex() of its shader can move what is drawn with it, in meters. 0 without one. */
+    /** @brief How far outside of its geometry something can be drawn, in meters: by the vertex() of its shader, and the outline. */
     f32 move_max;
+    /** @brief How wide its outline is, in meters. 0 without one. */
+    f32 outline_width;
+    /** @brief The material says how wide it is, not the shader. */
+    b8 is_outline_own;
+    /** @brief The variant of its shader for the outline was asked for, and has to be released with the material. */
+    b8 has_outline_variant;
+    /** @brief The outline is drawn: it is wider than 0, and its shader is ready. */
+    b8 has_outline;
+    /** @brief Its shader is still being made. */
+    b8 is_outline_pending;
     /** @brief Its shader has a vertex(). */
     b8 has_vertex;
+    /** @brief Its shader has a picture(): it is for the whole picture, and nothing in the world can be drawn with it. */
+    b8 is_picture;
     /** @brief The shape of its shadows can change with the time. */
     b8 has_animated_shadow;
 

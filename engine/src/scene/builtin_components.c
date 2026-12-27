@@ -46,6 +46,11 @@ YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
 YPROPERTY_STRUCT(SKY_COMP, ((SKY_COMP){0}),
     YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY, .tooltip = YHELP("A .y_sky file")));
 
+YPROPERTY_STRUCT(PICTURE_EFFECT_COMP, PICTURE_EFFECT_COMP_DEFAULT,
+    YPROPERTY_ASSET_ID(PICTURE_EFFECT_COMP, material, YPROP_ALL, .asset_type = ASSET_TYPE_MATERIAL, .tooltip = YHELP("One with a .y_picture.wgsl shader")),
+    YPROPERTY_I32(PICTURE_EFFECT_COMP, order, YPROP_ALL, .tooltip = YHELP("If there are several, those with a lower number come first")),
+    YPROPERTY_BOOL(PICTURE_EFFECT_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Switched off, it costs nothing")));
+
 //START Physics
 static const YENUM_VALUE rigid_body_types[] = {YENUM("dynamic", RIGID_BODY_DYNAMIC, .label = "Dynamic"), YENUM("kinematic", RIGID_BODY_KINEMATIC, .label = "Kinematic"), YENUM("static", RIGID_BODY_STATIC, .label = "Static")};
 YPROPERTY_STRUCT(RIGID_BODY_COMP, RIGID_BODY_COMP_DEFAULT,
@@ -132,6 +137,7 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .point_light = YSTRUCT_OF(POINT_LIGHT_COMP),
     .camera = YSTRUCT_OF(CAMERA_COMP),
     .sky = YSTRUCT_OF(SKY_COMP),
+    .picture_effect = YSTRUCT_OF(PICTURE_EFFECT_COMP),
     .mesh_materials = YSTRUCT_OF(MESH_MATERIALS_COMP),
     .rigid_body = YSTRUCT_OF(RIGID_BODY_COMP),
     .collider = YSTRUCT_OF(COLLIDER_COMP),

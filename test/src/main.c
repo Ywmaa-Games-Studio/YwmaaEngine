@@ -76,6 +76,7 @@
 #include "renderer/light_grid_tests.h"
 #include "renderer/material_buffer_tests.h"
 #include "renderer/material_shader_tests.h"
+#include "renderer/outline_tests.h"
 #include "renderer/debug_lines_tests.h"
 #include "renderer/render_commands_tests.h"
 #include "renderer/shader_cache_tests.h"
@@ -183,6 +184,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(renderer_boundary_register_tests);
     test_manager_group(render_scene_register_tests);
     test_manager_group(gpu_driven_register_tests);
+    test_manager_group(outline_register_tests);
     test_manager_group(light_grid_register_tests);
     test_manager_group(material_buffer_register_tests);
     test_manager_group(material_shader_register_tests);

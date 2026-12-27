@@ -1,0 +1,8 @@
+!version = 1
+id = "d02fa3aa-040b-461c-89f7-62f63dd8ce77"
+# For --picture-demo: colors drift apart towards the edge.
+shader = @ext(1)
+strength = 0.8
+
+[ext_resource]
+1 = { id = "fa80f1f9-0454-4988-905e-175e3536cad5", path = "res://shaders/lens.y_picture.wgsl" }

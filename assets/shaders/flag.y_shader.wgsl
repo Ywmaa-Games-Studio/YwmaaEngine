@@ -15,7 +15,8 @@ fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>)
     let from_pole = dot(in.position - in.object_origin, in.tangent);
     let way = max(abs(from_pole), 0.001);
     // Away from the pole. A model's tangents can point either way.
-    let along = in.tangent * select(-1.0, 1.0, from_pole >= 0.0);
+    let side = select(-1.0, 1.0, from_pole >= 0.0);
+    let along = in.tangent * side;
     let turn = 6.2831853 / m.wave_length;
     // The upper edge is a bit ahead.
     let wave = (way - in.time * m.speed) * turn + in.uv.y;
@@ -27,7 +28,7 @@ fn vertex(in: vertex_input, m: material_values, v: ptr<function, vertex_result>)
     // How steep the cloth is there, so that the light fits.
     let slope = cos(wave) * turn * forwards + sin(wave) * forwards / way;
     (*v).normal = in.normal - along * slope;
-    (*v).tangent = along + in.normal * slope;
+    (*v).tangent = (along + in.normal * slope) * side;
 }
 
 fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {

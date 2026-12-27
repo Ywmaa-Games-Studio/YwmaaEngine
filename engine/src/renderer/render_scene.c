@@ -154,6 +154,10 @@ typedef struct RENDER_SCENE {
     b8 world_loaded;
     b8 deferred_world_unload;
     RENDER_SCENE_SKYBOX_SLOT skybox;
+    MATERIAL_HANDLE picture_effects[PICTURE_EFFECTS_MAX];
+    u32 picture_effect_count;
+    u32 picture_effects_generation;
+    u32 wrong_picture_effects;  // by bit: those whose material isn't for that. Told once
     RENDER_SCENE_DIR_LIGHT_SLOT dir_light;
     RENDER_SCENE_INSTANCE_SLOT* instances;
     RENDER_SCENE_POINT_LIGHT_SLOT* point_lights;
@@ -537,6 +541,7 @@ void render_scene_unload_world(struct RENDER_SCENE* scene) {
         return;
     }
     render_scene_skybox_clear(scene);
+    render_scene_picture_effects_remove(scene, scene->picture_effects_generation);
 
     if (scene->dir_light.active) {
         dir_light_gpu_release(&scene->dir_light);
@@ -1002,6 +1007,44 @@ b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE h
 }
 //END Skybox
 
+//START Effects over the whole picture
+u32 render_scene_picture_effects_set(struct RENDER_SCENE* scene, const char* const* material_names, u32 count) {
+    if (!scene) return 0;
+    // The old ones last, so that the same one isn't loaded again.
+    MATERIAL_HANDLE old[PICTURE_EFFECTS_MAX];
+    const u32 old_count = scene->picture_effect_count;
+    ycopy_memory(old, scene->picture_effects, sizeof(old));
+    scene->picture_effect_count = scene->attach_gpu ? YMIN(count, PICTURE_EFFECTS_MAX) : 0;
+    for (u32 i = 0; i < scene->picture_effect_count; ++i) scene->picture_effects[i] = material_acquire(material_names[i]);
+    for (u32 i = 0; i < old_count; ++i) material_release(old[i]);
+    scene->wrong_picture_effects = 0;
+    ++scene->picture_revision;
+    scene->picture_effects_generation = YMAX(scene->picture_effects_generation + 1, 1);
+    return scene->picture_effects_generation;
+}
+
+void render_scene_picture_effects_remove(struct RENDER_SCENE* scene, u32 effects) {
+    if (scene && effects == scene->picture_effects_generation && scene->picture_effect_count) render_scene_picture_effects_set(scene, 0, 0);
+}
+
+// Those that can be drawn by now.
+static u32 picture_effects_get(RENDER_SCENE* scene, MATERIAL* out_effects[PICTURE_EFFECTS_MAX]) {
+    u32 count = 0;
+    for (u32 i = 0; i < scene->picture_effect_count; ++i) {
+        MATERIAL* material = material_get(scene->picture_effects[i]);
+        if (!material || !material->is_ready) continue;
+        if (material->is_picture) {
+            out_effects[count++] = material;
+            scene->wrong_picture_effects &= ~(1u << i);
+        } else if (!(scene->wrong_picture_effects & (1u << i))) {
+            PRINT_WARNING("Material '%s' can't be used for the whole picture: its shader has no picture().", material->name);
+            scene->wrong_picture_effects |= 1u << i;
+        }
+    }
+    return count;
+}
+//END Effects over the whole picture
+
 //START Lights
 RENDER_LIGHT_HANDLE render_scene_directional_light_set(struct RENDER_SCENE* scene, const char* name, Vector4 color, Vector4 direction) {
     if (!scene) {
@@ -1451,7 +1494,9 @@ static b8 world_packet_build(RENDER_SCENE* scene, struct Camera* camera, f32 asp
     scene_animations_update(scene);
     // Automatic culling uses this from the next frame on.
     renderer_scene_analysis_set(&scene->analysis);
-    WORLD_PACKET_DATA data = {.objects = &scene->objects, .camera = camera, .aspect = aspect, .is_exact = is_exact};
+    MATERIAL* effects[PICTURE_EFFECTS_MAX];
+    const u32 effect_count = picture_effects_get(scene, effects);
+    WORLD_PACKET_DATA data = {.objects = &scene->objects, .camera = camera, .aspect = aspect, .is_exact = is_exact, .picture_effects = effects, .picture_effect_count = effect_count};
     const b8 is_built = render_view_system_packet_build(out_packet->view, frame_data->frame_allocator, &data, out_packet);
     frame_data->drawn_mesh_count = out_packet->opaque_indices ? out_packet->opaque_count + out_packet->transparent_count : scene->objects.count;
     if (!is_built) PRINT_ERROR("Failed to build the packet for view 'world'.");

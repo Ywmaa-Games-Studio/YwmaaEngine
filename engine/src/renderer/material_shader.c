@@ -198,7 +198,7 @@ static b8 name_check(PARSER* parser, u64 at, u64 length, const MATERIAL_SHADER_I
     if (length >= MATERIAL_VALUE_NAME_MAX_LENGTH) return fail(parser, at, "this name is too long");
     snprintf(out_name, MATERIAL_VALUE_NAME_MAX_LENGTH, "%.*s", (i32)length, parser->text + at);
     // The keys that every .y_material file has.
-    static const char* const reserved[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided"};
+    static const char* const reserved[] = {"id", "shader", "light", "alpha", "alpha_cutoff", "double_sided", "outline", "outline_color"};
     b8 is_reserved = strncmp(out_name, "material_", 9) == 0;
     for (u32 i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) is_reserved = is_reserved || strcmp(out_name, reserved[i]) == 0;
     if (is_reserved) return fail(parser, at, "'%s' is a name of the engine", out_name);
@@ -263,7 +263,8 @@ static b8 values_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
     }
     info->alpha_cutoff_offset = size;
     info->flags_offset = size + 4;
-    info->values_size = (u32)get_aligned(size + 8, 16);
+    info->outline_offset = (u32)get_aligned(size + 8, 16);
+    info->values_size = info->outline_offset + 16;
     return true;
 }
 //END Values
@@ -308,11 +309,25 @@ static u32 function_check(const char* code, u64 at, const char* const* types, u3
     return code[end] && (strcmp(type, results[0]) == 0 || strcmp(type, results[1]) == 0) ? count : 0;
 }
 
-//START Movement
-// "strength", "0.5" or "strength * 2" of a "// @move_max strength * 2" line.
-static b8 move_max_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
+//START Distances
+// A line that says how far or how wide: "// @move_max strength * 2".
+typedef struct DISTANCE_LINE {
+    /** @brief With the @. */
+    const char* name;
+    /** @brief What it says, for messages. */
+    const char* meaning;
+    /** @brief A number that makes sense. */
+    const char* number;
+    const char* example;
+} DISTANCE_LINE;
+
+static const DISTANCE_LINE move_max_line = {"@move_max", "how far vertex() moves things at most", "0.5", "strength * 2"};
+static const DISTANCE_LINE outline_line = {"@outline", "how wide the outline is", "0.02", "thickness * 0.5"};
+
+// "strength", "0.5" or "strength * 2".
+static b8 distance_read(PARSER* parser, u64 at, const MATERIAL_SHADER_INFO* info, const DISTANCE_LINE* line, u32* out_value, f32* out_factor) {
     const char* text = parser->text;
-    if (info->move_factor != 0.0f) return fail(parser, at, "there are two @move_max lines");
+    if (*out_factor != 0.0f) return fail(parser, at, "there are two %s lines", line->name);
     const u64 start = at;
     b8 has_number = false;
     f64 factor = 1.0;
@@ -322,16 +337,19 @@ static b8 move_max_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
             char name[MATERIAL_VALUE_NAME_MAX_LENGTH];
             snprintf(name, sizeof(name), "%.*s", (i32)YMIN(length, sizeof(name) - 1), text + at);
             const MATERIAL_SHADER_VALUE* value = material_shader_value_find(info, name);
-            if (!value) return fail(parser, at, "@move_max: there is no value '%s' in material_values", name);
-            if (value->type != MATERIAL_NUMBER_F32 || value->numbers_per_element != 1) return fail(parser, at, "@move_max: '%s' has to be a f32", name);
-            if (info->move_value != INVALID_ID) return fail(parser, at, "@move_max can have one value and one number, as in '// @move_max strength * 2'");
-            info->move_value = (u32)(value - info->values);
+            if (!value) return fail(parser, at, "%s: there is no value '%s' in material_values", line->name, name);
+            if (value->type != MATERIAL_NUMBER_F32 || value->numbers_per_element != 1) return fail(parser, at, "%s: '%s' has to be a f32", line->name, name);
+            if (*out_value != INVALID_ID) return fail(parser, at, "%s can have one value and one number, as in '// %s %s'", line->name, line->name, line->example);
+            *out_value = (u32)(value - info->values);
             at += length;
         } else {
             char* end = 0;
             factor = strtod(text + at, &end);
-            if (end == text + at || has_number) return fail(parser, start, "@move_max says how far vertex() moves things at most, in meters: '// @move_max 0.5', or with one of the values '// @move_max strength * 2'");
-            if (!(factor > 0.0 && factor < 1e6)) return fail(parser, at, "@move_max needs a number above 0");
+            if (end == text + at || has_number) {
+                return fail(parser, start, "%s says %s, in meters: '// %s %s', or with one of the values '// %s %s'",
+                            line->name, line->meaning, line->name, line->number, line->name, line->example);
+            }
+            if (!(factor > 0.0 && factor < 1e6)) return fail(parser, at, "%s needs a number above 0", line->name);
             has_number = true;
             at = (u64)(end - text);
         }
@@ -339,11 +357,20 @@ static b8 move_max_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
         if (text[at] != '*' || i == 1) break;
         at = blanks_skip(text, at + 1);
     }
-    if (text[at] && text[at] != '\n' && text[at] != '\r') return fail(parser, at, "@move_max can have one value and one number, as in '// @move_max strength * 2'");
-    info->move_factor = (f32)factor;
+    if (text[at] && text[at] != '\n' && text[at] != '\r') return fail(parser, at, "%s can have one value and one number, as in '// %s %s'", line->name, line->name, line->example);
+    *out_factor = (f32)factor;
     return true;
 }
 
+static f32 distance_of(const MATERIAL_SHADER_INFO* info, u32 value_index, f32 factor, const void* data) {
+    if (value_index == INVALID_ID) return factor;
+    f32 value;
+    ycopy_memory(&value, (const u8*)data + info->values[value_index].offset, sizeof(value));
+    return yabs(value) * factor;
+}
+//END Distances
+
+//START Movement
 // Neighboring places decide the level of a texture that sample_<name>() reads, and a vertex has none.
 static b8 vertex_textures_check(PARSER* parser, u64 at, const MATERIAL_SHADER_INFO* info) {
     const char* code = parser->code;
@@ -383,15 +410,32 @@ static b8 vertex_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
 }
 
 f32 material_shader_move_max(const MATERIAL_SHADER_INFO* info, const void* data) {
-    if (!info->has_vertex) return 0.0f;
-    if (info->move_value == INVALID_ID) return info->move_factor;
-    f32 value;
-    ycopy_memory(&value, (const u8*)data + info->values[info->move_value].offset, sizeof(value));
-    return yabs(value) * info->move_factor;
+    return info->has_vertex ? distance_of(info, info->move_value, info->move_factor, data) : 0.0f;
 }
 //END Movement
 
-// Lines of their own: "// @texture name: kind", "// @light look" and "// @move_max distance".
+static b8 outline_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    const u64 start = words_find(parser->code, "fn", "outline");
+    if (start == INVALID_ID_U64) return true;
+    info->has_outline_color = true;
+    return function_check(parser->code, start, (const char* const[]){"surface_input", "material_values"}, 2, (const char* const[]){"->vec3f", "->vec3<f32>"}) == 2 ||
+           fail(parser, start, "it has to be 'fn outline(in: surface_input, m: material_values) -> vec3f'");
+}
+
+f32 material_shader_outline_width(const MATERIAL_SHADER_INFO* info, const void* data) {
+    return distance_of(info, info->outline_value, info->outline_factor, data);
+}
+
+static b8 stage_read(PARSER* parser, u64 at, MATERIAL_SHADER_INFO* info) {
+    if (!info->is_picture) return fail(parser, at, "@stage is for picture(), which isn't there");
+    if (info->has_stage) return fail(parser, at, "there are two @stage lines");
+    info->has_stage = true;
+    info->is_light_stage = word_is(parser->text, at, "light");
+    return info->is_light_stage || word_is(parser->text, at, "display") ||
+           fail(parser, at, "there is no stage '%.*s'. There are light (before bloom and tonemapping) and display (after them)", (i32)name_length(parser->text + at), parser->text + at);
+}
+
+// Lines of their own: "// @texture name: kind", "// @light look", "// @move_max distance", "// @outline width" and "// @stage stage".
 static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
     static const struct {
         const char* name;
@@ -413,12 +457,23 @@ static b8 lines_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
         if (word_is(text, word, "color") || word_is(text, word, "range") || word_is(text, word, "default")) {
             return fail(parser, at, "'@%.*s' has to be on the same line as its value, behind it", (i32)word_length, text + word);
         }
+        if (word_is(text, word, "stage")) {
+            if (!stage_read(parser, blanks_skip(text, word + word_length), info)) return false;
+            continue;
+        }
+        if (info->is_picture && (word_is(text, word, "light") || word_is(text, word, "move_max") || word_is(text, word, "outline"))) {
+            return fail(parser, at, "'@%.*s' is for surfaces, and this shader has a picture()", (i32)word_length, text + word);
+        }
         if (word_is(text, word, "light")) {
             if (!look_read(parser, blanks_skip(text, word + word_length), info)) return false;
             continue;
         }
         if (word_is(text, word, "move_max")) {
-            if (!move_max_read(parser, blanks_skip(text, word + word_length), info)) return false;
+            if (!distance_read(parser, blanks_skip(text, word + word_length), info, &move_max_line, &info->move_value, &info->move_factor)) return false;
+            continue;
+        }
+        if (word_is(text, word, "outline")) {
+            if (!distance_read(parser, blanks_skip(text, word + word_length), info, &outline_line, &info->outline_value, &info->outline_factor)) return false;
             continue;
         }
         if (!word_is(text, word, "texture")) return fail(parser, at, "'@%.*s' is unknown", (i32)word_length, text + word);
@@ -478,12 +533,35 @@ u32 material_shader_looks_needed(const MATERIAL_SHADER_INFO* info, E_MATERIAL_LO
 }
 //END Light
 
+//START Pictures
+static b8 picture_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    static const char* const others[] = {"fragment", "vertex", "outline", "light", "ambient"};
+    for (u32 i = 0; i < sizeof(others) / sizeof(others[0]); ++i) {
+        const u64 at = words_find(parser->code, "fn", others[i]);
+        if (at != INVALID_ID_U64) return fail(parser, at, "%s() is for surfaces, and this shader has a picture()", others[i]);
+    }
+    for (u64 i = 0; parser->code[i]; ++i) {
+        info->reads_picture |= word_is(parser->code, i, "picture_at");
+        info->reads_depth |= word_is(parser->code, i, "picture_depth");
+    }
+    const u64 start = words_find(parser->code, "fn", "picture");
+    return function_check(parser->code, start, (const char* const[]){"picture_input", "material_values"}, 2, (const char* const[]){"->vec3f", "->vec3<f32>"}) == 2 ||
+           fail(parser, start, "it has to be 'fn picture(in: picture_input, m: material_values) -> vec3f'");
+}
+//END Pictures
+
 b8 material_shader_parse(const char* text, MATERIAL_SHADER_INFO* out_info, char* out_error) {
-    *out_info = (MATERIAL_SHADER_INFO){.move_value = INVALID_ID};
+    *out_info = (MATERIAL_SHADER_INFO){.move_value = INVALID_ID, .outline_value = INVALID_ID};
     out_error[0] = 0;
     PARSER parser = {.text = text, .code = code_copy(text), .error = out_error};
 
-    b8 result = values_read(&parser, out_info) && lines_read(&parser, out_info) && vertex_read(&parser, out_info) && light_read(&parser, out_info);
+    out_info->is_picture = words_find(parser.code, "fn", "picture") != INVALID_ID_U64;
+    b8 result = values_read(&parser, out_info) && lines_read(&parser, out_info);
+    if (out_info->is_picture) {
+        result = result && picture_read(&parser, out_info);
+    } else {
+        result = result && vertex_read(&parser, out_info) && outline_read(&parser, out_info) && light_read(&parser, out_info);
+    }
     static const char* const forbidden[] = {"@group", "@binding", "@vertex", "@fragment", "@compute"};
     for (u64 i = 0; result && parser.code[i]; ++i) {
         for (u32 f = 0; f < sizeof(forbidden) / sizeof(forbidden[0]) && parser.code[i] == '@'; ++f) {
@@ -491,7 +569,7 @@ b8 material_shader_parse(const char* text, MATERIAL_SHADER_INFO* out_info, char*
         }
         if (parser.code[i] == '.' && word_is(parser.code, i + 1, "time")) out_info->uses_time = true;
     }
-    if (result && words_find(parser.code, "fn", "fragment") == INVALID_ID_U64) {
+    if (result && !out_info->is_picture && words_find(parser.code, "fn", "fragment") == INVALID_ID_U64) {
         result = fail(&parser, 0, "there is no 'fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>)'");
     }
     yfree(parser.code);
@@ -587,14 +665,15 @@ static void element_read_write(WRITER* writer, const MATERIAL_SHADER_VALUE* valu
 }
 
 static void values_reader_write(WRITER* writer, const MATERIAL_SHADER_INFO* info) {
-    const u32 unit_count = info->values_size / 16;
+    // The last one is only for the outline.
+    const u32 unit_count = info->outline_offset / 16;
     write_format(writer, "#ifdef MDI\nvar<private> material_set_flags: u32;\nvar<private> material_place: u32;\nvar<private> material_textures: vec4u;\n");
     write_format(writer, "fn material_load(place: u32) -> material_values {\n    material_place = place;\n");
-    if (info->texture_count > 0) write_format(writer, "    material_textures = material_buffer[place + %uu];\n", unit_count);
+    if (info->texture_count > 0) write_format(writer, "    material_textures = material_buffer[place + %uu];\n", info->values_size / 16);
     for (u32 i = 0; i < unit_count; ++i) write_format(writer, "    let unit_%u = material_buffer[place + %uu];\n", i, i);
     // Also units, and not the author's struct: naga gives an array in it the layout of buffers everywhere, also in local
     // variables, where SPIR-V doesn't allow one.
-    write_format(writer, "#else\nstruct material_unit {\n    numbers: vec4u,\n};\nstruct material_data {\n    units: array<material_unit, %u>,\n};\n", unit_count);
+    write_format(writer, "#else\nstruct material_unit {\n    numbers: vec4u,\n};\nstruct material_data {\n    units: array<material_unit, %u>,\n};\n", info->values_size / 16);
     write_format(writer, "fn material_load() -> material_values {\n");
     for (u32 i = 0; i < unit_count; ++i) write_format(writer, "    let unit_%u = object_ubo.material.units[%u].numbers;\n", i, i);
     write_format(writer, "#endif\n");
@@ -694,6 +773,16 @@ static void move_write(WRITER* writer, const MATERIAL_SHADER_INFO* info) {
                          "    return result;\n}\n");
 }
 
+// Its color and how wide it is, only for the variant that draws outlines. After material_load().
+static void outline_write(WRITER* writer, const MATERIAL_SHADER_INFO* info) {
+    const u32 unit = info->outline_offset / 16;
+    write_format(writer, "#ifdef OUTLINE\nfn material_outline() -> vec4f {\n#ifdef MDI\n    return bitcast<vec4f>(material_buffer[material_place + %uu]);\n"
+                         "#else\n    return bitcast<vec4f>(object_ubo.material.units[%u].numbers);\n#endif\n}\n", unit, unit);
+    write_format(writer, "fn material_outline_color(in: surface_input, m: material_values) -> vec3f {\n");
+    if (info->has_outline_color) write_format(writer, "    if ((m.material_flags & %uu) == 0u) {\n        return outline(in, m);\n    }\n", MATERIAL_FLAG_OUTLINE_COLOR);
+    write_format(writer, "    return material_outline().rgb;\n}\n#endif\n");
+}
+
 static b8 has_function(const char* text, const char* name) {
     char* code = code_copy(text);
     const b8 result = words_find(code, "fn", name) != INVALID_ID_U64;
@@ -732,8 +821,11 @@ char* material_shader_assemble(const MATERIAL_SHADER_INFO* info, const MATERIAL_
     ++after;
     WRITER writer = {0};
     u32 part = 0;
-    if (info->has_vertex) {
-        write_format(&writer, "#define MOVES\n");
+    if (info->has_vertex || info->is_picture) {
+        if (info->has_vertex) write_format(&writer, "#define MOVES\n");
+        if (info->is_picture) write_format(&writer, "#define PICTURE\n");
+        if (info->is_light_stage) write_format(&writer, "#define PICTURE_LIGHT\n");
+        if (info->reads_depth) write_format(&writer, "#define PICTURE_DEPTH\n");
         part_end(&writer, out_parts, part++, "what the engine wrote for the material", 1);
     }
     const u64 before = (u64)(place - template_text) + 1;
@@ -752,6 +844,7 @@ char* material_shader_assemble(const MATERIAL_SHADER_INFO* info, const MATERIAL_
     if (files->is_lit) {
         const E_MATERIAL_LOOK look = look_used(info, files->look);
         const char* look_text = looks & (1u << look) ? files->looks[look].text : 0;
+        outline_write(&writer, info);
         light_calls_write(&writer, info, look_names[look], look_text && has_function(look_text, "light"), look_text && has_function(look_text, "ambient"));
     }
     part_end(&writer, out_parts, part++, "what the engine wrote for the material", 1);

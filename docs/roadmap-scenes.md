@@ -139,7 +139,32 @@ One group is one Ctrl+Z. It begins with `edit_started` and ends with `edit_commi
 
 ## Steps
 
-All steps are finished: [scenes-history.md](scenes-history.md). What is built on them is in [roadmap-editor.md](roadmap-editor.md) and [roadmap-assets.md](roadmap-assets.md).
+The first steps are finished: [scenes-history.md](scenes-history.md). What is built on them is in [roadmap-editor.md](roadmap-editor.md) and [roadmap-assets.md](roadmap-assets.md).
+
+Two are left (owner, 2026-12-27): example scenes for everyone, and a fair that shows what the engine can do. Today there are three scenes, two of them nearly empty. Looks, flags, outlines, effects over the whole picture and the character course are built by code of the testbed behind flags such as `--look-demo`, so nobody can open them in the editor, change them or learn from them.
+
+### A. Example scenes
+
+- **Goal:** one small scene per topic, made of entities in a `.y_scene` file, which opens and can be changed in the editor.
+- **Folders:**
+  - `assets/scenes/tests/`: Sponza (`test_scene`), `box_scene` and `character_scene`. They look the same as today, because the picture tests and all measured speeds depend on them.
+  - `assets/scenes/examples/`: metal and roughness, cutout and glowing materials; looks; outlines; moving vertices; effects over the whole picture; lights and shadows; sky; animated characters; physics; a character controller; sound.
+- **The demo flags stay,** but load these scenes instead of building them in code, so that nothing exists twice. What only code can do, such as `--meshes=N`, stays code.
+- **From now on,** a new feature that can be seen or heard comes with its example scene.
+- **To decide first:** do the scenes move into folders, or only the new ones? Moving changes paths in the testbed, tests and docs; the IDs in scenes keep working. And do games need the examples: they make the testbed's download larger, also on the web and in the Android app, so prefer models that are already there.
+- **Watch out:** the picture tests place looks, flags and outlines beside Sponza at fixed places. Their pictures must stay the same, or be looked at and saved again.
+- **Files:** `assets/scenes/`, `testbed_lib/src/game_world.c`, `game_pictures.c`, `character_course.c`, `testbed/src/main.zig`, `docs/scripting/scenes.md`.
+- **Done when:** each scene opens in the editor without errors and runs with `ywmaa --run <project> --scene <scene>` on both backends, a test loads all of them, the demo flags show the same as before, and the picture tests pass.
+
+### B. The fair
+
+- **Goal:** `assets/scenes/fair.y_scene`, a hall with a path and a stand for each feature, to walk through on the PC, the phone, the web and in VR.
+- **Made of the examples,** as scenes in a scene, so that nothing is built twice. A better example is also a better stand.
+- **Stands for rendering first:** metal and roughness, the four looks and an own one, cutout and glowing, flags, outlines, 256 lights, shadows and ambient occlusion, animated characters. Then physics and sound.
+- **Effects over the whole picture get rooms:** a `TriggerArea` switches the `PictureEffect` on while someone is inside.
+- **To decide first:** how the signs are written. Text in the 3D world doesn't exist yet, so it is panels of the UI or pictures. Also which models are added, with licenses that allow it.
+- **Watch out:** phones and the Quest can't draw all stands at full cost at once. Many lights and effects are only on near their stand, and walls between them let Hi-Z culling hide the rest.
+- **Done when:** one can walk past every stand on the PC, the phone and the Quest, each sign says what is shown and which file to open, a flag of the testbed starts it, and its speed on all three is in the history.
 
 ## Decisions
 

@@ -5,9 +5,10 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
 1. [Animation](roadmap-animation.md) steps 1 to 3
-2. A small, complete game made only in the editor, to see what is missing
-3. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
-4. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
+2. [Example scenes, then the fair](roadmap-scenes.md#steps): steps A and B of the scenes. They also show what the editor still lacks
+3. A small, complete game made only in the editor, to see what is missing
+4. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
+5. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots
 
 YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come first.
 
@@ -57,7 +58,7 @@ Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: socket
 
 ### Scenes and game objects
 
-Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). Its steps are done: [scenes-history.md](scenes-history.md).
+Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). What is done: [scenes-history.md](scenes-history.md). Left: example scenes and a fair of the features.
 
 - A game is built from scenes, as in Godot: trees of entities with components
 - Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games

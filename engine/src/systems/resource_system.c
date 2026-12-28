@@ -1,11 +1,13 @@
 #include "resource_system.h"
 
+#include "core/engine.h"
 #include "core/logger.h"
 #include "core/ystring.h"
 #include "assets/asset_cooker.h"
 #include "assets/asset_registry.h"
 #include "io/filesystem.h"
 #include "io/vfs.h"
+#include "io/vfs_pak.h"
 
 // Known resource loaders.
 #include "resources/loaders/text_loader.h"
@@ -22,6 +24,7 @@ typedef struct RESOURCE_SYSTEM_STATE {
     RESOURCE_LOADER* registered_loaders;
     ASSET_REGISTRY* registry;
     ASSET_COOKER* cooker;
+    VFS_PAK* game_pak;
     b8 is_app;
 } RESOURCE_SYSTEM_STATE;
 
@@ -63,12 +66,23 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
         return true;
     }
 
-    if (!vfs_mount("res", typed_config->asset_base_path, false) || !vfs_mount("engine", typed_config->asset_base_path, true)) {
-        return false;
+    const char* pak_path = engine_pak_get();
+    if (pak_path && pak_path[0]) {
+        VFS_PAK* pak = 0;
+        if (!vfs_pak_mount_game(pak_path, 0, &pak)) {
+            PRINT_ERROR("Failed to mount game archive '%s'.", pak_path);
+            return false;
+        }
+        state_ptr = state;
+        state_ptr->config = *typed_config;
+        state_ptr->game_pak = pak;
+    } else {
+        if (!vfs_mount("res", typed_config->asset_base_path, false) || !vfs_mount("engine", typed_config->asset_base_path, true)) {
+            return false;
+        }
+        state_ptr = state;
+        state_ptr->config = *typed_config;
     }
-
-    state_ptr = state;
-    state_ptr->config = *typed_config;
 
     void* array_block = state + sizeof(RESOURCE_SYSTEM_STATE);
     state_ptr->registered_loaders = array_block;
@@ -104,6 +118,10 @@ void resource_system_shutdown(void* state) {
         asset_cooker_destroy(state_ptr->cooker);
 #endif
         asset_registry_destroy(state_ptr->registry);
+        if (state_ptr->game_pak) {
+            vfs_pak_unmount(state_ptr->game_pak);
+            state_ptr->game_pak = 0;
+        }
         vfs_unmount("res");
         vfs_unmount("engine");
         vfs_unmount(ASSET_COOKED_MOUNT);

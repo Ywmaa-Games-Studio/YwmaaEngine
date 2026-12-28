@@ -11,6 +11,7 @@
 #include "io/file_watch.h"
 #include "io/picked.h"
 #include "io/vfs.h"
+#include "io/vfs_pak.h"
 #include "platform/platform_shell.h"
 #include "platform/platform_window.h"
 #include "platform/xr/platform_xr.h"
@@ -135,6 +136,7 @@ static u32 character_stress_count = 0;
 static u32 light_stress_count = 0;
 static char character_model[64] = "Fox";
 static char project_to_open[512] = {0};
+static char pak_file[512] = {0};
 static b8 pending_shadows_enabled = true;
 static b8 pending_shadow_lag_enabled = true;
 static b8 has_xr_foveation_override = false;
@@ -162,6 +164,19 @@ b8 engine_create(APPLICATION* game_instance) {
     }
 
     create_time = platform_get_absolute_time();
+    // When booting from a .ypak, peek its manifest before memory_system_init so loading triggers 0 heap growths.
+    if (pak_file[0] && game_instance->app_config.memory.max_size == 0) {
+        LEVEL_MEMORY_MANIFEST manifest;
+        if (vfs_pak_peek_manifest_file(pak_file, "res://scenes/tests/test_scene.y_scene", &manifest) ||
+            vfs_pak_peek_manifest_file(pak_file, 0, &manifest)) {
+            const u64 min_needed = MEMORY_DEFAULT_INITIAL_SIZE + manifest.level_cpu_bytes + manifest.shared_cpu_bytes +
+                                   manifest.level_scratch_peak_bytes + (manifest.level_vram_bytes / 2u);
+            const u64 aligned_needed = (min_needed + MEBIBYTES(1) - 1) & ~(MEBIBYTES(1) - 1);
+            if (game_instance->app_config.memory.initial_size < aligned_needed) {
+                game_instance->app_config.memory.initial_size = aligned_needed;
+            }
+        }
+    }
     // Memory system must be the first thing to be stood up.
     if (!memory_system_init(game_instance->app_config.memory)) {
         PRINT_ERROR("Failed to initialize memory system; shutting down.");
@@ -1062,6 +1077,14 @@ void engine_project_set(const char* path) {
 
 const char* engine_project_get(void) {
     return project_to_open;
+}
+
+void engine_pak_set(const char* path) {
+    string_ncopy(pak_file, path, sizeof(pak_file) - 1);
+}
+
+const char* engine_pak_get(void) {
+    return pak_file;
 }
 
 void engine_moving_camera_set(b8 enabled) {

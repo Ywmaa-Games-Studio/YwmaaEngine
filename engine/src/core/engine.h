@@ -159,6 +159,9 @@ YAPI const char* engine_assets_folder_get(void);
 /** @brief The project that the editor opens, a folder or a .yproj file (used by --project). "" without it. */
 YAPI void engine_project_set(const char* path);
 YAPI const char* engine_project_get(void);
+/** @brief Mounts a single `.ypak` archive for res://, engine://, and cooked:// (used by --pak). "" without it. */
+YAPI void engine_pak_set(const char* path);
+YAPI const char* engine_pak_get(void);
 /** @brief Which model the characters are, a name in assets/models without extension (used by --character-model). */
 YAPI void engine_character_model_set(const char* name);
 YAPI const char* engine_character_model_get(void);

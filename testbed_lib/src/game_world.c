@@ -9,9 +9,12 @@
 #include <assets/asset_registry.h>
 #include <core/engine.h>
 #include <core/logger.h>
+#include <core/ymemory.h>
 #include <core/ystring.h>
+#include <io/vfs_pak.h>
 #include <math/transform.h>
 #include <math/ymath.h>
+#include <renderer/render_commands.h>
 #include <scene/scene_file.h>
 #include <scene/scene_switch.h>
 #include <systems/job_system.h>
@@ -88,11 +91,38 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     GAME_WORLD* world = &state->world;
     game_world_destroy(state);
 
-    world->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = state->scene, .camera = state->world_camera});
-    if (!world->tree) return false;
-    game_library_types_register(world->tree->world);
     char path[256];
     string_format(path, "res://scenes/%s.y_scene", scene_name);
+
+    LEVEL_MEMORY_MANIFEST manifest;
+    ALLOCATOR tree_alloc = {0};
+    if (vfs_pak_manifest_find_path(path, &manifest) && manifest.level_cpu_bytes > 0) {
+        LEVEL_MEMORY_BUDGETS budgets;
+        LEVEL_PREFLIGHT_RESULT preflight;
+        asset_level_budgets_query(&budgets);
+        if (!asset_level_preflight_check(&manifest, &budgets, &preflight)) {
+            PRINT_ERROR("[LEVEL] Pre-flight check failed for '%s': %s", path, preflight.message);
+            return false;
+        }
+        linear_allocator_create(manifest.level_cpu_bytes, 0, &world->level_arena);
+        if (!world->level_arena.memory) {
+            PRINT_ERROR("[LEVEL] Failed to allocate %llu B level arena for '%s'.", (unsigned long long)manifest.level_cpu_bytes, path);
+            return false;
+        }
+        world->has_level_arena = true;
+        world->level_manifest = manifest;
+        tree_alloc = allocator_linear(&world->level_arena);
+    }
+
+    world->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.allocator = tree_alloc, .render_scene = state->scene, .camera = state->world_camera});
+    if (!world->tree) {
+        if (world->has_level_arena) {
+            linear_allocator_destroy(&world->level_arena);
+            world->has_level_arena = false;
+        }
+        return false;
+    }
+    game_library_types_register(world->tree->world);
     const ENTITY_HANDLE scene = world->scene = scene_file_load(world->tree, path, ENTITY_HANDLE_INVALID);
     if (entity_handle_is_valid(scene)) world->physics = scene_physics_create(&(SCENE_PHYSICS_CONFIG){.tree = world->tree, .before_step = before_step, .user_data = state});
     // Only those who have an AudioSource need it, so without memory for it the scene is silent.
@@ -101,7 +131,21 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     if (!world->physics) {
         scene_tree_destroy(world->tree);
         world->tree = 0;
+        if (world->has_level_arena) {
+            linear_allocator_destroy(&world->level_arena);
+            world->has_level_arena = false;
+        }
         return false;
+    }
+    if (world->has_level_arena) {
+        MEMORY_HEAP_STATS heap = {0};
+        ymemory_heap_stats(&heap);
+        PRINT_INFO("[LEVEL] '%s' loaded into level arena: used=%llu/%llu B, arena_growths=%u, heap_growths=%u",
+                   path,
+                   (unsigned long long)linear_allocator_allocated(&world->level_arena),
+                   (unsigned long long)linear_allocator_reserved(&world->level_arena),
+                   world->level_arena.growth_count,
+                   heap.growth_count);
     }
     world->sun = entity_find(world->tree, scene, "sun");
     world->point_light_1 = entity_find(world->tree, scene, "point_light_1");
@@ -252,6 +296,11 @@ void game_world_destroy(TESTBED_GAME_STATE* state) {
     scene_physics_destroy(state->world.physics);
     scene_tree_destroy(state->world.tree);
     render_scene_unload_world(state->scene);  // Nothing is drawn without a world.
+    if (state->world.has_level_arena) {
+        if (render_scene_has_gpu(state->scene)) render_retired_run_all();
+        linear_allocator_destroy(&state->world.level_arena);
+        PRINT_INFO("[LEVEL] Unloaded level arena in O(1).");
+    }
     state->world = (GAME_WORLD){0};
 }
 

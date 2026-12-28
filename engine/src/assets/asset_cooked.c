@@ -5,6 +5,7 @@
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
 #include "io/filesystem.h"
+#include "io/vfs_pak.h"
 #include "resources/image_mips.h"
 #include "resources/texture_compress.h"
 
@@ -61,6 +62,10 @@ void asset_cooked_texture_name(ASSET_ID id, char* out_path) {
 }
 
 b8 asset_cooked_mount(void) {
+    if (vfs_pak_has_mount("res") && !vfs_mount_has_folder("res")) {
+        if (!vfs_pak_has_mount(ASSET_COOKED_MOUNT)) vfs_pak_mirror_submount("res", ASSET_COOKED_MOUNT, "cooked/");
+        return true;
+    }
     const b8 is_app = filesystem_exists(ASSET_INDEX_PATH);
     char folder[VFS_PATH_MAX];
     if (!vfs_mounts_same("cache", "cache") && !is_app) return vfs_mount(ASSET_COOKED_MOUNT, ".ywmaa/cache/assets", false), false;

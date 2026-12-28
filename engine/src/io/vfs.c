@@ -1,6 +1,7 @@
 #include "vfs.h"
 
 #include "core/logger.h"
+#include "io/vfs_archive_hook.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -123,10 +124,20 @@ void vfs_unmount(const char* name) {
     if (mount) atomic_store_explicit(&mount->is_used, false, memory_order_release);
 }
 
+b8 vfs_mount_has_folder(const char* name) {
+    return name && mount_find(name, strlen(name)) != 0;
+}
+
 b8 vfs_mounts_same(const char* name0, const char* name1) {
+    if (!name0 || !name1) return false;
     const VFS_MOUNT* mount0 = mount_find(name0, strlen(name0));
     const VFS_MOUNT* mount1 = mount_find(name1, strlen(name1));
-    return mount0 && mount1 && strcmp(mount0->folder, mount1->folder) == 0;
+    if (mount0 && mount1) return strcmp(mount0->folder, mount1->folder) == 0;
+    if (!mount0 && !mount1) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        return archive && archive->mounts_same && archive->mounts_same(name0, name1);
+    }
+    return false;
 }
 
 b8 vfs_mount_defaults(const char* application_name) {

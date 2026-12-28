@@ -33,28 +33,21 @@ static struct {
     u32 last_id;
 } reads;
 
-static b8 stream_seek(void* file, u64 offset) {
-#ifdef _WIN32
-    return _fseeki64(file, (i64)offset, SEEK_SET) == 0;
-#else
-    return fseeko(file, (off_t)offset, SEEK_SET) == 0;
-#endif
-}
-
 // False if it couldn't be read.
 static b8 read_run(READ* read, FILE_HANDLE* file, u8* piece) {
-    if (!stream_seek(file->handle, read->offset)) return false;
+    if (!filesystem_seek(file, (i64)read->offset, FILE_SEEK_SET)) return false;
     while (read->done < read->size) {
         const u64 left = read->size - read->done;
         const u64 wanted = left < PIECE_SIZE ? left : PIECE_SIZE;
-        const u64 got = fread(piece, 1, wanted, file->handle);
+        u64 got = 0;
+        const b8 ok = filesystem_read_some(file, wanted, piece, &got);
         ymutex_lock(&reads.mutex);
         const b8 is_cancelled = read->is_cancelled;
-        if (!is_cancelled) memcpy((u8*)read->out + read->done, piece, got);
+        if (!is_cancelled && got) memcpy((u8*)read->out + read->done, piece, got);
         ymutex_unlock(&reads.mutex);
         if (is_cancelled) return true;
         read->done += got;
-        if (got < wanted) return !ferror((FILE*)file->handle);
+        if (got < wanted) return ok;
     }
     return true;
 }

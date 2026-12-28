@@ -826,49 +826,83 @@ static ASSET_MEMORY_FOOTPRINT footprint_read(const ASSET_INFO* info) {
     return footprint;
 }
 
-b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path, b8 (*is_there)(const char* cooked_path, void* user), void* user) {
+u8* asset_registry_index_build(
+    ASSET_REGISTRY* registry,
+    PFN_asset_index_filter include,
+    PFN_asset_index_cooked is_there,
+    PFN_asset_index_deps extra_deps,
+    void* user,
+    u64* out_size) {
+    if (out_size) *out_size = 0;
+    if (!registry) return 0;
     INDEX_ENTRY* entries = darray_create(INDEX_ENTRY);
     ASSET_ID* dependencies = darray_create(ASSET_ID);
+    ASSET_ID* augmented = extra_deps ? darray_create(ASSET_ID) : 0;
     char* texts = darray_create(char);
     const char end = 0;
     darray_push(texts, end);
 
     ymutex_lock(&registry->mutex);
     const u32 count = (u32)darray_length(registry->content.entries);
+    const b8 has_footprints = darray_length(registry->content.footprints) == count;
     u32 previous_path = 0;
     for (u32 i = 0; i < count; ++i) {
         const ASSET_INFO* info = &registry->content.entries[i];
+        if (include && !include(info, user)) continue;
         INDEX_ENTRY entry = {.id = info->id, .file_id = info->file_id, .type = (u32)info->type};
-        entry.footprint = darray_length(registry->content.footprints) ? registry->content.footprints[i] : footprint_read(info);
+        entry.footprint = has_footprints ? registry->content.footprints[i] : footprint_read(info);
         entry.path = index_text_add(&texts, info->path, &previous_path);
         entry.key = index_text_add(&texts, info->key, 0);
         entry.cooked_path = index_text_add(&texts, !is_there || is_there(info->cooked_path, user) ? info->cooked_path : "", 0);
         entry.first_dependency = (u32)darray_length(dependencies);
-        entry.dependency_count = info->dependency_count;
-        for (u32 d = 0; d < info->dependency_count; ++d) darray_push(dependencies, info->dependencies[d]);
+        if (extra_deps) {
+            darray_clear(augmented);
+            for (u32 d = 0; d < info->dependency_count; ++d) darray_push(augmented, info->dependencies[d]);
+            ymutex_unlock(&registry->mutex);
+            extra_deps(info, &augmented, user);
+            ymutex_lock(&registry->mutex);
+            const u32 dep_count = (u32)darray_length(augmented);
+            entry.dependency_count = dep_count;
+            for (u32 d = 0; d < dep_count; ++d) darray_push(dependencies, augmented[d]);
+        } else {
+            entry.dependency_count = info->dependency_count;
+            for (u32 d = 0; d < info->dependency_count; ++d) darray_push(dependencies, info->dependencies[d]);
+        }
         darray_push(entries, entry);
     }
     ymutex_unlock(&registry->mutex);
 
+    const u32 entry_count = (u32)darray_length(entries);
     INDEX_HEADER header = {0};
     header.resource.magic_number = RESOURCE_MAGIC;
     header.resource.resource_type = RESOURCE_TYPE_CUSTOM;
     header.resource.version = INDEX_VERSION;
-    header.entry_count = count;
+    header.entry_count = entry_count;
     header.dependency_count = (u32)darray_length(dependencies);
     header.text_size = (u32)darray_length(texts);
-    const u64 entries_size = sizeof(INDEX_ENTRY) * count, dependencies_size = sizeof(ASSET_ID) * header.dependency_count;
+    const u64 entries_size = sizeof(INDEX_ENTRY) * entry_count, dependencies_size = sizeof(ASSET_ID) * header.dependency_count;
     const u64 size = sizeof(header) + entries_size + dependencies_size + header.text_size;
     u8* bytes = yallocate_aligned(size, 16, MEMORY_TAG_RESOURCE);
-    memcpy(bytes, &header, sizeof(header));
-    if (count) memcpy(bytes + sizeof(header), entries, entries_size);
-    if (dependencies_size) memcpy(bytes + sizeof(header) + entries_size, dependencies, dependencies_size);
-    memcpy(bytes + sizeof(header) + entries_size + dependencies_size, texts, header.text_size);
-    const b8 result = filesystem_write_file(path, bytes, size);
-    yfree(bytes);
+    if (bytes) {
+        memcpy(bytes, &header, sizeof(header));
+        if (entry_count) memcpy(bytes + sizeof(header), entries, entries_size);
+        if (dependencies_size) memcpy(bytes + sizeof(header) + entries_size, dependencies, dependencies_size);
+        memcpy(bytes + sizeof(header) + entries_size + dependencies_size, texts, header.text_size);
+        if (out_size) *out_size = size;
+    }
     darray_destroy(entries);
     darray_destroy(dependencies);
+    if (augmented) darray_destroy(augmented);
     darray_destroy(texts);
+    return bytes;
+}
+
+b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path, b8 (*is_there)(const char* cooked_path, void* user), void* user) {
+    u64 size = 0;
+    u8* bytes = asset_registry_index_build(registry, 0, is_there, 0, user, &size);
+    if (!bytes) return false;
+    const b8 result = filesystem_write_file(path, bytes, size);
+    yfree(bytes);
     return result;
 }
 

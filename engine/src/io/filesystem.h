@@ -7,7 +7,14 @@ typedef struct FILE_HANDLE {
     // Opaque handle to internal file handle.
     void* handle;
     b8 is_valid;
+    b8 is_virtual;
 } FILE_HANDLE;
+
+typedef enum E_FILE_SEEK {
+    FILE_SEEK_SET = 0,
+    FILE_SEEK_CUR = 1,
+    FILE_SEEK_END = 2
+} E_FILE_SEEK;
 
 typedef enum E_FILE_MODES {
     FILE_MODE_READ = 0x1,
@@ -160,6 +167,15 @@ YAPI void filesystem_close(FILE_HANDLE* handle);
  * @return
  */
 YAPI b8 filesystem_size(FILE_HANDLE* handle, u64* out_size);
+
+/** @brief Moves the read cursor inside an open file (OS or virtual archive). */
+YAPI b8 filesystem_seek(FILE_HANDLE* handle, i64 offset, E_FILE_SEEK origin);
+
+/** @brief Reports the current read cursor inside an open file (OS or virtual archive). */
+YAPI b8 filesystem_tell(FILE_HANDLE* handle, u64* out_position);
+
+/** @brief Reads up to max_size bytes. Returns true on partial reads and clean EOF (out_bytes_read < max_size); false on error. */
+YAPI b8 filesystem_read_some(FILE_HANDLE* handle, u64 max_size, void* out_data, u64* out_bytes_read);
 
 /** 
  * Reads up to a newline or EOF.

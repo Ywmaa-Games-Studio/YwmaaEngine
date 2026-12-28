@@ -97,6 +97,22 @@ YAPI void asset_registry_target_set(ASSET_REGISTRY* registry, E_ASSET_TARGET tar
 /** @brief Looks again for the cooked files of a model and its parts. The cooker does this. */
 YAPI void asset_registry_cooked_update(ASSET_REGISTRY* registry, ASSET_ID model, E_ASSET_TARGET target);
 
+typedef b8 (*PFN_asset_index_filter)(const ASSET_INFO* info, void* user);
+typedef b8 (*PFN_asset_index_cooked)(const char* cooked_path, void* user);
+typedef void (*PFN_asset_index_deps)(const ASSET_INFO* info, ASSET_ID** out_deps, void* user);
+
+/**
+ * @brief Builds the binary `asset_index.bin` buffer in memory with optional entry filtering, cooked availability check,
+ *        and augmented dependencies (e.g. cooked model -> texture/material edges). Free with yfree().
+ */
+YAPI u8* asset_registry_index_build(
+    ASSET_REGISTRY* registry,
+    PFN_asset_index_filter include,
+    PFN_asset_index_cooked is_there,
+    PFN_asset_index_deps extra_deps,
+    void* user,
+    u64* out_size);
+
 /**
  * @brief Saves what the registry knows as one file, with what each asset takes in memory.
  * @param is_there Whether an app has this cooked file: it may leave some out, whose sources it has. Can be 0, then it has all.

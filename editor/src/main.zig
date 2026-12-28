@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 
 extern fn engine_main(backend: RendererBackend) i32;
 extern fn asset_cook_project(path: [*:0]const u8, target: [*:0]const u8) i32;
+extern fn asset_pack_project(path: [*:0]const u8, target: [*:0]const u8, out_path: [*:0]const u8, scenes: [*]const [*:0]const u8, scene_count: u32, include_sources: bool, compress: bool) i32;
 extern fn editor_program_set(path: [*:0]const u8) void;
 extern fn run_prepare(project: [*:0]const u8, scene: [*:0]const u8, view: [*:0]const u8) i32;
 extern fn engine_project_set(path: [*:0]const u8) void;
@@ -22,10 +23,12 @@ const usage =
     \\ywmaa [project] [options]
     \\ywmaa --run <project> [--scene <scene>] [options]
     \\ywmaa cook [project] [--target=pc|android|quest|web|headless]
+    \\ywmaa pack|export [project] [--target=pc|android|quest|web|headless] [--out <file.ypak>] [--scene <res://...>] [--include-sources] [--no-compress]
     \\
     \\  --run <project>              plays the game, without the editor
     \\  --scene <scene>              starts with this scene, its ID or res:// path. Without: the project's entry scene
     \\  cook                         gives new assets their IDs and cooks what changed, without a window
+    \\  pack, export                 packs reachable cooked assets and manifests into a .ypak archive
     \\  project                      a folder with a project.yproj, or that file. Without: the last one
     \\  --renderer=VULKAN|WEBGPU     what the editor itself draws with. With --run: in place of the project's
     \\  --render-thread=auto|on|off  pipelined render thread mode
@@ -51,6 +54,7 @@ pub fn main(init: std.process.Init) !u8 {
     var is_first = true;
     while (it.next()) |arg| : (is_first = false) {
         if (is_first and std.mem.eql(u8, arg, "cook")) return cook(allocator, &it);
+        if (is_first and (std.mem.eql(u8, arg, "pack") or std.mem.eql(u8, arg, "export"))) return pack(io, allocator, &it);
         if (std.mem.startsWith(u8, arg, "--renderer=")) {
             chosen_backend = std.meta.stringToEnum(RendererBackend, arg["--renderer=".len..]) orelse return fail(arg);
         } else if (std.mem.startsWith(u8, arg, "--benchmark=")) {
@@ -127,6 +131,37 @@ fn cook(allocator: std.mem.Allocator, it: *std.process.Args.Iterator) !u8 {
         }
     }
     return if (asset_cook_project(project, target) == 0) 0 else 1;
+}
+
+fn pack(io: std.Io, allocator: std.mem.Allocator, it: *std.process.Args.Iterator) !u8 {
+    var project: [:0]const u8 = ".";
+    var target: [:0]const u8 = "pc";
+    var out_path: [:0]const u8 = "";
+    var include_sources = false;
+    var compress = true;
+    var scenes: [64][*:0]const u8 = undefined;
+    var scene_count: u32 = 0;
+    while (it.next()) |arg| {
+        if (std.mem.startsWith(u8, arg, "--target=")) {
+            target = try allocator.dupeSentinel(u8, arg["--target=".len..], 0);
+        } else if (std.mem.eql(u8, arg, "--out")) {
+            out_path = try pathResolve(io, allocator, it.next() orelse return fail(arg));
+        } else if (std.mem.eql(u8, arg, "--scene")) {
+            if (scene_count < scenes.len) {
+                scenes[scene_count] = (try allocator.dupeSentinel(u8, it.next() orelse return fail(arg), 0)).ptr;
+                scene_count += 1;
+            }
+        } else if (std.mem.eql(u8, arg, "--include-sources")) {
+            include_sources = true;
+        } else if (std.mem.eql(u8, arg, "--no-compress")) {
+            compress = false;
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            return fail(arg);
+        } else {
+            project = try pathResolve(io, allocator, arg);
+        }
+    }
+    return if (asset_pack_project(project, target, out_path, &scenes, scene_count, include_sources, compress) == 0) 0 else 1;
 }
 
 fn fail(arg: []const u8) u8 {

@@ -1,7 +1,9 @@
 #pragma once
 // The testbed's world: a scene tree (scene/scene_tree.h) filled from the scenes in assets/scenes, and what moves in it.
 
+#include <assets/asset_memory_analyzer.h>
 #include <defines.h>
+#include <memory/linear_allocator.h>
 #include <scene/scene_animation.h>
 #include <scene/scene_audio.h>
 #include <scene/scene_physics.h>
@@ -33,6 +35,9 @@ typedef struct GAME_WORLD {
     ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
     SCENE_AUDIO* audio;
     SCENE_ANIMATION* animation;
+    LINEAR_ALLOCATOR level_arena;
+    b8 has_level_arena;
+    LEVEL_MEMORY_MANIFEST level_manifest;
 } GAME_WORLD;
 
 b8 game_world_load_main(struct TESTBED_GAME_STATE* state);

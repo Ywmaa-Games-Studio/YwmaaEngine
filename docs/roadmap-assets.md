@@ -64,7 +64,10 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Reads `.y_sky` files, which name the six pictures of a sky |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |
 | [filesystem.h](../engine/src/io/filesystem.h) | File I/O. Takes the system's paths and paths with a mount |
-| [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `cooked://` (in `cache://`, or in the assets of an app), `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
+| [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `cooked://` (in `cache://`, or in the assets of an app), `user://` and those of plugins. Each shows a folder or a `.ypak` archive |
+| [vfs_pak.h](../engine/src/io/vfs_pak.h) | `.ypak` binary archive format (header, `ASSET_ID` table, embedded `LEVEL_MEMORY_MANIFEST`s, pure-C CRC32 and bounds-checked LZ4 codec), thread-safe priority-stacked mounts, and pre-init manifest peeking |
+| [asset_memory_analyzer.h](../engine/src/assets/asset_memory_analyzer.h) | Walks recursive `ASSET_ID` dependencies (including cooked model `.y_material` outputs), classifies lifetime tiers (`PERSISTENT`/`SHARED`/`LEVEL_EXCLUSIVE`), builds `LEVEL_MEMORY_MANIFEST`s, and checks budgets before loading |
+| [asset_pak_writer.h](../engine/src/assets/asset_pak_writer.h) | Deterministic `.ypak` packer used by `zig build assets -- --pack` and `ywmaa pack` / `ywmaa export` |
 | [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text |
 | [ytext.h](../engine/src/core/ytext.h) | The text format of `.import` and `.y_material` files, later of scenes, prefabs and projects |
 | [asset_import.h](../engine/src/assets/asset_import.h) | `.import` files: the IDs of a file and its parts. `zig build assets` writes the missing ones |
@@ -81,7 +84,6 @@ Runtime (Game / Phone / Quest / Web / Headless)
 - Fonts aren't loaded again when they change.
 - Of `[settings]` and `[sub_asset_overrides]` in `.import` files, only those of the example below are applied. Loops of animations, for one, aren't.
 - Without importers, a GPU that can't read the compressed textures shows none: nothing unpacks them.
-- No `.ypak` archive packaging for shipped builds.
 - `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
 - No DCC export path (glTF / USD) from scenes or assets.
 
@@ -221,15 +223,9 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ## Steps
 
-Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`), 2 (`ytext`, `.import` files, parts, registry), 3 (`ASSET_DOC`, cooker for models and textures, memory footprints, builds without importers) and 4 (handles, shared models, loading in the background, hot reload).
+Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`), 2 (`ytext`, `.import` files, parts, registry), 3 (`ASSET_DOC`, cooker for models and textures, memory footprints, builds without importers), 4 (handles, shared models, loading in the background, hot reload) and 5 (dependency graph, `.ypak` archives, level memory manifests, `ywmaa pack` / `export`).
 
-**Order:** step 5 is next. The [asset browser](roadmap-editor.md) doesn't need it.
-
-### 5. Dependency graph, `.ypak` packaging, level memory manifests, and game export
-- **Scope:** Record `ASSET_ID` dependency edges in `asset_registry` (scene → mesh → material → texture, prefab → nested prefab). Walk the deduplicated dependency DAG to classify level-exclusive vs. shared assets and emit a `LEVEL_MEMORY_MANIFEST` per scene/level (CPU arena size, peak load scratch, VRAM buckets, slot counts) into the cooked `.y_scene` / `.ypak`. Add a `.ypak` archive format (header + binary `ASSET_ID` table + manifests + compressed/stored cooked blobs) mounted by VFS at runtime. Expose packing both inside the Editor/CLI (`ywmaa export`, zero `zig` required) and via `zig build assets -- --pack --target=<pc|android|quest|web>` to emit only reachable assets and the runtime index.
-- **Files:** `engine/src/io/vfs_pak.{h,c}`, `tools/asset_cooker/pak_writer.c`, `tools/asset_cooker/memory_analyzer.c`, `build.zig`, tests in `test/src/io/`.
-- **Watch out:** Coordinate with **Memory Roadmap Step 4** (static `LEVEL_MEMORY_MANIFEST` sizes asset/level arenas deterministically, while runtime profiles cover dynamic gameplay/frame allocations) and support patch/DLC override mounts later by stacking `.ypak` priorities.
-- **Done when:** The testbed launches, pre-flight checks the manifest, loads Sponza strictly from a single `.ypak` archive into an exact-sized level `LINEAR_ALLOCATOR` with **0 heap growths**, unloads it cleanly in O(1) after the frame fence, and runs with zero loose files under `assets/`.
+**Order:** step 5 is done, which unblocks [export](roadmap-editor.md) (step 8 of the editor). Step 6 is next here.
 
 ### 6. glTF 2.0 export, and the rest of the import
 - **Scope:** Import goes through `ASSET_DOC` since step 3, with cameras, lights and custom properties read into the document. What is left: cooking cameras and lights, vertex colors and second texture coordinates once the shaders use them, more than one moving skeleton per model, and models whose parts become entities of their own ([scenes](roadmap-scenes.md)). Then the exporter plugin (`ASSET_DOC` → `.glb` / `.gltf` + `.bin`).
@@ -255,7 +251,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 - **Native C `.blend` SDNA fallback reader:** read raw meshes/transforms directly from `.blend` without requiring Blender installed (limited: no modifiers, Geometry Nodes, or shader evaluation).
 - **Full OpenUSD composition:** sublayers, variants, payloads, overrides, MaterialX, and live collaborative sync.
 - **Editor Asset Browser thumbnail cache:** render previews of meshes, materials, and prefabs into `.ywmaa/cache/thumbs/<uuid>.png`.
-- **Patch / DLC `.ypak` overlays:** stack archives by priority so updates override base assets by `ASSET_ID`.
+- **Patch / DLC `.ypak` overlays:** priority-stacked mounts already exist in `vfs_pak.h` (higher priority overrides base assets by path or `ASSET_ID`); patch distribution and editor UI remain.
 - **Progressive streaming:** mip-level texture streaming and mesh LOD streaming (pairs with [Renderer Roadmap](roadmap-renderer.md) Steps 6 and 10).
 - **Audio & video importers:** plug into `ASSET_IMPORTER_PLUGIN` once Audio and Video land in [Engine Roadmap](roadmap-engine.md).
 

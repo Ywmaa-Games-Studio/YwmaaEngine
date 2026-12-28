@@ -4,9 +4,12 @@
 #include "core/ymemory.h"
 #include "io/picked.h"
 #include "io/vfs.h"
+#include "io/vfs_archive_hook.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -70,9 +73,29 @@ static b8 system_rename(const char* path, const char* new_path) { return rename(
 //END The system's functions
 
 static const PICKED_FILES* picked_files;  // 0 before the first dialog
+static _Atomic(const VFS_ARCHIVE_FILES*) archive_files_atomic = 0;
 
 void filesystem_picked_set(const PICKED_FILES* files) {
     picked_files = files;
+}
+
+void filesystem_archive_set(const VFS_ARCHIVE_FILES* hooks) {
+    atomic_store_explicit(&archive_files_atomic, hooks, memory_order_release);
+}
+
+const VFS_ARCHIVE_FILES* filesystem_archive_get(void) {
+    return atomic_load_explicit(&archive_files_atomic, memory_order_acquire);
+}
+
+static b8 path_mount_name(const char* path, char out_mount[VFS_MOUNT_NAME_MAX]) {
+    if (!path) return false;
+    const char* sep = strstr(path, "://");
+    if (!sep) return false;
+    const u64 len = (u64)(sep - path);
+    if (len < 2 || len >= VFS_MOUNT_NAME_MAX) return false;
+    memcpy(out_mount, path, len);
+    out_mount[len] = 0;
+    return true;
 }
 
 static b8 is_picked(const char* path) {
@@ -83,16 +106,144 @@ b8 filesystem_exists(const char* path) {
     if (is_picked(path)) return picked_files->info(path, 0);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        if (archive && archive->exists && archive->exists(path)) return true;
+        char mount[VFS_MOUNT_NAME_MAX];
+        if (archive && path_mount_name(path, mount) && !vfs_mount_has_folder(mount)) return false;
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
         path = system_path;
     }
     return system_exists(path);
 }
 
+typedef struct VISIT_DEDUP {
+    PFN_filesystem_visit fn;
+    void* user;
+    char** names;
+    u32 count;
+    u32 capacity;
+    b8 stopped;
+} VISIT_DEDUP;
+
+static b8 visit_dedup_has(const VISIT_DEDUP* d, const char* name) {
+    for (u32 i = 0; i < d->count; ++i) {
+        if (strcmp(d->names[i], name) == 0) return true;
+    }
+    return false;
+}
+
+static b8 visit_dedup_record(const FILESYSTEM_ENTRY* entry, void* user) {
+    VISIT_DEDUP* d = user;
+    if (d->count == d->capacity) {
+        const u32 new_cap = d->capacity ? d->capacity * 2u : 32u;
+        char** grown = yreallocate(d->names, sizeof(char*) * d->capacity, sizeof(char*) * new_cap, MEMORY_TAG_STRING);
+        if (grown) {
+            d->names = grown;
+            d->capacity = new_cap;
+        }
+    }
+    if (d->count < d->capacity) {
+        const u64 len = strlen(entry->name) + 1;
+        char* copy = yallocate(len, MEMORY_TAG_STRING);
+        if (copy) {
+            memcpy(copy, entry->name, len);
+            d->names[d->count++] = copy;
+        }
+    }
+    if (!d->fn(entry, d->user)) {
+        d->stopped = true;
+        return false;
+    }
+    return true;
+}
+
+static b8 visit_dedup_filter(const FILESYSTEM_ENTRY* entry, void* user) {
+    VISIT_DEDUP* d = user;
+    if (visit_dedup_has(d, entry->name)) return true;
+    if (!d->fn(entry, d->user)) {
+        d->stopped = true;
+        return false;
+    }
+    return true;
+}
+
+static void visit_dedup_free(VISIT_DEDUP* d) {
+    for (u32 i = 0; i < d->count; ++i) yfree(d->names[i]);
+    yfree(d->names);
+}
+
 b8 filesystem_visit(const char* path, PFN_filesystem_visit function, void* user) {
     if (is_picked(path)) return picked_files->visit(path, function, user);
     char system_path[VFS_PATH_MAX];
-    if (vfs_path_is(path)) {
+    const b8 is_mounted = vfs_path_is(path);
+    b8 archive_ok = false;
+    b8 has_archive = false;
+    b8 has_folder = !is_mounted;
+    if (is_mounted) {
+        char mount[VFS_MOUNT_NAME_MAX];
+        const b8 got_mount = path_mount_name(path, mount);
+        has_folder = got_mount && vfs_mount_has_folder(mount);
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        if (archive && archive->visit && got_mount && archive->has_mount && archive->has_mount(mount)) {
+            if (!has_folder) {
+                return archive->visit(path, function, user, &has_archive);
+            }
+            VISIT_DEDUP dedup = {.fn = function, .user = user};
+            archive_ok = archive->visit(path, visit_dedup_record, &dedup, &has_archive);
+            if (dedup.stopped) {
+                visit_dedup_free(&dedup);
+                return true;
+            }
+            if (!vfs_resolve(path, false, system_path, sizeof(system_path))) {
+                visit_dedup_free(&dedup);
+                return archive_ok;
+            }
+            const u64 length = strlen(system_path);
+            const char* slash = length && system_path[length - 1] == '/' ? "" : "/";
+            b8 folder_ok = false;
+#ifdef _WIN32
+            char pattern[VFS_PATH_MAX + 4];
+            if (snprintf(pattern, sizeof(pattern), "%s%s*", system_path, slash) < (i32)sizeof(pattern)) {
+                wchar_t wide[WIDE_PATH_MAX];
+                WIN32_FIND_DATAW entry;
+                HANDLE search = path_to_wide(pattern, wide) ? FindFirstFileW(wide, &entry) : INVALID_HANDLE_VALUE;
+                if (search != INVALID_HANDLE_VALUE) {
+                    folder_ok = true;
+                    do {
+                        char name[MAX_PATH * 3 + 1];
+                        if (!WideCharToMultiByte(CP_UTF8, 0, entry.cFileName, -1, name, sizeof(name), 0, 0)) continue;
+                        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+                        const u64 time = (u64)entry.ftLastWriteTime.dwHighDateTime << 32 | entry.ftLastWriteTime.dwLowDateTime;
+                        const FILESYSTEM_ENTRY found = {
+                            .name = name, .is_folder = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+                            .is_hidden = name[0] == '.' || (entry.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0,
+                            .size = (u64)entry.nFileSizeHigh << 32 | entry.nFileSizeLow, .modified = (i64)(time / 10000000) - 11644473600ll};
+                        if (!visit_dedup_filter(&found, &dedup)) break;
+                    } while (FindNextFileW(search, &entry));
+                    FindClose(search);
+                }
+            }
+#else
+            DIR* folder = opendir(system_path);
+            if (folder) {
+                folder_ok = true;
+                for (struct dirent* entry = readdir(folder); entry; entry = readdir(folder)) {
+                    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+                    char entry_path[VFS_PATH_MAX + 256];
+                    struct stat info;
+                    if (snprintf(entry_path, sizeof(entry_path), "%s%s%s", system_path, slash, entry->d_name) >= (i32)sizeof(entry_path)) continue;
+                    if (stat(entry_path, &info) != 0) continue;
+                    const b8 is_folder = S_ISDIR(info.st_mode);
+                    const FILESYSTEM_ENTRY found = {.name = entry->d_name, .is_folder = is_folder, .is_hidden = entry->d_name[0] == '.',
+                                                    .size = is_folder ? 0 : (u64)info.st_size, .modified = (i64)info.st_mtime};
+                    if (!visit_dedup_filter(&found, &dedup)) break;
+                }
+                closedir(folder);
+            }
+#endif
+            visit_dedup_free(&dedup);
+            return archive_ok || folder_ok;
+        }
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
         path = system_path;
     }
@@ -220,6 +371,10 @@ b8 filesystem_file_info(const char* path, u64* out_size, i64* out_modified) {
     if (is_picked(path)) return filesystem_file_size(path, out_size);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        if (archive && archive->info && archive->info(path, out_size, out_modified)) return true;
+        char mount[VFS_MOUNT_NAME_MAX];
+        if (archive && path_mount_name(path, mount) && !vfs_mount_has_folder(mount)) return false;
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
         path = system_path;
     }
@@ -280,6 +435,7 @@ b8 filesystem_rename(const char* path, const char* new_path) {
 b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* out_handle) {
     out_handle->is_valid = false;
     out_handle->handle = 0;
+    out_handle->is_virtual = false;
     const char* mode_str;
 
     if ((mode & FILE_MODE_READ) != 0 && (mode & FILE_MODE_WRITE) != 0) {
@@ -304,7 +460,32 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
     }
     char system_path[VFS_PATH_MAX];
     const b8 is_mounted = vfs_path_is(path);
-    if (is_mounted && !vfs_resolve(path, is_writing, system_path, sizeof(system_path))) return false;
+    if (is_mounted) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        if (archive) {
+            char mount[VFS_MOUNT_NAME_MAX];
+            const b8 got_mount = path_mount_name(path, mount);
+            const b8 has_archive = got_mount && archive->has_mount && archive->has_mount(mount);
+            const b8 has_folder = got_mount && vfs_mount_has_folder(mount);
+            if (!is_writing && has_archive && archive->open_read) {
+                void* vhandle = archive->open_read(path);
+                if (vhandle) {
+                    out_handle->handle = vhandle;
+                    out_handle->is_valid = true;
+                    out_handle->is_virtual = true;
+                    return true;
+                }
+            }
+            if (is_writing && has_archive && !has_folder) {
+                PRINT_ERROR("Can't write '%s': its mount is a read-only archive.", path);
+                return false;
+            }
+            if (!is_writing && has_archive && !has_folder) {
+                return false;
+            }
+        }
+        if (!vfs_resolve(path, is_writing, system_path, sizeof(system_path))) return false;
+    }
 
     FILE* file = system_open(is_mounted ? system_path : path, mode_str);
     if (!file && is_mounted && is_writing && filesystem_create_parent_folders(system_path)) {
@@ -324,14 +505,24 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
 
 void filesystem_close(FILE_HANDLE* handle) {
     if (handle->handle) {
-        fclose((FILE*)handle->handle);
+        if (handle->is_virtual) {
+            const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+            if (archive && archive->close) archive->close(handle->handle);
+        } else {
+            fclose((FILE*)handle->handle);
+        }
         handle->handle = 0;
         handle->is_valid = false;
+        handle->is_virtual = false;
     }
 }
 
 b8 filesystem_size(FILE_HANDLE* handle, u64* out_size) {
     if (handle->handle) {
+        if (handle->is_virtual) {
+            const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+            return archive && archive->size && archive->size(handle->handle, out_size);
+        }
         // long has only 32 bits on Windows and the web.
 #ifdef _WIN32
         _fseeki64((FILE*)handle->handle, 0, SEEK_END);
@@ -346,8 +537,55 @@ b8 filesystem_size(FILE_HANDLE* handle, u64* out_size) {
     return false;
 }
 
+b8 filesystem_seek(FILE_HANDLE* handle, i64 offset, E_FILE_SEEK origin) {
+    if (!handle || !handle->handle) return false;
+    if (handle->is_virtual) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        return archive && archive->seek && archive->seek(handle->handle, offset, origin);
+    }
+    const int whence = origin == FILE_SEEK_SET ? SEEK_SET : origin == FILE_SEEK_CUR ? SEEK_CUR : SEEK_END;
+#ifdef _WIN32
+    return _fseeki64((FILE*)handle->handle, offset, whence) == 0;
+#else
+    return fseeko((FILE*)handle->handle, (off_t)offset, whence) == 0;
+#endif
+}
+
+b8 filesystem_tell(FILE_HANDLE* handle, u64* out_position) {
+    if (!handle || !handle->handle || !out_position) return false;
+    if (handle->is_virtual) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        return archive && archive->tell && archive->tell(handle->handle, out_position);
+    }
+#ifdef _WIN32
+    const i64 pos = _ftelli64((FILE*)handle->handle);
+#else
+    const off_t pos = ftello((FILE*)handle->handle);
+#endif
+    if (pos < 0) return false;
+    *out_position = (u64)pos;
+    return true;
+}
+
+b8 filesystem_read_some(FILE_HANDLE* handle, u64 max_size, void* out_data, u64* out_bytes_read) {
+    if (!handle || !handle->handle || !out_data || !out_bytes_read) return false;
+    *out_bytes_read = 0;
+    if (handle->is_virtual) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        return archive && archive->read_some && archive->read_some(handle->handle, max_size, out_data, out_bytes_read);
+    }
+    if (!max_size) return true;
+    const size_t got = fread(out_data, 1, (size_t)max_size, (FILE*)handle->handle);
+    *out_bytes_read = (u64)got;
+    return got == max_size || !ferror((FILE*)handle->handle);
+}
+
 b8 filesystem_read_line(FILE_HANDLE* handle, u64 max_length, char** line_buf, u64* out_line_length) {
     if (handle->handle && line_buf && out_line_length && max_length > 0) {
+        if (handle->is_virtual) {
+            const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+            return archive && archive->read_line && archive->read_line(handle->handle, max_length, *line_buf, out_line_length);
+        }
         char* buf = *line_buf;
         if (fgets(buf, max_length, (FILE*)handle->handle) != 0) {
             *out_line_length = strlen(*line_buf);
@@ -375,6 +613,10 @@ b8 filesystem_write_line(FILE_HANDLE* handle, const char* text) {
 
 b8 filesystem_read(FILE_HANDLE* handle, u64 data_size, void* out_data, u64* out_bytes_read) {
     if (handle->handle && out_data) {
+        if (handle->is_virtual) {
+            if (!filesystem_read_some(handle, data_size, out_data, out_bytes_read)) return false;
+            return *out_bytes_read == data_size;
+        }
         *out_bytes_read = fread(out_data, 1, data_size, (FILE*)handle->handle);
         if (*out_bytes_read != data_size) {
             return false;
@@ -391,6 +633,9 @@ b8 filesystem_read_all_bytes(FILE_HANDLE* handle, u8* out_bytes, u64* out_bytes_
         if(!filesystem_size(handle, &size)) {
             return false;
         }
+        if (handle->is_virtual) {
+            return filesystem_read(handle, size, out_bytes, out_bytes_read);
+        }
 
         *out_bytes_read = fread(out_bytes, 1, size, (FILE*)handle->handle);
         return *out_bytes_read == size;
@@ -404,6 +649,9 @@ b8 filesystem_read_all_text(FILE_HANDLE* handle, char* out_text, u64* out_bytes_
         u64 size = 0;
         if (!filesystem_size(handle, &size)) {
             return false;
+        }
+        if (handle->is_virtual) {
+            return filesystem_read_some(handle, size, out_text, out_bytes_read);
         }
 
         *out_bytes_read = fread(out_text, 1, size, (FILE*)handle->handle);
@@ -455,6 +703,18 @@ b8 filesystem_write_file(const char* path, const void* bytes, u64 size) {
 
 void* filesystem_read_file(const char* path, u64* out_size) {
     *out_size = 0;
+    if (vfs_path_is(path)) {
+        const VFS_ARCHIVE_FILES* archive = filesystem_archive_get();
+        if (archive && archive->read_file) {
+            void* vbytes = archive->read_file(path, out_size);
+            if (vbytes) return vbytes;
+            char mount[VFS_MOUNT_NAME_MAX];
+            if (path_mount_name(path, mount) && archive->has_mount && archive->has_mount(mount) && !vfs_mount_has_folder(mount)) {
+                PRINT_ERROR("Unable to read '%s'.", path);
+                return 0;
+            }
+        }
+    }
     FILE_HANDLE file;
     if (!filesystem_open(path, FILE_MODE_READ, true, &file)) return 0;
     u64 size = 0, bytes_read = 0;

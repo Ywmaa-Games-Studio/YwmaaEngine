@@ -13,6 +13,7 @@
 
 #include "assets/asset_cooker.h"
 #include "assets/asset_import.h"
+#include "assets/asset_pak_writer.h"
 #include "assets/asset_registry.h"
 #include "core/logger.h"
 #define YMEMORY_NO_DEBUG_MACROS
@@ -149,7 +150,7 @@ i32 platform_get_processor_count(void) {
 //END
 
 static int usage(void) {
-    fprintf(stderr, "Usage: asset_tool <folder> [--target=pc|android|quest|web|headless] [--check | --no-app | --new-id <file in the folder> | --app <folder> [--cooked-only] [--manifest <file>]]\n");
+    fprintf(stderr, "Usage: asset_tool <folder> [--target=pc|android|quest|web|headless] [--check | --no-app | --new-id <file in the folder> | --pack [out.ypak] [--out <file.ypak>] [--scene <res://...>] [--all-assets] [--include-sources] [--no-compress] | --app <folder> [--cooked-only] [--manifest <file>]]\n");
     return 1;
 }
 
@@ -305,8 +306,11 @@ static int app_write(const char* folder, E_ASSET_TARGET target, b8 is_cooked_onl
 int main(int argument_count, char** arguments) {
     if (argument_count < 2 || arguments[1][0] == '-') return usage();
     const char* folder = arguments[1];
-    const char *new_id = 0, *app = 0, *manifest = 0;
-    b8 is_check = false, is_cooked_only = false, is_no_app = false;
+    const char *new_id = 0, *app = 0, *manifest = 0, *pak_out = 0;
+    const char* scenes[64];
+    u32 scene_count = 0;
+    b8 is_check = false, is_cooked_only = false, is_no_app = false, is_pack = false;
+    b8 include_sources = false, compress = true, pack_all = false;
     E_ASSET_TARGET target = ASSET_TARGET_PC;
     for (int i = 2; i < argument_count; ++i) {
         const char* option = arguments[i];
@@ -325,15 +329,49 @@ int main(int argument_count, char** arguments) {
             is_cooked_only = true;
         } else if (strcmp(option, "--manifest") == 0 && value) {
             manifest = value, ++i;
+        } else if (strcmp(option, "--pack") == 0) {
+            is_pack = true;
+            if (value && value[0] != '-') pak_out = value, ++i;
+        } else if (strcmp(option, "--out") == 0 && value) {
+            pak_out = value, ++i;
+        } else if (strcmp(option, "--scene") == 0 && value) {
+            if (scene_count < 64) scenes[scene_count++] = value;
+            ++i;
+        } else if (strcmp(option, "--all-assets") == 0) {
+            pack_all = true;
+        } else if (strcmp(option, "--include-sources") == 0) {
+            include_sources = true;
+        } else if (strcmp(option, "--no-compress") == 0) {
+            compress = false;
         } else {
             return usage();
         }
     }
-    if (is_check + is_no_app + (new_id != 0) + (app != 0) > 1 || ((manifest || is_cooked_only) && !app)) return usage();
+    if (is_check + is_no_app + (new_id != 0) + (app != 0) + is_pack > 1 || ((manifest || is_cooked_only) && !app)) return usage();
     // As in a project: the cache is beside the assets.
     char cooked[VFS_PATH_MAX];
     const char* slash = strrchr(folder, '/');
     if (snprintf(cooked, sizeof(cooked), "%.*s.ywmaa/cache/assets", slash ? (i32)(slash - folder) + 1 : 0, folder) >= (i32)sizeof(cooked)) return 1;
+    if (is_pack) {
+        char default_out[VFS_PATH_MAX];
+        if (!pak_out) {
+            snprintf(default_out, sizeof(default_out), "%.*s.ywmaa/export/game.%s.ypak", slash ? (i32)(slash - folder) + 1 : 0, folder, asset_target_name(target));
+            pak_out = default_out;
+        }
+        const ASSET_PAK_CONFIG cfg = {
+            .assets_folder = folder,
+            .cooked_folder = cooked,
+            .output_path = pak_out,
+            .target = target,
+            .scene_paths = scene_count ? scenes : 0,
+            .scene_count = scene_count,
+            .cooked_only = !include_sources,
+            .compress = compress,
+            .include_engine_baseline = true,
+            .pack_all_assets = pack_all,
+        };
+        return asset_pak_write(&cfg, 0) ? 0 : 1;
+    }
     if (!is_check && !new_id && !app && !is_no_app) return asset_cook_folder(folder, cooked, target) ? 0 : 1;
 
     if (!vfs_mount("res", folder, !new_id && !is_no_app)) return 1;

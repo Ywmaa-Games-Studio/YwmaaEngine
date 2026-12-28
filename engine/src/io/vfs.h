@@ -49,8 +49,11 @@ YAPI void vfs_unmount(const char* name);
  */
 YAPI b8 vfs_mount_defaults(const char* application_name);
 
-/** @brief Whether two mounts are both there and show the same folder. */
+/** @brief Whether two mounts are both there and show the same folder or archive. */
 YAPI b8 vfs_mounts_same(const char* name0, const char* name1);
+
+/** @brief Whether a mount currently points to an OS folder. */
+YAPI b8 vfs_mount_has_folder(const char* name);
 
 /**
  * @brief Finds the system's path for one with a mount. Doesn't allocate, and doesn't look whether the file exists.

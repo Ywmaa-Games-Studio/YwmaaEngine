@@ -46,6 +46,7 @@ extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
 extern fn engine_project_set(path: [*:0]const u8) void;
+extern fn engine_pak_set(path: [*:0]const u8) void;
 extern fn engine_assets_folder_set(path: [*:0]const u8) void;
 
 // The main entry point of the application.
@@ -319,6 +320,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.startsWith(u8, arg, "--assets=")) {
             // Another folder than the one beside the program, such as that of the source.
             engine_assets_folder_set(arg["--assets=".len..]);
+        } else if (std.mem.startsWith(u8, arg, "--pak=")) {
+            // Run strictly from a single .ypak archive (no loose assets/ files).
+            engine_pak_set(arg["--pak=".len..]);
         } else if (std.mem.startsWith(u8, arg, "--project=")) {
             // What the editor in the game (F7, only with -Deditor=true) opens: a folder with a project.yproj, or that file.
             engine_project_set(arg["--project=".len..]);

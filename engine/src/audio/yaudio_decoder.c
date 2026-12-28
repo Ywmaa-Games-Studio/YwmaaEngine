@@ -21,15 +21,16 @@ struct YAUDIO_DECODER {
 
 static ma_result file_read(ma_decoder* decoder, void* out, size_t size, size_t* out_read) {
     YAUDIO_DECODER* d = decoder->pUserData;
-    *out_read = fread(out, 1, size, d->file.handle);
-    return *out_read == size ? MA_SUCCESS : ferror((FILE*)d->file.handle) ? MA_IO_ERROR : *out_read ? MA_SUCCESS : MA_AT_END;
+    u64 got = 0;
+    const b8 ok = filesystem_read_some(&d->file, (u64)size, out, &got);
+    *out_read = (size_t)got;
+    return !ok ? MA_IO_ERROR : got == size ? MA_SUCCESS : got ? MA_SUCCESS : MA_AT_END;
 }
 
 static ma_result file_seek(ma_decoder* decoder, ma_int64 offset, ma_seek_origin origin) {
     YAUDIO_DECODER* d = decoder->pUserData;
-    if (offset > 0x7FFFFFFF || offset < -0x7FFFFFFF) return MA_OUT_OF_RANGE;  // long has 32 bits on Windows
-    const int whence = origin == ma_seek_origin_start ? SEEK_SET : origin == ma_seek_origin_current ? SEEK_CUR : SEEK_END;
-    return fseek(d->file.handle, (long)offset, whence) == 0 ? MA_SUCCESS : MA_BAD_SEEK;
+    const E_FILE_SEEK whence = origin == ma_seek_origin_start ? FILE_SEEK_SET : origin == ma_seek_origin_current ? FILE_SEEK_CUR : FILE_SEEK_END;
+    return filesystem_seek(&d->file, (i64)offset, whence) ? MA_SUCCESS : MA_BAD_SEEK;
 }
 
 static ma_result decoder_init(YAUDIO_DECODER* d, u32 channel_count, u32 sample_rate) {
@@ -39,7 +40,7 @@ static ma_result decoder_init(YAUDIO_DECODER* d, u32 channel_count, u32 sample_r
         config.encodingFormat = ma_encoding_format_vorbis;
         return ma_decoder_init_memory(d->bytes, (size_t)d->byte_count, &config, &d->decoder);
     }
-    rewind(d->file.handle);
+    filesystem_seek(&d->file, 0, FILE_SEEK_SET);
     return ma_decoder_init(file_read, file_seek, d, &config, &d->decoder);
 }
 
@@ -57,10 +58,13 @@ YAUDIO_DECODER* yaudio_decoder_open(const char* path, u32 sample_rate) {
         return 0;
     }
     char magic[4] = {0};
-    if (fread(magic, 1, 4, d->file.handle) == 4 && memcmp(magic, "OggS", 4) == 0) {
-        rewind(d->file.handle);
+    u64 magic_read = 0;
+    if (filesystem_read_some(&d->file, 4, magic, &magic_read) && magic_read == 4 && memcmp(magic, "OggS", 4) == 0) {
+        filesystem_seek(&d->file, 0, FILE_SEEK_SET);
         u64 read = 0;
-        if (filesystem_size(&d->file, &d->byte_count) && (d->bytes = yallocate(d->byte_count, MEMORY_TAG_AUDIO))) read = fread(d->bytes, 1, (size_t)d->byte_count, d->file.handle);
+        if (filesystem_size(&d->file, &d->byte_count) && (d->bytes = yallocate(d->byte_count, MEMORY_TAG_AUDIO))) {
+            filesystem_read_some(&d->file, d->byte_count, d->bytes, &read);
+        }
         filesystem_close(&d->file);
         if (!d->bytes || read != d->byte_count) {
             PRINT_ERROR("Audio: can't read '%s'.", path);

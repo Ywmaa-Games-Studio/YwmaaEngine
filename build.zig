@@ -1398,7 +1398,9 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
         "engine/src/assets/asset_cooker.c",
         "engine/src/assets/asset_doc.c",
         "engine/src/assets/asset_import.c",
+        "engine/src/assets/asset_memory_analyzer.c",
         "engine/src/assets/asset_model.c",
+        "engine/src/assets/asset_pak_writer.c",
         "engine/src/assets/asset_registry.c",
         "engine/src/assets/asset_types.c",
         "engine/src/assets/importers/importer_gltf.c",
@@ -1409,6 +1411,7 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
         "engine/src/data_structures/darray.c",
         "engine/src/io/filesystem.c",
         "engine/src/io/vfs.c",
+        "engine/src/io/vfs_pak.c",
         "engine/src/math/geometry_utils.c",
         "engine/src/math/ymath.c",
         "engine/src/memory/linear_allocator.c",
@@ -1431,7 +1434,7 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
 fn isImporterFile(path: []const u8, is_web: bool) bool {
     if (std.mem.startsWith(u8, path, "assets/importers/") or std.mem.startsWith(u8, path, "assets/asset_cook_")) return true;
     if (std.mem.eql(u8, path, "resources/image_decode.c")) return !is_web;
-    for ([_][]const u8{ "assets/asset_cooker.c", "assets/asset_doc.c", "assets/asset_model.c", "resources/cgltf.c", "resources/texture_compress.c" }) |name| {
+    for ([_][]const u8{ "assets/asset_cooker.c", "assets/asset_doc.c", "assets/asset_model.c", "assets/asset_pak_writer.c", "assets/asset_pak_project.c", "resources/cgltf.c", "resources/texture_compress.c" }) |name| {
         if (std.mem.eql(u8, path, name)) return true;
     }
     return false;

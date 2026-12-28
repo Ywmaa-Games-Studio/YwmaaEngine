@@ -2,6 +2,7 @@
 
 #include "assets/asset_cooker_tests.h"
 #include "assets/asset_files_tests.h"
+#include "assets/asset_pak_tests.h"
 #include "assets/asset_registry_tests.h"
 #include "assets/asset_system_tests.h"
 #include "audio/yaudio_tests.h"
@@ -25,6 +26,7 @@
 #include "editor/editor_settings_tests.h"
 #include "editor/editor_help_tests.h"
 #include "io/vfs_tests.h"
+#include "io/vfs_pak_tests.h"
 #include "io/folder_view_tests.h"
 #include "io/picked_tests.h"
 #include "memory/linear_allocator_tests.h"
@@ -126,6 +128,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(yname_register_tests);
     test_manager_group(ystring_register_tests);
     test_manager_group(vfs_register_tests);
+    test_manager_group(vfs_pak_register_tests);
     test_manager_group(folder_view_register_tests);
     test_manager_group(picked_register_tests);
     test_manager_group(ytext_register_tests);
@@ -134,6 +137,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(project_scenes_register_tests);
     test_manager_group(asset_registry_register_tests);
     test_manager_group(asset_files_register_tests);
+    test_manager_group(asset_pak_register_tests);
     test_manager_group(asset_cooker_register_tests);
     test_manager_group(asset_system_register_tests);
     test_manager_group(project_register_tests);

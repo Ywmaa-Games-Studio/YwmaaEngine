@@ -208,3 +208,45 @@ For the editor's [Asset Browser](editor-history.md#asset-browser-and-import-sett
 - **In a model's `[sub_asset_overrides]`** a material can be written as `@ext(1)`, with its ID, so it can move too. A path still works.
 - `asset_files_copy` copies files and folders with their `.import` files. The copies get their own IDs right away, and either all files are copied or none.
 - `asset_system_look` looks for changes on a worker thread, and `asset_system_import` cooks one asset there.
+
+## Step 5: dependency graph, `.ypak` archives, and level memory manifests (2026-12-28)
+
+**In short:** games can be packed into a single self-contained `.ypak` archive with an embedded `LEVEL_MEMORY_MANIFEST` per scene, mounted straight through the VFS, pre-flight checked against memory/VRAM budgets, loaded into an exact-sized non-growable `LINEAR_ALLOCATOR` with zero heap growths, and unloaded in O(1).
+
+**Virtual archive VFS & seeking** ([vfs_archive_hook.h](../engine/src/io/vfs_archive_hook.h), [filesystem.h](../engine/src/io/filesystem.h), [vfs.h](../engine/src/io/vfs.h)):
+- A decoupled archive hook table (`filesystem_archive_set()` / `filesystem_archive_get()`) routes `exists`, `info`, `visit` (deduplicated when both archive and folder exist), `open`, `close`, `size`, `seek`, `tell`, `read`, `read_some`, `read_all_bytes`, `read_all_text`, `read_line`, and `read_file` to mounted archives, while rejecting writes to pak-only mounts as read-only. Standalone targets (`test-memory`, `test-audio`, `ui-library`, `language_tool`) need zero build changes.
+- `file_read_async.c` and `yaudio_decoder.c` now use `filesystem_seek` and `filesystem_read_some` instead of raw `FILE*` calls, and `asset_cooked_mount()` mirrors `cooked://` from pak-backed `res://` via `vfs_pak_mirror_submount()`.
+
+**`.ypak` archive format** ([vfs_pak.h](../engine/src/io/vfs_pak.h)):
+- Header (`YPAK_MAGIC` / `YPAK_VERSION`), path entry table, binary `ASSET_ID` lookup table, embedded `LEVEL_MEMORY_MANIFEST` records, and 16-byte-aligned payloads compressed with a pure-C bounds-checked LZ4 block codec (stored raw when LZ4 doesn't shrink by at least 5%) with IEEE 802.3 CRC32 verification.
+- Thread-safe priority-stacked mounts (`vfs_pak_mount`, `vfs_pak_mount_prefix`, `vfs_pak_mount_memory`, `vfs_pak_mount_submount`, `vfs_pak_mirror_submount`, `vfs_pak_mount_game`) allow higher-priority patch/DLC archives to override base assets by path or `ASSET_ID`.
+- `vfs_pak_peek_manifest_file()` reads manifests using only stdio/malloc so `engine_create()` can size the initial heap before `memory_system_init()`.
+
+**Dependency graph & lifetime tiers** ([asset_memory_analyzer.h](../engine/src/assets/asset_memory_analyzer.h), `asset_level_runtime.c`):
+- Walks `[ext_resource]`, cooked model `COOKED_HEADER.outputs` → generated `cooked://*.y_material` texture and shader references, `[sub_asset_overrides]`, and `SCENE_BOX_MESH` default material (`cobblestone.y_material`).
+- Cycle-safe BFS across one or more scenes counts shared assets once, classifies assets across `PERSISTENT`, `SHARED`, and `LEVEL_EXCLUSIVE` lifetime tiers, counts entities/instances/lights recursively across nested scenes, and emits deterministic `LEVEL_MEMORY_MANIFEST` records.
+- `asset_level_preflight_check()` stays pure-data so `asset_tool` links without renderer or `ymemory`; `asset_level_budgets_query()` lives in `asset_level_runtime.c` inside `libengine`.
+
+**Packing** ([asset_pak_writer.h](../engine/src/assets/asset_pak_writer.h), `asset_pak_project.c`):
+- Available through `zig build assets -- --pack [--target=<...>] [--scene <res://...>] [--all-assets] [--include-sources] [--no-compress] [--out <file.ypak>]` and in-process via `ywmaa pack` / `ywmaa export` (zero `zig` required).
+- Cooks reachable models and textures, synthesizes a filtered `asset_index.bin`, strips cooked timestamps for deterministic output, and includes engine baseline files (`shaders/`, `fonts/` + `.fnt` bitmap textures, `languages/`, `default.png`, `defaultwhite.jpg`).
+- **Sponza pack:** 265 entries (225 LZ4, 40 stored), `463.51 MiB → 270.71 MiB (58.4%)`, file `270.74 MiB` in `2.83 s`. Re-packing produced a bit-identical SHA-256 (`10ce4555ef14103e46a9967c364ebca972415a93d8e5caf33b8c8c8d9a8a3241`).
+- **Manifest for Sponza:** `arena=0.75 MiB (ecs=0.56 MiB), vram=361.51 MiB (tex=344.42, vb=12.86, ib=4.23), assets=94 (excl=94, shared=0), geoms=401, lights=3`.
+- **C-code-only assets:** testbed UI's `ywmaastudioicon.png` (requested from `testbed_lib/src/game_ui.c:452`) is not hardcoded into the engine baseline; assets referenced only from C code rather than scenes or materials are included with `--all-assets` or scene references.
+
+**Testbed `--pak=<file.ypak>` lifecycle** (`engine.c`, `resource_system.c`, `testbed_lib/src/game_world.c`):
+- Before `memory_system_init()`, `engine_create()` peeks the `.ypak` manifest and ensures `initial_size` covers the baseline plus level/shared CPU, scratch peak, and `level_vram_bytes / 2` for parallel decompression and staging.
+- `resource_system` mounts only the `.ypak` via `vfs_pak_mount_game()` (no loose `res`/`engine` folders).
+- `scene_load()` runs `asset_level_budgets_query()` + `asset_level_preflight_check()`, allocates a fixed non-growable `LINEAR_ALLOCATOR(manifest.level_cpu_bytes)`, passes it to `scene_tree_create()`, and on `game_world_destroy()` runs `render_retired_run_all()` before destroying the arena in O(1).
+- **Zero-loose-`assets/` runs** (copied `testbed` and `lib/*.so` only into `/tmp/ypak_empty_test`, `--ui=none`, `--load-scene`, Vulkan RTX 3070 Laptop):
+  - **Debug (1500 frames):** `meshes=4 geometries=401 tris=369857 max_tris=24178`, `textures(count=84 compressed=83 mib=344.4 load_s=1.49)` (matching manifest `344.42 MiB`), level arena `used=164412/786432 B, arena_growths=0, heap_growths=0`, heap peak `206.6/271.0 MiB` (`grew 0 times`), steady-state heap allocs `last 0`, 0 Vulkan validation errors, 0 leaks.
+  - **ReleaseFast cooked-only (`-Druntime-importers=false`, 1500 frames):** `fps=593.0`, `frame_ms(avg=1.65 p50=1.64 p95=1.70 p99=1.73)`, `textures(count=84 compressed=83 mib=344.4 load_s=0.75)`, level arena `used=164428/786432 B, arena_growths=0, heap_growths=0`, heap peak `207.3/271.0 MiB` (`grew 0 times`), steady-state heap allocs `last 0`, unloaded in O(1).
+
+**Checked:**
+- `zig build test`: **735 passed, 0 failed, 1 skipped** across all 4 unit test parts (232 + 158 + 194 + 151), including new `vfs_pak_tests` (5/5: LZ4 round-trip + corruption, mount/read/seek/line/visit/`find_by_id`/read-only, priority stacking, 4-thread concurrent reads, corrupt archive rejection) and `asset_pak_tests` (1/1: recursive deps, multi-scene lifetime classification, `.ypak` packing, manifest peek, pre-flight pass + 3 failure cases, pak-only mount + exact non-growable `LINEAR_ALLOCATOR` load & O(1) unload), plus all standalone suites (`schedule`, `physics`, `animation`, `audio`, `jobs`, `render-extract`, `docs`, `scene` 96/96 × 6, `editor-pictures`).
+- `zig build test-tsan`: exit 0, 0 data races across all 8 TSan suites.
+- `zig build test-determinism`: **3/3** on all 4 targets.
+- `zig build pictures -Doptimize=ReleaseFast`: `PICTURES: all the same` across all 5 modes (`vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`).
+- `zig build test-cooked-only -Druntime-importers=false`, Debug and ReleaseFast cooked-only Sponza `.ypak` runs with zero loose `assets/`.
+- Builds passed for `-Druntime-importers=false`, `-Dui=none`, `x86_64-windows`, `aarch64-linux-android` (ReleaseFast), `aarch64-linux-android -Dopenxr=true` (ReleaseFast), and `wasm32-emscripten` (ReleaseSmall).
+- **Not tried:** running on Windows, macOS, a phone, the Quest, or in a browser.

@@ -630,9 +630,9 @@ static void pane_build(u32 pane, void* user_data) {
 
 static void look_menus_build(EDITOR* editor) {
     if (ui_submenu_begin("Theme")) {
-        static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark", "Ywmaa", "Like Unreal", "Like Blender", "Like Godot"};
+        static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark", "Ywmaa", "Cyberpunk", "Like Unreal", "Like Blender", "Like Godot"};
         for (u32 i = 0; i < EDITOR_THEME_COUNT; ++i) {
-            if (i == EDITOR_THEME_YWMAA) ui_separator(0);
+            if (i == EDITOR_THEME_YWMAA || i == EDITOR_THEME_UNREAL) ui_separator(0);
             if (ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.theme == i, .keeps_open = true})) editor->settings.theme = (E_EDITOR_THEME)i;
         }
         ui_submenu_end();

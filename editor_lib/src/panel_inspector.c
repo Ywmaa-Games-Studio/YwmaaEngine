@@ -246,18 +246,22 @@ static void axis_begin(const PANE* pane, u32 axis, b8 is_mixed) {
     static const char* const names[4] = {"X", "Y", "Z", "W"};
     static const Color colors[4] = {{{{0.85f, 0.22f, 0.20f, 1.0f}}}, {{{0.40f, 0.70f, 0.15f, 1.0f}}}, {{{0.20f, 0.45f, 0.95f, 1.0f}}}, {{{0.6f, 0.6f, 0.6f, 1.0f}}}};
     const UI_THEME* sizes = editor_sizes();
+    const b8 is_table = is_layout(pane, INSPECTOR_LAYOUT_TABLE);
     if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) {
         UI_BOX* row = ui_row_begin("##axis_row");
         row->size[UI_AXIS_X] = UI_GROW(1);
         row->layout.gap = sizes->gap;
         row->layout.cross_align = UI_ALIGN_CENTER;
     }
-    if (is_mixed || !is_layout(pane, INSPECTOR_LAYOUT_TABLE)) {
+    if (is_mixed || !is_table || pane->config->has_axis_letters) {
         UI_BOX* name = ui_label(is_mixed ? "—" : names[axis]);
         name->style.text_color = ui_theme_get()->text_muted;
         static const Color light[4] = {{{{0.88f, 0.38f, 0.47f, 1.0f}}}, {{{0.76f, 0.93f, 0.40f, 1.0f}}}, {{{0.42f, 0.67f, 0.96f, 1.0f}}}, {{{0.79f, 0.79f, 0.79f, 1.0f}}}};
         if (!is_mixed && is_layout(pane, INSPECTOR_LAYOUT_BARS)) name->style.text_color = light[axis];
         if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) name->size[UI_AXIS_X] = UI_FIXED(sizes->font_size);
+        if (is_table) name->size[UI_AXIS_X] = UI_FIXED(ceilf(sizes->font_size * 0.7f));  // all as wide, so that the fields are below each other
+        // Nearer to the color of text, so that they can be read on dark and on light.
+        if (is_table && !is_mixed) for (u32 i = 0; i < 3; ++i) name->style.text_color.elements[i] = colors[axis].elements[i] * 0.8f + ui_theme_get()->text.elements[i] * 0.2f;
         return;
     }
     UI_BOX* mark = ui_box_make("##axis_color", 0);

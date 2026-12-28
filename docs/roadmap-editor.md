@@ -220,7 +220,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 
 ## Decisions
 
-- **Themes like other programs** (owner, 2026-12-28): beside its own dark and light ones, the editor has one with the colors of the Ywmaa logo, and ones like Unreal, Blender and Godot (its new look), which also have their sizes and arrangement.
+- **Themes like other programs** (owner, 2026-12-28): beside its own dark and light ones, the editor has one with the colors of the Ywmaa logo, one called Cyberpunk, and ones like Unreal, Blender and Godot (its new look), which also have their sizes and arrangement. Its own ones have the sizes and arrangement of Unreal with the tree lines of Godot, and Dark also the colors of Unreal.
 - **Editor built exclusively on `ywmaa_ui`** (owner, 2026-12-25): true Godot-style dogfooding; no ImGui duplication in `editor_lib`.
 - **Dual host mode** (owner, 2026-12-25): standalone `editor_lib` launching child-process Play by default (crash-isolated), **plus** optional `-Deditor=true` to embed the editor in game exports (dev or release).
 - **Hot-reloadable `game_lib` inspection** (owner, 2026-12-25): Editor loads the project's `game_lib` (`.so`/`.dll`) to register custom `YPROPERTY_DESC` components in the Inspector.

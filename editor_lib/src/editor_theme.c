@@ -33,16 +33,20 @@ typedef struct LOOK {
     Color field, field_line;
     Color tab, title, tip;
     b8 is_light;
+    b8 is_angular;  // no round corners
 } LOOK;
 
+// As the default of Unreal 5: neutral, so that nothing tints how colors in the Viewport and in materials are seen. Muted is lighter
+// than its #808080, which is hard to read here.
+#define UNREAL_COLORS \
+    .backdrop = RGB(0x151515), .pane = RGB(0x242424), .line = RGB(0x0F0F0F), .text = RGB(0xC0C0C0), .muted = RGB(0x909090), \
+    .accent = RGB(0x18A0FB), .accent_hot = RGB(0x26BBFF), .accent_active = RGB(0x0E86FF), .filled = RGB(0x0070E0), \
+    .selected = RGB(0x0070E0), .on_selected = RGB(0xFFFFFF), \
+    .button = RGB(0x383838), .button_hot = RGB(0x575757), .button_active = RGB(0x2F2F2F), .button_line = RGB(0x383838), \
+    .field = RGB(0x0F0F0F), .field_line = RGB(0x383838), .tab = RGB(0x2F2F2F), .title = RGB(0x151515), .tip = RGB(0x0F0F0F)
+
 static const LOOK looks[EDITOR_THEME_COUNT] = {
-    // Neutral, so that nothing tints how colors in the Viewport and in materials are seen.
-    [EDITOR_THEME_DARK] = {
-        .backdrop = RGB(0x191919), .pane = RGB(0x262626), .line = RGBA(0xFFFFFF, 0.09f), .text = RGB(0xE6E6E6), .muted = RGB(0xA3A3A3),
-        .accent = RGB(0x4D9BFF), .accent_hot = RGB(0x6EAEFF), .accent_active = RGB(0x3680E0), .filled = RGB(0x4D9BFF),
-        .selected = RGB(0x344F72), .on_selected = RGB(0xECECEC),
-        .button = RGB(0x363636), .button_hot = RGB(0x444444), .button_active = RGB(0x2E2E2E), .button_line = RGBA(0xFFFFFF, 0.08f),
-        .field = RGB(0x181818), .field_line = RGBA(0xFFFFFF, 0.12f), .tab = RGB(0x363636), .title = RGB(0x2E2E2E), .tip = RGB(0x121212)},
+    [EDITOR_THEME_DARK] = {UNREAL_COLORS},
     [EDITOR_THEME_LIGHT] = {
         .backdrop = RGB(0xD6D6D6), .pane = RGB(0xF2F2F2), .line = RGBA(0x000000, 0.14f), .text = RGB(0x1E1E1E), .muted = RGB(0x5C5C5C),
         .accent = RGB(0x1862C8), .accent_hot = RGB(0x2A74DA), .accent_active = RGB(0x124E9F), .filled = RGB(0x1862C8),
@@ -56,13 +60,14 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
         .selected = RGB(0x5F2A96), .on_selected = RGB(0xF4F2FC),
         .button = RGB(0x2B2644), .button_hot = RGB(0x3C3262), .button_active = RGB(0x231E38), .button_line = RGBA(0x8D7BC8, 0.28f),
         .field = RGB(0x110F1D), .field_line = RGBA(0x8D7BC8, 0.35f), .tab = RGB(0x3A2360), .title = RGB(0x2B2644), .tip = RGB(0x0D0B16)},
-    // As the default of Unreal 5. Muted is lighter than its #808080, which is hard to read here.
-    [EDITOR_THEME_UNREAL] = {
-        .backdrop = RGB(0x151515), .pane = RGB(0x242424), .line = RGB(0x0F0F0F), .text = RGB(0xC0C0C0), .muted = RGB(0x909090),
-        .accent = RGB(0x18A0FB), .accent_hot = RGB(0x26BBFF), .accent_active = RGB(0x0E86FF), .filled = RGB(0x0070E0),
-        .selected = RGB(0x0070E0), .on_selected = RGB(0xFFFFFF),
-        .button = RGB(0x383838), .button_hot = RGB(0x575757), .button_active = RGB(0x2F2F2F), .button_line = RGB(0x383838),
-        .field = RGB(0x0F0F0F), .field_line = RGB(0x383838), .tab = RGB(0x2F2F2F), .title = RGB(0x151515), .tip = RGB(0x0F0F0F)},
+    // Neon signs at night: yellow for what is chosen, cyan for what can be pressed, red for edges.
+    [EDITOR_THEME_CYBERPUNK] = {
+        .backdrop = RGB(0x07060B), .pane = RGB(0x11101A), .line = RGBA(0xFF2A4D, 0.38f), .text = RGB(0xD5F4F7), .muted = RGB(0x86A9B5),
+        .accent = RGB(0xFCEE0A), .accent_hot = RGB(0xFFF75E), .accent_active = RGB(0xC9BC00), .filled = RGB(0x00F0FF),
+        .selected = RGB(0xA80F4B), .on_selected = RGB(0xF3FEFF),
+        .button = RGB(0x0F2C38), .button_hot = RGB(0x15495A), .button_active = RGB(0x0A2029), .button_line = RGBA(0x00F0FF, 0.35f),
+        .field = RGB(0x08070D), .field_line = RGBA(0x00F0FF, 0.28f), .tab = RGB(0x2A0E22), .title = RGB(0x1A0C18), .tip = RGB(0x08070D), .is_angular = true},
+    [EDITOR_THEME_UNREAL] = {UNREAL_COLORS},
     // As the dark default of Blender 5. The accent is lighter than its #4772B3, which fills things there and can't be read as text.
     [EDITOR_THEME_BLENDER] = {
         .backdrop = RGB(0x161616), .pane = RGB(0x303030), .line = RGBA(0xFFFFFF, 0.08f), .text = RGB(0xE6E6E6), .muted = RGB(0xA0A0A0),
@@ -79,15 +84,19 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
         .field = RGB(0x1C1C1C), .field_line = RGB(0x1C1C1C), .tab = RGB(0x292929), .title = RGB(0x141414), .tip = RGB(0x121212)},
 };
 
-// Where another program has other sizes than Compact. In Touch, fingers decide, and only the arrangement stays.
+// In place of those of Compact. In Touch, fingers decide, and only the arrangement stays.
 typedef struct LOOK_SIZES {
     f32 font, padding, gap, control, small, heading, icon, icon_button, indent, gap_small, control_x, control_y;
 } LOOK_SIZES;
 
+// By eye and from memory: Epic's source needs an account. A property's row is 26 high there: a field of 24 and a line on each side.
+#define UNREAL_SIZES \
+    .font = 13.0f, .padding = 8.0f, .gap = 8.0f, .control = 24.0f, .small = 11.0f, \
+    .heading = 14.0f, .icon = 16.0f, .icon_button = 24.0f, .indent = 12.0f, .gap_small = 4.0f, .control_x = 8.0f, .control_y = 1.0f
+
 static const LOOK_SIZES look_sizes[EDITOR_THEME_COUNT] = {
-    // By eye and from memory: Epic's source needs an account. A property's row is 26 high there: a field of 24 and a line on each side.
-    [EDITOR_THEME_UNREAL] = {.font = 13.0f, .padding = 8.0f, .gap = 8.0f, .control = 24.0f, .small = 11.0f, .heading = 14.0f, .icon = 16.0f, .icon_button = 24.0f, .indent = 12.0f,
-                             .gap_small = 4.0f, .control_x = 8.0f, .control_y = 1.0f},
+    [EDITOR_THEME_SYSTEM] = {UNREAL_SIZES}, [EDITOR_THEME_LIGHT] = {UNREAL_SIZES}, [EDITOR_THEME_DARK] = {UNREAL_SIZES},
+    [EDITOR_THEME_YWMAA] = {UNREAL_SIZES}, [EDITOR_THEME_CYBERPUNK] = {UNREAL_SIZES}, [EDITOR_THEME_UNREAL] = {UNREAL_SIZES},
     // Of Blender 5.3 at a scale of 1: widget_unit 20, templatespace 5, panelspace 8. Its text is 11, with a font that looks
     // larger, and its icons are 16: here they are letters, whose lines are higher than that.
     [EDITOR_THEME_BLENDER] = {.font = 12.0f, .padding = 8.0f, .gap = 5.0f, .control = 20.0f, .small = 11.0f, .heading = 13.0f, .icon = 14.0f, .icon_button = 20.0f, .indent = 20.0f,
@@ -97,8 +106,15 @@ static const LOOK_SIZES look_sizes[EDITOR_THEME_COUNT] = {
                             .gap_small = 4.0f, .control_x = 8.0f, .control_y = 4.0f},
 };
 
+#define UNREAL_ARRANGEMENT .tabs = UI_DOCK_TABS_JOINED, .pane_gap = 4.0f, .inspector = INSPECTOR_LAYOUT_TABLE
+// Of the editor's own themes: as in Unreal, with the lines in trees that Godot has.
+#define OWN_ARRANGEMENT UNREAL_ARRANGEMENT, .tree_lines = TREE_LINES_BRANCHES
+
 static const EDITOR_ARRANGEMENT arrangements[EDITOR_THEME_COUNT] = {
-    [EDITOR_THEME_UNREAL] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 4.0f, .inspector = INSPECTOR_LAYOUT_TABLE},
+    [EDITOR_THEME_SYSTEM] = {OWN_ARRANGEMENT, .has_axis_letters = true}, [EDITOR_THEME_LIGHT] = {OWN_ARRANGEMENT, .has_axis_letters = true},
+    [EDITOR_THEME_DARK] = {OWN_ARRANGEMENT, .has_axis_letters = true}, [EDITOR_THEME_YWMAA] = {OWN_ARRANGEMENT, .has_axis_letters = true},
+    [EDITOR_THEME_CYBERPUNK] = {OWN_ARRANGEMENT, .folder = RGB(0xFCEE0A)},
+    [EDITOR_THEME_UNREAL] = {UNREAL_ARRANGEMENT},
     [EDITOR_THEME_BLENDER] = {.tabs = UI_DOCK_TABS_FLAT, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_STACKED, .tree_lines = TREE_LINES_LEVELS},
     [EDITOR_THEME_GODOT] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_BARS, .has_quiet_tools = true, .tree_lines = TREE_LINES_BRANCHES, .folder = RGB(0x7AA7E4)},
 };
@@ -141,10 +157,10 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
     theme.tab_active = from->tab;
     theme.window_title_bg = from->title;
     theme.tooltip_bg = from->tip;
-    theme.corner_radius = 4.0f;
+    theme.corner_radius = from->is_angular ? 0.0f : 4.0f;
     ui_theme_density_set(&theme, density);
     const LOOK_SIZES* sizes = &look_sizes[(u32)look < EDITOR_THEME_COUNT ? look : EDITOR_THEME_SYSTEM];
-    if (density == UI_DENSITY_COMPACT && sizes->font > 0.0f) {
+    if (density == UI_DENSITY_COMPACT) {
         theme.font_size = sizes->font;
         theme.padding = sizes->padding;
         theme.gap = sizes->gap;

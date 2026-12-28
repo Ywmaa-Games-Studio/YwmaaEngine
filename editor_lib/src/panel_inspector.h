@@ -103,6 +103,7 @@ typedef enum E_INSPECTOR_LAYOUT {
 /** @brief 0, for all of it or for a part, is as in the editor. */
 typedef struct PANEL_INSPECTOR_CONFIG {
     E_INSPECTOR_LAYOUT layout;
+    b8 has_axis_letters;  // in a table: X, Y and Z in their colors, in place of only the colors
     const char* key;         // another one for each, if there are several in one box of the UI
     const char* empty_text;  // when nothing is selected
     /** @brief False: neither shown nor in the list of Add Component. */

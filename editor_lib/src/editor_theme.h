@@ -32,6 +32,7 @@ typedef struct EDITOR_ARRANGEMENT {
     E_UI_DOCK_TABS tabs;
     f32 pane_gap;  // between panes, 0: as always
     E_INSPECTOR_LAYOUT inspector;
+    b8 has_axis_letters;  // PANEL_INSPECTOR_CONFIG
     b8 has_quiet_tools;  // buttons with only an icon have no background until they are hovered
     E_TREE_LINES tree_lines;
     Color folder;        // of folders in lists. Alpha 0: the accent

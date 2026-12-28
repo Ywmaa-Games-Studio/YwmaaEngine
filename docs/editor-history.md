@@ -528,8 +528,9 @@ Step 14 of the roadmap. The whole editor in two sizes: Compact shows more on a d
 | Theme | What it is |
 |---|---|
 | As the System | Light or Dark, and follows the system |
-| Light, Dark | neutral grays, so that nothing tints how colors in the Viewport are seen |
+| Light, Dark | neutral grays, so that nothing tints how colors in the Viewport are seen. Dark has the colors of Unreal |
 | Ywmaa | the colors of the logo: cyan and purple on a dark violet |
+| Cyberpunk | neon yellow, cyan and red on near black, without round corners |
 | Like Unreal, Like Blender, Like Godot | the dark default themes of these programs, since [later that day](#like-other-editors-looks-tabs-and-keys-2026-12-28) also with their sizes and arrangement |
 
 Both are saved in `user://editor.cfg`. Touching the screen never changes the density: what is pressed would jump away under the finger.
@@ -739,7 +740,7 @@ What the owner missed after using the editor for a while.
 - **Shift+A**, **G**, **Shift+D**, **X**, **A**, **Alt+A**, **H**, **Alt+H** and **F** work in the pane that the pointer is over: the Viewport, the Scene Tree, and the Asset Browser, where **G** moves files to another folder. Any node graph can have them too (`ui_graph_keys`).
 - **The arrows** go through the Scene Tree, the folders and the files, with Page Up, Page Down, Home and End. Left and right fold and unfold, **Shift** selects several, and **Enter** edits an entity's name or opens an asset. They are for the list that the pointer is over or that was clicked last. In the Viewport they still move the selection.
 
-**Looks:** Like Unreal, Like Blender and the new Like Godot also have the sizes, distances, tabs and Inspector of these programs, in Compact and Touch.
+**Looks:** Like Unreal, Like Blender and the new Like Godot also have the sizes, distances, tabs and Inspector of these programs, in Compact and Touch. The editor's own looks (Light, Dark, Ywmaa and the new Cyberpunk) are arranged as Unreal, with the lines of Godot in the Scene Tree and the folders. They show which row belongs to which. Light, Dark and Ywmaa have the letters X, Y and Z in Unreal's colors, where Unreal only has the colors.
 
 **Smaller things:** renaming selects the whole name, the color window closes with a click elsewhere, and the ball of a material stays while its values are scrolled.
 

@@ -43,7 +43,7 @@ void panel_help_project_changed(PANEL_HELP_STATE* state) {
 static void book_update(EDITOR* editor) {
     PANEL_HELP_STATE* state = &editor->help;
     help_book_open(&state->book);
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     const void* world = tree ? tree->world : 0;
     const u32 component_count = tree ? yworld_component_count(tree->world) : 0;
     if (!state->is_project_old && state->world_seen == world && state->component_count_seen == component_count) return;
@@ -99,7 +99,7 @@ static void history_step(PANEL_HELP_STATE* state, b8 is_back) {
 }
 
 static void pane_show(EDITOR* editor) {
-    if (editor->has_project || editor->scene_tree) ui_dock_show(&editor->dock, EDITOR_PANE_HELP);
+    if (editor->has_project || editor->edit.tree) ui_dock_show(&editor->dock, EDITOR_PANE_HELP);
     else editor->help.is_on_start_screen = true;
     engine_request_redraw();
 }
@@ -114,7 +114,7 @@ void panel_help_open(EDITOR* editor, const char* link) {
 }
 
 void panel_help_component_open(EDITOR* editor, u32 component) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     const COMPONENT_DESC* desc = tree ? yworld_component_desc(tree->world, component) : 0;
     if (!desc) return;
     char name[HELP_LINK_MAX];

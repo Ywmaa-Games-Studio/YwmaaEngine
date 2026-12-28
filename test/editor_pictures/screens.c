@@ -1,4 +1,5 @@
-// The screens of the editor's picture tests: every pane, menus and questions, in Compact and in Touch, with a small project
+// The screens of the editor's picture tests: every pane, menus and questions, in Compact and in Touch, with a small project, and
+// panes in a program without the editor, such as the level builder of the testbed. The project is one
 // that is made in .zig-cache. Painted as those of the UI (test/ui_pictures/painter.h), without a GPU, so the Viewport has no
 // picture. To add one, write what it changes in the editor, add it to the list at the end, and save its picture:
 // zig build editor-pictures -- --update <name>
@@ -11,6 +12,7 @@
 #include <core/ystring.h>
 #include <data_structures/darray.h>
 #include <editor_internal.h>
+#include <game_level_builder.h>
 #include <io/filesystem.h>
 #include <io/vfs.h>
 #include <scene/scene_file.h>
@@ -119,14 +121,18 @@ typedef struct SCREEN {
     E_EDITOR_THEME theme;
     b8 has_no_project, is_rtl;
     b8 is_in_game;
+    void (*build)(void);  // a program without the editor, and with a theme of its own
 } SCREEN;
 
 static EDITOR* editor;  // new for each screen
 static const SCREEN* screen;
+static SCENE_TREE* game_tree;  // of a program around the editor, or without one
+static ENTITY_HANDLE game_root;
 
 static ENTITY_HANDLE named(const char* name) {
-    const SCENE_TREE* tree = editor->scene_tree;
-    for (ENTITY_HANDLE e = editor->scene_root; entity_handle_is_valid(e); e = scene_tree_next(tree, editor->scene_root, e)) {
+    const SCENE_TREE* tree = editor ? editor->edit.tree : game_tree;
+    const ENTITY_HANDLE root = editor ? editor->edit.root : game_root;
+    for (ENTITY_HANDLE e = root; entity_handle_is_valid(e); e = scene_tree_next(tree, root, e)) {
         const NAME_COMP* found = yworld_get(tree->world, e, tree->name);
         if (found && strcmp(yname_string(found->name), name) == 0) return e;
     }
@@ -146,17 +152,17 @@ static void panes_show(E_EDITOR_PANE a, E_EDITOR_PANE b, f32 ratio) {
     editor->dock_seen = *dock;  // nothing to save
 }
 
-static void scene_begin(void) { editor_selection_set(editor, named("Crate")); }
+static void scene_begin(void) { edit_selection_set(&editor->edit, named("Crate")); }
 
 static void scene_instance_begin(void) {
-    editor_selection_set(editor, named("Lamp"));
+    edit_selection_set(&editor->edit, named("Lamp"));
     panes_show(EDITOR_PANE_SCENE_TREE, EDITOR_PANE_INSPECTOR, 0.4f);
     snprintf(editor->scene_tree_panel.search, sizeof(editor->scene_tree_panel.search), "a");
 }
 
 static void inspector_begin(void) {
     panes_show(EDITOR_PANE_INSPECTOR, EDITOR_PANE_INSPECTOR, 0.0f);
-    editor_selection_set(editor, named("Crate"));
+    edit_selection_set(&editor->edit, named("Crate"));
 }
 
 static void model_begin(void) {
@@ -262,10 +268,86 @@ static void unsaved_use(u32 now, UI_INPUT* input) {
 
 static void rename_use(u32 now, UI_INPUT* input) {
     (void)input;
-    if (now == 5) editor_selection_rename_begin(editor);
+    if (now == 5) panel_scene_tree_rename_begin(&editor->edit, &editor->scene_tree_panel, editor->edit.selection.primary);
 }
 
 static void start_help_begin(void) { editor->help.is_on_start_screen = true; }
+
+//START Without the editor
+static LEVEL_BUILDER_STATE level_builder;
+
+static void level_builder_build(void) { game_level_builder_build(&level_builder, game_tree, (struct Camera*)&level_builder); }  // The camera is only needed for a press.
+static void level_builder_begin(void) { level_builder.open = true; }
+static void level_builder_use(u32 now, UI_INPUT* input) {
+    (void)input;
+    if (now == 3) edit_selection_set(&level_builder.edit, named("Lamp"));
+}
+
+// Two of each in the same box: a scene tree with everything and one that is only for looking, and two inspectors.
+static EDIT_CONTEXT twice_edit;
+static PANEL_SCENE_TREE_STATE twice_trees[2];
+static PANEL_INSPECTOR_STATE twice_inspectors[2];
+
+static b8 twice_shows_component(EDIT_CONTEXT* edit, COMPONENT_ID component, void* user) {
+    (void)user;
+    return component == edit->tree->transform;
+}
+
+static void twice_begin(void) {
+    edit_context_open(&twice_edit, game_tree, game_root, false);
+    edit_selection_set(&twice_edit, named("Crate"));
+    for (u32 i = 0; i < 2; ++i) {
+        panel_scene_tree_init(&twice_trees[i]);
+        panel_inspector_init(&twice_inspectors[i]);
+    }
+}
+
+static void twice_build(void) {
+    const PANEL_SCENE_TREE_CONFIG trees[] = {{.key = "all"}, {.key = "look", .is_readonly = true}};
+    const PANEL_INSPECTOR_CONFIG inspectors[] = {{.key = "place", .shows_component = twice_shows_component, .has_no_add = true, .has_no_remove = true}, {.key = "look", .is_readonly = true}};
+    UI_BOX* row = ui_row_begin("row");
+    row->size[UI_AXIS_X] = row->size[UI_AXIS_Y] = UI_GROW(1);
+    row->style.background = ui_theme_get()->panel_background;
+    for (u32 i = 0; i < 2; ++i) panel_scene_tree_build(&twice_edit, &twice_trees[i], &trees[i]);
+    for (u32 i = 0; i < 2; ++i) panel_inspector_build(&twice_edit, &twice_inspectors[i], &inspectors[i]);
+    ui_row_end();
+    for (u32 i = 0; i < 2; ++i) panel_inspector_popups_build(&twice_edit, &twice_inspectors[i], &inspectors[i]);
+}
+
+static void alone_begin(void) {
+    game_tree = scene_tree_create(&(SCENE_TREE_CONFIG){0});
+    game_root = scene_file_load(game_tree, MAIN, ENTITY_HANDLE_INVALID);
+    scene_tree_update(game_tree);
+    if (!entity_handle_is_valid(game_root)) {
+        printf("  The scene couldn't be loaded.\n");
+        painter_problems++;
+    }
+    screen->begin();
+}
+
+static void alone_end(void) {
+    game_level_builder_destroy(&level_builder);
+    level_builder = (LEVEL_BUILDER_STATE){0};
+    edit_context_destroy(&twice_edit);
+    for (u32 i = 0; i < 2; ++i) {
+        panel_scene_tree_destroy(&twice_trees[i]);
+        panel_inspector_destroy(&twice_inspectors[i]);
+    }
+    memset(twice_trees, 0, sizeof(twice_trees));
+    memset(twice_inspectors, 0, sizeof(twice_inspectors));
+    scene_tree_destroy(game_tree);
+    game_tree = 0;
+    work_wait();
+}
+
+// Compact is a theme that has no sizes of its own, as most programs have it. EDITOR_THEME_LIGHT: a light one with another color.
+static UI_THEME alone_theme(void) {
+    UI_THEME theme = screen->theme == EDITOR_THEME_LIGHT ? ui_theme_default_light() : ui_theme_default_dark();
+    if (screen->theme == EDITOR_THEME_LIGHT) theme.accent = theme.accent_hot = theme.accent_active = (Color){{{0.75f, 0.25f, 0.1f, 1.0f}}};
+    if (screen->density == EDITOR_DENSITY_TOUCH) ui_theme_density_set(&theme, UI_DENSITY_TOUCH);
+    return theme;
+}
+//END Without the editor
 
 #define COMPACT EDITOR_DENSITY_COMPACT
 #define TOUCH EDITOR_DENSITY_TOUCH
@@ -318,12 +400,14 @@ static const SCREEN screens[] = {
     {"start-help-compact", 700, 420, COMPACT, start_help_begin, .has_no_project = true},
     {"in-game-compact", 1280, 760, COMPACT, .is_in_game = true},
     {"in-game-touch", 1366, 1024, TOUCH, .is_in_game = true, .theme = EDITOR_THEME_YWMAA},
+    {"level-builder-compact", 980, 640, COMPACT, level_builder_begin, level_builder_use, .build = level_builder_build},
+    {"level-builder-touch", 980, 640, TOUCH, level_builder_begin, level_builder_use, .build = level_builder_build},
+    {"panes-twice-compact", 1280, 560, COMPACT, twice_begin, .theme = EDITOR_THEME_LIGHT, .build = twice_build},
+    {"panes-twice-touch", 1600, 900, TOUCH, twice_begin, .theme = EDITOR_THEME_LIGHT, .build = twice_build},
 };
 //END The screens
 
 //START A game around the editor
-static SCENE_TREE* game_tree;
-
 // Its UI with its own theme, on the right half, and before and after the editor's.
 static void game_part_build(const char* key, f32 y) {
     static b8 is_on = true;
@@ -407,6 +491,7 @@ static void screen_build(void) {
     host.in_frame = true;
     if (screen->is_in_game) game_part_build("before", 40.0f);
     if (editor) editor_build(editor);
+    if (screen->build) screen->build();
     if (screen->is_in_game) game_part_build("after", 380.0f);
     host.in_frame = false;
     work_wait();  // what it asked for, such as the size of a model, is there in the next frame
@@ -425,7 +510,7 @@ static void editor_begin(void) {
         scene_tree_update(game_tree);
         editor_scene_set(editor, game_tree);
         editor_active_set(editor, true);
-        editor_selection_set(editor, root);
+        edit_selection_set(&editor->edit, root);
     }
     // What went wrong until now, and then what is the same every time.
     if (editor->console.first_error[0]) {
@@ -502,10 +587,11 @@ static void more_check(u32 index, void (*use)(u32 now, UI_INPUT* input)) {
 b8 screens_draw(u32 index, u8* rgba) {
     screen = &screens[index];
     painter_problems = 0;
-    const UI_THEME game_theme = ui_theme_default_dark();
+    const UI_THEME game_theme = screen->build ? alone_theme() : ui_theme_default_dark();
     ui_theme_set(&game_theme);
     ui_direction_set(screen->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR);
-    editor_begin();
+    if (screen->build) alone_begin();
+    else editor_begin();
     PAINTER_SCREEN paints = painter_screen(index, screen_build);
     if (screen->is_in_game) paints.is_touch = false;  // the game's own buttons aren't as large
     painter_draw(&paints, rgba);
@@ -514,10 +600,11 @@ b8 screens_draw(u32 index, u8* rgba) {
         editor->memory_overlay.open = true;
         more_check(index, 0);
         editor->memory_overlay.open = false;
-        editor_selection_set(editor, named("House"));
+        edit_selection_set(&editor->edit, named("House"));
         more_check(index, add_component_use);
     }
-    editor_end();
+    if (screen->build) alone_end();
+    else editor_end();
     return painter_problems == 0;
 }
 //END For main.zig

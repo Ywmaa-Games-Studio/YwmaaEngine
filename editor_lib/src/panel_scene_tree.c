@@ -1,9 +1,7 @@
 #include "panel_scene_tree.h"
 
 #ifdef YUI_YWMAA
-#include "editor_internal.h"
-
-#include <data_structures/darray.h>
+#include "editor_theme.h"
 
 #include <core/ymemory.h>
 #include <core/ystring.h>
@@ -56,27 +54,6 @@ static b8 grow_rows(PANEL_SCENE_TREE_STATE* state, u32 needed) {
     state->match_capacity = new_cap;
     state->row_capacity = new_cap;
     return true;
-}
-
-static b8 is_ancestor(const SCENE_TREE* tree, ENTITY_HANDLE maybe_ancestor, ENTITY_HANDLE entity) {
-    ENTITY_HANDLE cur = entity;
-    while (entity_handle_is_valid(cur)) {
-        if (entity_handle_equals(cur, maybe_ancestor)) return true;
-        const HIERARCHY_COMP* h = yworld_get(tree->world, cur, tree->hierarchy);
-        cur = h ? h->parent : ENTITY_HANDLE_INVALID;
-    }
-    return false;
-}
-
-static b8 has_selected_ancestor(const EDITOR* editor, ENTITY_HANDLE entity) {
-    const HIERARCHY_COMP* h = yworld_get(editor->scene_tree->world, entity, editor->scene_tree->hierarchy);
-    ENTITY_HANDLE cur = h ? h->parent : ENTITY_HANDLE_INVALID;
-    while (entity_handle_is_valid(cur)) {
-        if (editor_selection_contains(editor, cur)) return true;
-        h = yworld_get(editor->scene_tree->world, cur, editor->scene_tree->hierarchy);
-        cur = h ? h->parent : ENTITY_HANDLE_INVALID;
-    }
-    return false;
 }
 
 static void sort_roots(ENTITY_HANDLE* arr, u32 count) {
@@ -144,20 +121,15 @@ void panel_scene_tree_init(PANEL_SCENE_TREE_STATE* state) {
     yzero_memory(state, sizeof(*state));
 }
 
-void panel_scene_tree_reset(PANEL_SCENE_TREE_STATE* state) {
+static void state_reset(PANEL_SCENE_TREE_STATE* state) {
     state->row_count = 0;
     state->collapsed_count = 0;
     state->rename_entity = ENTITY_HANDLE_INVALID;
     state->rename_active = false;
     state->rename_focus_pending = false;
     state->rename_buf[0] = 0;
-    state->pending_spawn = false;
-    state->pending_reparent = false;
-    state->pending_toggle_vis = false;
-    state->pending_unparent = false;
-    state->pending_delete = false;
-    state->pending_revert = ENTITY_HANDLE_INVALID;
-    state->pending_add[0] = 0;
+    state->shown_selection = ENTITY_HANDLE_INVALID;
+    state->pending = (SCENE_TREE_PENDING){0};
 }
 
 void panel_scene_tree_destroy(PANEL_SCENE_TREE_STATE* state) {
@@ -166,12 +138,11 @@ void panel_scene_tree_destroy(PANEL_SCENE_TREE_STATE* state) {
     if (state->stack) yfree(state->stack);
     if (state->roots) yfree(state->roots);
     if (state->match_flags) yfree(state->match_flags);
-    if (state->action_buf) yfree(state->action_buf);
     if (state->collapsed) yfree(state->collapsed);
     yzero_memory(state, sizeof(*state));
 }
 
-void panel_scene_tree_remap(PANEL_SCENE_TREE_STATE* state, const SCENE_UNDO* undo) {
+static void state_remap(PANEL_SCENE_TREE_STATE* state, const SCENE_UNDO* undo) {
     if (!undo) return;
     u32 out = 0;
     for (u32 i = 0; i < state->collapsed_count; ++i) {
@@ -188,218 +159,28 @@ void panel_scene_tree_remap(PANEL_SCENE_TREE_STATE* state, const SCENE_UNDO* und
         }
     }
 }
-//END Lifecycle
 
-//START Actions
-static const char* const preset_names[EDITOR_PRESET_COUNT] = {
-    "Empty",
-    "Mesh",
-    "Directional Light",
-    "Point Light",
-    "Camera",
-    "Sound",
-    "Text",
-};
-
-static const char* const preset_undo_labels[EDITOR_PRESET_COUNT] = {
-    "Create Empty",
-    "Create Mesh",
-    "Create Directional Light",
-    "Create Point Light",
-    "Create Camera",
-    "Create Sound",
-    "Create Text",
-};
-
-ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET preset, ENTITY_HANDLE parent) {
-    if (!editor || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal) return ENTITY_HANDLE_INVALID;
-    if ((u32)preset >= EDITOR_PRESET_COUNT) return ENTITY_HANDLE_INVALID;
-    SCENE_TREE* tree = editor->scene_tree;
-    YWORLD* world = tree->world;
-    if (entity_handle_is_valid(parent) && !yworld_is_alive(world, parent)) parent = ENTITY_HANDLE_INVALID;
-    // Next to the scene's first entity, it wouldn't be saved.
-    if (editor->owns_scene && !entity_handle_is_valid(parent)) parent = editor->scene_root;
-
-    TRANSFORM_COMP transform = TRANSFORM_COMP_DEFAULT;
-    NAME_COMP name = {yname_create(preset_names[preset])};
-    COMPONENT_VALUE values[4] = {
-        {tree->name, &name},
-        {tree->transform, &transform},
-        {tree->world_transform, 0},
-    };
-    u32 count = 3;
-    MESH_INSTANCE_COMP mesh = {.mesh = SCENE_BOX_MESH};
-    DIRECTIONAL_LIGHT_COMP dir_light = DIRECTIONAL_LIGHT_COMP_DEFAULT;
-    POINT_LIGHT_COMP point_light = POINT_LIGHT_COMP_DEFAULT;
-    CAMERA_COMP camera = CAMERA_COMP_DEFAULT;
-    // So that there is something to see.
-    TEXT_COMP text = TEXT_COMP_DEFAULT;
-    string_ncopy(text.text, "Text", sizeof(text.text) - 1);
-
-    switch (preset) {
-        case EDITOR_PRESET_EMPTY: break;
-        case EDITOR_PRESET_MESH: values[count++] = (COMPONENT_VALUE){tree->mesh_instance, &mesh}; break;
-        case EDITOR_PRESET_DIR_LIGHT: values[count++] = (COMPONENT_VALUE){tree->directional_light, &dir_light}; break;
-        case EDITOR_PRESET_POINT_LIGHT: values[count++] = (COMPONENT_VALUE){tree->point_light, &point_light}; break;
-        case EDITOR_PRESET_CAMERA: values[count++] = (COMPONENT_VALUE){tree->camera, &camera}; break;
-        case EDITOR_PRESET_SOUND: values[count++] = (COMPONENT_VALUE){tree->audio_source, 0}; break;
-        case EDITOR_PRESET_TEXT: values[count++] = (COMPONENT_VALUE){tree->text, &text}; break;
-        default: break;
-    }
-
-    yundo_group_begin(editor->undo_journal, preset_undo_labels[preset]);
-    ENTITY_HANDLE entity = yworld_spawn(world, values, count);
-    if (entity_handle_is_valid(entity)) {
-        if (entity_handle_is_valid(parent)) scene_tree_parent_set(tree, entity, parent);
-        scene_undo_spawned(editor->scene_undo, entity);
-        editor_selection_set(editor, entity);
-    }
-    yundo_group_end(editor->undo_journal);
-    return entity;
+void panel_scene_tree_sync(const EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state) {
+    if (state->scene_revision != context->scene_revision) state_reset(state);
+    else if (state->undo_revision != context->undo_revision) state_remap(state, context->undo);
+    state->scene_revision = context->scene_revision;
+    state->undo_revision = context->undo_revision;
 }
 
-b8 panel_scene_tree_rename_commit(EDITOR* editor, ENTITY_HANDLE entity, const char* new_name) {
-    if (!editor || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal) return false;
-    if (!new_name || !new_name[0]) return false;
-    SCENE_TREE* tree = editor->scene_tree;
-    YWORLD* world = tree->world;
-    if (!yworld_is_alive(world, entity)) return false;
-
-    const NAME_COMP* cur = yworld_get(world, entity, tree->name);
-    if (cur && cur->name != YNAME_NONE && strings_equal(yname_string(cur->name), new_name)) return true;
-
-    const yname name_id = yname_create(new_name);
-    if (name_id == YNAME_NONE) return false;
-
-    yundo_group_begin(editor->undo_journal, "Rename");
-    b8 ok = false;
-    if (cur) {
-        ok = scene_undo_property_set(editor->scene_undo, entity, tree->name, yname_hash("name"), &name_id);
-    } else {
-        NAME_COMP comp = {.name = name_id};
-        ok = scene_undo_component_add(editor->scene_undo, entity, tree->name, &comp);
-    }
-    yundo_group_end(editor->undo_journal);
-    return ok;
-}
-
-void panel_scene_tree_rename_begin(EDITOR* editor, ENTITY_HANDLE entity) {
-    if (!editor || !editor->scene_tree || !entity_handle_is_valid(entity)) return;
-    if (!yworld_is_alive(editor->scene_tree->world, entity)) return;
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+void panel_scene_tree_rename_begin(const EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity) {
+    if (!context->tree || !yworld_is_alive(context->tree->world, entity)) return;
     state->rename_entity = entity;
     state->rename_active = true;
     state->rename_focus_pending = true;
-    editor_entity_display_name(editor->scene_tree, entity, state->rename_buf, sizeof(state->rename_buf));
+    edit_entity_name(context->tree, entity, state->rename_buf, sizeof(state->rename_buf));
 }
-
-b8 panel_scene_tree_toggle_visibility(EDITOR* editor, ENTITY_HANDLE entity) {
-    if (!editor || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal) return false;
-    SCENE_TREE* tree = editor->scene_tree;
-    YWORLD* world = tree->world;
-    if (!yworld_is_alive(world, entity)) return false;
-
-    const yname hidden_prop = yname_hash("is_hidden");
-    const MESH_INSTANCE_COMP* own = yworld_get(world, entity, tree->mesh_instance);
-    if (own) {
-        b8 next = !own->is_hidden;
-        yundo_group_begin(editor->undo_journal, "Toggle Visibility");
-        b8 ok = scene_undo_property_set(editor->scene_undo, entity, tree->mesh_instance, hidden_prop, &next);
-        yundo_group_end(editor->undo_journal);
-        return ok;
-    }
-
-    // Folder entity: if any descendant mesh is visible, hide all; otherwise show all.
-    b8 any_visible = false;
-    b8 any_mesh = false;
-    for (ENTITY_HANDLE e = scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = scene_tree_next(tree, entity, e)) {
-        const MESH_INSTANCE_COMP* mesh = yworld_get(world, e, tree->mesh_instance);
-        if (!mesh) continue;
-        any_mesh = true;
-        if (!mesh->is_hidden) any_visible = true;
-    }
-    if (!any_mesh) return false;
-    b8 next = any_visible;
-    yundo_group_begin(editor->undo_journal, "Toggle Visibility");
-    for (ENTITY_HANDLE e = scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = scene_tree_next(tree, entity, e)) {
-        if (yworld_has(world, e, tree->mesh_instance)) {
-            scene_undo_property_set(editor->scene_undo, e, tree->mesh_instance, hidden_prop, &next);
-        }
-    }
-    yundo_group_end(editor->undo_journal);
-    return true;
-}
-
-b8 panel_scene_tree_reparent(EDITOR* editor, ENTITY_HANDLE dragged, ENTITY_HANDLE target_parent, ENTITY_HANDLE before_sibling) {
-    if (!editor || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal) return false;
-    SCENE_TREE* tree = editor->scene_tree;
-    YWORLD* world = tree->world;
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-
-    if (!yworld_is_alive(world, dragged)) return false;
-    // Next to the scene's first entity, it wouldn't be saved.
-    if (editor->owns_scene && !entity_handle_is_valid(target_parent)) target_parent = editor->scene_root;
-    if (entity_handle_is_valid(target_parent) && !yworld_is_alive(world, target_parent)) return false;
-    if (entity_handle_is_valid(before_sibling) && !yworld_is_alive(world, before_sibling)) before_sibling = ENTITY_HANDLE_INVALID;
-
-    u32 count = 0;
-    if (editor_selection_contains(editor, dragged) && editor->selection.count > 1u) {
-        for (u32 i = 0; i < editor->selection.count; ++i) {
-            ENTITY_HANDLE e = editor->selection.entities[i];
-            if (!yworld_is_alive(world, e) || has_selected_ancestor(editor, e)) continue;
-            if (!grow_buf((void**)&state->action_buf, &state->action_capacity, count + 1u, sizeof(ENTITY_HANDLE))) return false;
-            state->action_buf[count++] = e;
-        }
-    } else {
-        if (!grow_buf((void**)&state->action_buf, &state->action_capacity, 1u, sizeof(ENTITY_HANDLE))) return false;
-        state->action_buf[count++] = dragged;
-    }
-
-    b8 moved_any = false;
-    yundo_group_begin(editor->undo_journal, "Reparent");
-    for (u32 i = 0; i < count; ++i) {
-        ENTITY_HANDLE e = state->action_buf[i];
-        if (entity_handle_is_valid(target_parent) && is_ancestor(tree, e, target_parent)) continue;
-        if (entity_handle_is_valid(before_sibling) && entity_handle_equals(e, before_sibling)) continue;
-        b8 ok = entity_handle_is_valid(before_sibling) && entity_handle_is_valid(target_parent)
-                    ? scene_undo_parent_set_before(editor->scene_undo, e, target_parent, before_sibling)
-                    : scene_undo_parent_set(editor->scene_undo, e, target_parent);
-        if (ok) moved_any = true;
-    }
-    yundo_group_end(editor->undo_journal);
-    return moved_any;
-}
-
-void panel_scene_tree_delete_selection(EDITOR* editor) {
-    if (!editor || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal) return;
-    if (editor->selection.count == 0u) return;
-    YWORLD* world = editor->scene_tree->world;
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-
-    u32 count = 0;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        ENTITY_HANDLE e = editor->selection.entities[i];
-        if (!yworld_is_alive(world, e) || has_selected_ancestor(editor, e)) continue;
-        if (entity_handle_equals(e, editor->scene_root)) continue;
-        if (!grow_buf((void**)&state->action_buf, &state->action_capacity, count + 1u, sizeof(ENTITY_HANDLE))) return;
-        state->action_buf[count++] = e;
-    }
-    if (count == 0u) return;
-
-    yundo_group_begin(editor->undo_journal, "Delete");
-    for (u32 i = 0; i < count; ++i) {
-        if (yworld_is_alive(world, state->action_buf[i])) {
-            scene_undo_despawn(editor->scene_undo, state->action_buf[i]);
-        }
-    }
-    yundo_group_end(editor->undo_journal);
-    editor_selection_clear(editor);
-}
-//END Actions
+//END Lifecycle
 
 //START Flattening & filtering
-void panel_scene_tree_refresh(PANEL_SCENE_TREE_STATE* state, const SCENE_TREE* tree, ENTITY_HANDLE scene_root) {
-    state->row_count = 0;
+void panel_scene_tree_refresh(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config) {
+    const SCENE_TREE* tree = context->tree;
+    const ENTITY_HANDLE scene_root = context->root;
+    state->row_count = state->total_count = 0;
     if (!tree || !tree->world) return;
     YWORLD* world = tree->world;
 
@@ -435,33 +216,38 @@ void panel_scene_tree_refresh(PANEL_SCENE_TREE_STATE* state, const SCENE_TREE* t
             SCENE_TREE_STACK_ITEM item = state->stack[--sp];
             if (!grow_rows(state, full_count + 1u)) return;
             const HIERARCHY_COMP* h = yworld_get(world, item.entity, tree->hierarchy);
-            const b8 has_children = h && entity_handle_is_valid(h->first_child);
-            const MESH_INSTANCE_COMP* mesh = yworld_get(world, item.entity, tree->mesh_instance);
+            // One that is filtered out has no row. What is below it moves up in the list, not in the scene.
+            const b8 is_shown = !config->shows_entity || config->shows_entity(context, item.entity, config->user);
+            u32 row_idx = item.parent_row;
+            if (is_shown) {
+                const MESH_INSTANCE_COMP* mesh = yworld_get(world, item.entity, tree->mesh_instance);
+                row_idx = full_count++;
+                state->rows[row_idx] = (SCENE_TREE_ROW){
+                    .entity = item.entity,
+                    .parent = item.parent,
+                    .depth = item.depth,
+                    .has_mesh = mesh != 0,
+                    .is_hidden = mesh ? mesh->is_hidden : true,
+                };
+                state->row_parents[row_idx] = item.parent_row;
+                if (item.parent_row != TREE_INVALID_ROW) state->rows[item.parent_row].has_children = true;
+            }
 
-            const u32 row_idx = full_count++;
-            state->rows[row_idx] = (SCENE_TREE_ROW){
-                .entity = item.entity,
-                .parent = item.parent,
-                .depth = item.depth,
-                .has_children = has_children,
-                .is_collapsed = has_children && is_collapsed(state, item.entity),
-                .has_mesh = mesh != 0,
-                .is_hidden = mesh ? mesh->is_hidden : true,
-            };
-            state->row_parents[row_idx] = item.parent_row;
-
-            if (has_children) {
+            if (h && entity_handle_is_valid(h->first_child)) {
                 // Push children in reverse order so first_child is popped first.
                 ENTITY_HANDLE child = h->last_child;
                 while (entity_handle_is_valid(child)) {
                     if (!grow_buf((void**)&state->stack, &state->stack_capacity, sp + 1u, sizeof(SCENE_TREE_STACK_ITEM))) return;
-                    state->stack[sp++] = (SCENE_TREE_STACK_ITEM){.entity = child, .parent = item.entity, .depth = item.depth + 1u, .parent_row = row_idx};
+                    state->stack[sp++] = (SCENE_TREE_STACK_ITEM){.entity = child, .parent = item.entity, .depth = item.depth + (is_shown ? 1u : 0u), .parent_row = row_idx};
                     const HIERARCHY_COMP* ch = yworld_get(world, child, tree->hierarchy);
                     child = ch ? ch->prev_sibling : ENTITY_HANDLE_INVALID;
                 }
             }
         }
     }
+
+    state->total_count = full_count;
+    for (u32 i = 0; i < full_count; ++i) state->rows[i].is_collapsed = state->rows[i].has_children && is_collapsed(state, state->rows[i].entity);
 
     // 3. Propagate mesh visibility upward so folder entities show an accurate eye toggle.
     for (u32 i = full_count; i-- > 0u;) {
@@ -482,8 +268,8 @@ void panel_scene_tree_refresh(PANEL_SCENE_TREE_STATE* state, const SCENE_TREE* t
     if (state->search[0]) {
         char name_buf[128];
         for (u32 i = 0; i < full_count; ++i) {
-            editor_entity_display_name(tree, state->rows[i].entity, name_buf, sizeof(name_buf));
-            state->match_flags[i] = editor_text_has(name_buf, state->search) ? 1u : 0u;
+            edit_entity_name(tree, state->rows[i].entity, name_buf, sizeof(name_buf));
+            state->match_flags[i] = edit_text_has(name_buf, state->search) ? 1u : 0u;
         }
         for (u32 i = full_count; i-- > 0u;) {
             u32 p = state->row_parents[i];
@@ -526,71 +312,58 @@ static const char* entity_icon(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     return UI_ICON_CIRCLE_DOT;
 }
 
-static void preset_menu_items_build(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE parent) {
-    for (u32 i = 0; i < EDITOR_PRESET_COUNT; ++i) {
-        const char* icon = UI_ICON_CIRCLE_DOT;
-        if (i == EDITOR_PRESET_MESH) icon = UI_ICON_BOX;
-        else if (i == EDITOR_PRESET_DIR_LIGHT) icon = UI_ICON_SUN;
-        else if (i == EDITOR_PRESET_POINT_LIGHT) icon = UI_ICON_LIGHTBULB;
-        else if (i == EDITOR_PRESET_CAMERA) icon = UI_ICON_CAMERA;
-        else if (i == EDITOR_PRESET_SOUND) icon = UI_ICON_VOLUME_2;
-        else if (i == EDITOR_PRESET_TEXT) icon = UI_ICON_TEXT;
-        if (ui_menu_item_ex(preset_names[i], &(UI_MENU_ITEM_CONFIG){.icon = icon})) {
-            state->pending_spawn = true;
-            state->pending_preset = (E_EDITOR_PRESET)i;
-            state->pending_spawn_parent = parent;
+static void create_menu_items_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config, ENTITY_HANDLE parent) {
+    static const char* const icons[EDIT_PRESET_COUNT] = {
+        [EDIT_PRESET_EMPTY] = UI_ICON_CIRCLE_DOT, [EDIT_PRESET_MESH] = UI_ICON_BOX, [EDIT_PRESET_DIR_LIGHT] = UI_ICON_SUN,
+        [EDIT_PRESET_POINT_LIGHT] = UI_ICON_LIGHTBULB, [EDIT_PRESET_CAMERA] = UI_ICON_CAMERA, [EDIT_PRESET_SOUND] = UI_ICON_VOLUME_2, [EDIT_PRESET_TEXT] = UI_ICON_TEXT,
+    };
+    for (u32 i = 0; i < EDIT_PRESET_COUNT; ++i) {
+        if (config->presets && !(config->presets & EDIT_PRESET_BIT(i))) continue;
+        if (ui_menu_item_ex(edit_preset_name((E_EDIT_PRESET)i), &(UI_MENU_ITEM_CONFIG){.icon = icons[i]})) {
+            state->pending.creates = true;
+            state->pending.preset = i;
+            state->pending.create_parent = parent;
         }
     }
-}
-
-static void scene_add_menu_build(EDITOR* editor, ENTITY_HANDLE parent) {
-    if (!editor->has_project || !ui_submenu_begin("Scene or Model")) return;
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-    if (!editor->dialog) editor->dialog_entity = parent;
-    const char* path = editor_scene_items_build(editor, EDITOR_DIALOG_SCENE_ADD);
-    if (path) {
-        string_ncopy(state->pending_add, path, sizeof(state->pending_add) - 1);
-        state->pending_add_parent = parent;
-    }
-    ui_submenu_end();
+    if (config->create_menu_build) config->create_menu_build(context, parent, config->user);
 }
 
 // What can be done with an entity that comes from another scene, or could become one.
-static void instance_menu_build(EDITOR* editor, ENTITY_HANDLE entity) {
-    SCENE_TREE* tree = editor->scene_tree;
-    const ENTITY_HANDLE root = scene_instance_root(tree, editor->scene_root, entity);
+static void instance_menu_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity) {
+    SCENE_TREE* tree = context->tree;
+    const ENTITY_HANDLE root = scene_instance_root(tree, context->root, entity);
+    b8 has_items = false;
     if (entity_handle_is_valid(root)) {
-        const char* path = scene_instance_path(tree, editor->scene_root, entity);
-        const u64 length = strlen(path), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
-        const b8 is_scene = length > ending && strings_equal(path + length - ending, EDITOR_SCENE_ENDING);
-        if (is_scene && ui_menu_item_ex("Open Its Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN})) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
-        if (ui_menu_item_ex("Revert All Changes", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_ROTATE_CCW})) editor->scene_tree_panel.pending_revert = root;
+        const char* path = scene_instance_path(tree, context->root, entity);
+        const u64 length = strlen(path), ending = sizeof(EDIT_SCENE_ENDING) - 1;
+        const b8 is_scene = length > ending && strings_equal(path + length - ending, EDIT_SCENE_ENDING);
+        if (is_scene && edit_host_can(context, EDIT_REQUEST_SCENE_OPEN) && ui_menu_item_ex("Open Its Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN})) {
+            edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_SCENE_OPEN, .path = path, .entity = entity});
+        }
+        if (ui_menu_item_ex("Revert All Changes", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_ROTATE_CCW})) state->pending.revert = root;
+        has_items = true;
     }
-    const b8 is_own_scene = entity_handle_equals(entity, editor->scene_root) || asset_id_is_valid(scene_file_id_get(tree, entity));
-    if (!is_own_scene && ui_menu_item_ex("Save as Scene...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PACKAGE_PLUS})) {
-        if (!editor->dialog) editor->dialog_entity = entity;
-        editor_dialog_open(editor, EDITOR_DIALOG_BRANCH_SAVE);
+    const b8 is_own_scene = entity_handle_equals(entity, context->root) || asset_id_is_valid(scene_file_id_get(tree, entity));
+    if (edit_host_can(context, EDIT_REQUEST_SCENE_MAKE)) {
+        if (!is_own_scene && ui_menu_item_ex("Save as Scene...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PACKAGE_PLUS})) edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_SCENE_MAKE, .entity = entity});
+        has_items = true;
     }
-    ui_separator(0);
+    if (has_items) ui_separator(0);
 }
 
-static void range_select(EDITOR* editor, ENTITY_HANDLE clicked) {
-    const PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+static void range_select(EDIT_CONTEXT* context, const PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE clicked) {
     i32 a = -1, b = -1;
     for (u32 i = 0; i < state->row_count; ++i) {
-        if (entity_handle_equals(state->rows[i].entity, editor->selection.primary)) a = (i32)i;
+        if (entity_handle_equals(state->rows[i].entity, context->selection.primary)) a = (i32)i;
         if (entity_handle_equals(state->rows[i].entity, clicked)) b = (i32)i;
     }
-    if (a < 0 || b < 0) {
-        editor_selection_set(editor, clicked);
-        return;
-    }
+    edit_selection_set(context, clicked);
+    if (a < 0 || b < 0) return;
     const i32 lo = a < b ? a : b;
     const i32 hi = a < b ? b : a;
-    editor_selection_clear(editor);
-    editor->assets.is_active = false;
-    for (i32 i = lo; i <= hi; ++i) editor_selection_add(editor, state->rows[i].entity);
-    editor->selection.primary = clicked;
+    edit_selection_clear(context);
+    for (i32 i = lo; i <= hi; ++i) edit_selection_add(context, state->rows[i].entity);
+    context->selection.primary = clicked;
 }
 
 static Color color_lerp(Color a, Color b, f32 t) {
@@ -604,82 +377,51 @@ static Color color_lerp(Color a, Color b, f32 t) {
 
 typedef enum E_TREE_EDIT { TREE_EDIT_NONE = 0, TREE_EDIT_CUT, TREE_EDIT_COPY, TREE_EDIT_PASTE, TREE_EDIT_PASTE_BELOW, TREE_EDIT_DUPLICATE } E_TREE_EDIT;
 
-static void copy_menu_build(EDITOR* editor, ENTITY_HANDLE entity) {
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-    const b8 can_paste = editor_can_paste(editor) && darray_length(editor->clipboard.entities);
+static void copy_menu_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity) {
+    const b8 can_paste = edit_can_paste(context);
     u32 edit = TREE_EDIT_NONE;
-    if (ui_menu_item_ex("Cut", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SCISSORS, .shortcut = "Ctrl+X", .is_disabled = !editor_can_cut(editor)})) edit = TREE_EDIT_CUT;
-    if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) edit = TREE_EDIT_COPY;
+    if (ui_menu_item_ex("Cut", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SCISSORS, .shortcut = "Ctrl+X", .is_disabled = !edit_can_cut(context)})) edit = TREE_EDIT_CUT;
+    if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY, .shortcut = "Ctrl+C", .is_disabled = !edit_can_copy(context)})) edit = TREE_EDIT_COPY;
     if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste})) edit = TREE_EDIT_PASTE;
     if (ui_menu_item_ex("Paste as Child", &(UI_MENU_ITEM_CONFIG){.is_disabled = !can_paste})) edit = TREE_EDIT_PASTE_BELOW;
-    if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) edit = TREE_EDIT_DUPLICATE;
+    if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !edit_can_duplicate(context)})) edit = TREE_EDIT_DUPLICATE;
     if (edit == TREE_EDIT_NONE) return;
-    state->pending_edit = edit;
-    state->pending_edit_entity = entity;
+    state->pending.edit = edit;
+    state->pending.edit_entity = entity;
 }
 
-static void execute_pending_actions(EDITOR* editor) {
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-    const E_TREE_EDIT edit = (E_TREE_EDIT)state->pending_edit;
-    state->pending_edit = TREE_EDIT_NONE;
-    if (edit == TREE_EDIT_CUT) editor_cut(editor);
-    else if (edit == TREE_EDIT_COPY) editor_copy(editor);
-    else if (edit == TREE_EDIT_PASTE) editor_paste(editor);
-    else if (edit == TREE_EDIT_PASTE_BELOW) editor_paste_below(editor, state->pending_edit_entity);
-    else if (edit == TREE_EDIT_DUPLICATE) editor_duplicate(editor);
-    if (state->pending_spawn) {
-        state->pending_spawn = false;
-        panel_scene_tree_spawn_preset(editor, state->pending_preset, state->pending_spawn_parent);
-    }
-    if (state->pending_toggle_vis) {
-        state->pending_toggle_vis = false;
-        panel_scene_tree_toggle_visibility(editor, state->pending_vis_entity);
-    }
-    if (state->pending_reparent) {
-        state->pending_reparent = false;
-        panel_scene_tree_reparent(editor, state->pending_dragged, state->pending_target_parent, state->pending_before_sibling);
-    }
-    if (state->pending_unparent) {
-        state->pending_unparent = false;
-        panel_scene_tree_reparent(editor, state->pending_unparent_entity, editor->scene_root, ENTITY_HANDLE_INVALID);
-    }
-    if (state->pending_delete) {
-        state->pending_delete = false;
-        panel_scene_tree_delete_selection(editor);
-    }
-    if (entity_handle_is_valid(state->pending_revert)) {
-        const ENTITY_HANDLE entity = state->pending_revert;
-        state->pending_revert = ENTITY_HANDLE_INVALID;
-        editor_instance_revert(editor, entity);
-    }
-    if (state->pending_add[0]) {
-        editor_scene_add(editor, state->pending_add, state->pending_add_parent);
-        state->pending_add[0] = 0;
-    }
-    if (state->pending_drop) {
-        state->pending_drop = false;
-        editor_assets_drop(editor, state->pending_drop_parent, state->pending_drop_before, 0, (Vector3){0});
-    }
+// After the list, which would otherwise show entities that are gone.
+static void pending_execute(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state) {
+    const SCENE_TREE_PENDING pending = state->pending;
+    state->pending = (SCENE_TREE_PENDING){0};
+    if (pending.edit == TREE_EDIT_CUT) edit_cut(context);
+    else if (pending.edit == TREE_EDIT_COPY) edit_copy(context);
+    else if (pending.edit == TREE_EDIT_PASTE) edit_paste(context);
+    else if (pending.edit == TREE_EDIT_PASTE_BELOW) edit_paste_below(context, pending.edit_entity);
+    else if (pending.edit == TREE_EDIT_DUPLICATE) edit_duplicate(context);
+    if (pending.creates) edit_create(context, (E_EDIT_PRESET)pending.preset, pending.create_parent);
+    if (pending.toggles_visibility) edit_visibility_toggle(context, pending.visibility_entity);
+    if (pending.moves) edit_reparent(context, pending.moved, pending.new_parent, pending.new_before);
+    if (pending.deletes) edit_selection_delete(context);
+    if (entity_handle_is_valid(pending.revert)) edit_instance_revert(context, pending.revert);
 }
 
 // What was selected somewhere else, such as in the Viewport or by creating it, comes into view.
-static void selection_unfold(EDITOR* editor) {
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-    const SCENE_TREE* tree = editor->scene_tree;
-    const HIERARCHY_COMP* node = yworld_get(tree->world, editor->selection.primary, tree->hierarchy);
+static void selection_unfold(const EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state) {
+    const SCENE_TREE* tree = context->tree;
+    const HIERARCHY_COMP* node = yworld_get(tree->world, context->selection.primary, tree->hierarchy);
     while (node && entity_handle_is_valid(node->parent)) {
         if (is_collapsed(state, node->parent)) toggle_collapsed(state, node->parent);
         node = yworld_get(tree->world, node->parent, tree->hierarchy);
     }
 }
 
-static void selection_scroll_to(EDITOR* editor) {
-    const PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+static void selection_scroll_to(const EDIT_CONTEXT* context, const PANEL_SCENE_TREE_STATE* state) {
     UI_BOX* list = ui_box_from_id(ui_id_from_label("scene_vlist"));
     if (!list || list->rect.h <= 0.0f) return;
     const f32 height = editor_sizes()->control_height;
     for (u32 i = 0; i < state->row_count; ++i) {
-        if (!entity_handle_equals(state->rows[i].entity, editor->selection.primary)) continue;
+        if (!entity_handle_equals(state->rows[i].entity, context->selection.primary)) continue;
         const f32 top = (f32)i * height, scroll = list->scroll[UI_AXIS_Y];
         // One row more, so that one sees that the list goes on. Layout keeps it inside.
         if (top < scroll) ui_scroll_set(list, 0.0f, top - height);
@@ -688,18 +430,43 @@ static void selection_scroll_to(EDITOR* editor) {
     }
 }
 
-void panel_scene_tree_build(EDITOR* editor) {
-    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
-    SCENE_TREE* tree = editor->scene_tree;
+static void entity_menu_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config, const SCENE_TREE_ROW* row) {
+    if (ui_submenu_begin("Create Child")) {
+        create_menu_items_build(context, state, config, row->entity);
+        ui_submenu_end();
+    }
+    ui_separator(0);
+    if (context->is_document) instance_menu_build(context, state, row->entity);
+    if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = context->selection.count != 1u})) {
+        panel_scene_tree_rename_begin(context, state, row->entity);
+    }
+    copy_menu_build(context, state, row->entity);
+    const b8 is_top = !entity_handle_is_valid(row->parent) || entity_handle_equals(row->parent, context->root);
+    if (ui_menu_item_ex("Unparent", &(UI_MENU_ITEM_CONFIG){.is_disabled = is_top || entity_handle_equals(row->entity, context->root)})) {
+        state->pending.moves = true;
+        state->pending.moved = row->entity;
+        state->pending.new_parent = context->root;
+        state->pending.new_before = ENTITY_HANDLE_INVALID;
+    }
+    if (ui_menu_item_ex("Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = entity_handle_equals(row->entity, context->root)})) {
+        state->pending.deletes = true;
+    }
+}
+
+static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config) {
+    SCENE_TREE* tree = context->tree;
     if (!tree) {
         editor_muted(ui_label("No scene is open."));
         return;
     }
 
-    const b8 has_new_selection = editor->selection.count > 0 && !entity_handle_equals(state->shown_selection, editor->selection.primary);
-    state->shown_selection = editor->selection.count > 0 ? editor->selection.primary : ENTITY_HANDLE_INVALID;
-    if (has_new_selection) selection_unfold(editor);
-    panel_scene_tree_refresh(state, tree, editor->scene_root);
+    panel_scene_tree_sync(context, state);
+    edit_selection_prune(context);
+    const b8 can_change = !config->is_readonly && context->undo;
+    const b8 has_new_selection = context->selection.count > 0 && !entity_handle_equals(state->shown_selection, context->selection.primary);
+    state->shown_selection = context->selection.count > 0 ? context->selection.primary : ENTITY_HANDLE_INVALID;
+    if (has_new_selection) selection_unfold(context, state);
+    panel_scene_tree_refresh(context, state, config);
 
     UI_BOX* root = ui_column_begin("scene_tree");
     root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
@@ -711,16 +478,15 @@ void panel_scene_tree_build(EDITOR* editor) {
     bar->size[UI_AXIS_X] = UI_GROW(1);
     bar->layout.cross_align = UI_ALIGN_CENTER;
     bar->layout.gap = sizes->gap_small;
-    if (editor_icon_button("##tree_add", UI_ICON_PLUS, "Create Entity")) {
+    if (can_change && editor_icon_button("##tree_add", UI_ICON_PLUS, "Create Entity")) {
         UI_BOX* btn = ui_last_box();
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##tree_add_menu"));
     }
 
-    if (ui_menu_begin("##tree_add_menu", state->add_popup_anchor)) {
-        ENTITY_HANDLE parent = editor->selection.count == 1u ? editor->selection.primary : editor->scene_root;
-        preset_menu_items_build(state, parent);
-        scene_add_menu_build(editor, parent);
+    if (can_change && ui_menu_begin("##tree_add_menu", state->add_popup_anchor)) {
+        ENTITY_HANDLE parent = context->selection.count == 1u ? context->selection.primary : context->root;
+        create_menu_items_build(context, state, config, parent);
         ui_menu_end();
     }
 
@@ -731,23 +497,25 @@ void panel_scene_tree_build(EDITOR* editor) {
     char count_buf[24];
     YWORLD_STATS stats;
     yworld_stats(tree->world, &stats);
-    string_format(count_buf, "%u", stats.entity_count);
+    string_format(count_buf, "%u", config->shows_entity ? state->total_count : stats.entity_count);
     editor_muted(ui_label(count_buf));
     ui_row_end();
 
     // Virtualized entity list.
     const UI_THEME* theme = ui_theme_get();
     const Color accent = theme->accent;
+    const u32 drag_type = edit_drag_type(context);
     char name_buf[128];
-    if (has_new_selection) selection_scroll_to(editor);
+    if (has_new_selection) selection_scroll_to(context, state);
     const UI_VLIST_RANGE range = ui_vlist_begin("scene_vlist", state->row_count, sizes->control_height, 0.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         const SCENE_TREE_ROW row = state->rows[i];
-        const b8 is_selected = editor_selection_contains(editor, row.entity);
+        if (!yworld_is_alive(tree->world, row.entity)) continue;  // something in a row before removed it
+        const b8 is_selected = edit_selection_contains(context, row.entity);
         const b8 is_renaming = state->rename_active && entity_handle_equals(state->rename_entity, row.entity);
-        editor_entity_display_name(tree, row.entity, name_buf, sizeof(name_buf));
+        edit_entity_name(tree, row.entity, name_buf, sizeof(name_buf));
 
-        ui_push_id_u64(editor_pack_entity(row.entity));
+        ui_push_id_u64(edit_entity_pack(row.entity));
         UI_BOX* row_box = ui_box_begin("##entity_row", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         if (row_box) {
             UI_SIGNAL sig = ui_box_signal(row_box);
@@ -767,9 +535,10 @@ void panel_scene_tree_build(EDITOR* editor) {
 
             // Drop visual feedback.
             b8 drop_before = false;
-            if (ui_drop_target_is_over(row_box, EDITOR_DRAG_ENTITY) || (ui_drop_target_is_over(row_box, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor))) {
-                const Vector2 local = ui_box_local_pointer(row_box);
-                drop_before = local.y < row_box->rect.h * 0.25f;
+            const b8 is_top_part = ui_box_local_pointer(row_box).y < row_box->rect.h * 0.25f;
+            const b8 is_over = can_change && ui_drop_target_is_over(row_box, drag_type);
+            if ((can_change && config->drop_build && config->drop_build(context, &(SCENE_TREE_DROP){.box = row_box, .entity = row.entity, .parent = row.parent, .is_before = is_top_part}, config->user)) || is_over) {
+                drop_before = is_top_part;
                 row_box->style.border_color = accent;
                 row_box->style.border_width = drop_before ? 2.0f : 1.5f;
                 if (drop_before) {
@@ -786,9 +555,9 @@ void panel_scene_tree_build(EDITOR* editor) {
 
             // Entity type icon.
             // The first entity of another scene has its own.
-            const b8 is_instance = editor->owns_scene && entity_handle_equals(scene_instance_root(tree, editor->scene_root, row.entity), row.entity);
+            const b8 is_instance = context->is_document && entity_handle_equals(scene_instance_root(tree, context->root, row.entity), row.entity);
             editor_row_icon(is_instance ? UI_ICON_PACKAGE : entity_icon(tree, row.entity), is_selected ? theme->button_text : theme->text_muted);
-            if (is_instance) ui_tooltip(scene_instance_path(tree, editor->scene_root, row.entity));
+            if (is_instance) ui_tooltip(scene_instance_path(tree, context->root, row.entity));
 
 
             // Name or inline rename field.
@@ -811,7 +580,7 @@ void panel_scene_tree_build(EDITOR* editor) {
                             state->rename_active = false;
                             state->rename_entity = ENTITY_HANDLE_INVALID;
                         } else if ((res & UI_TEXT_INPUT_SUBMITTED) || (ui_focus_get() != input->id)) {
-                            panel_scene_tree_rename_commit(editor, row.entity, state->rename_buf);
+                            edit_rename(context, row.entity, state->rename_buf);
                             state->rename_active = false;
                             state->rename_entity = ENTITY_HANDLE_INVALID;
                         }
@@ -823,93 +592,63 @@ void panel_scene_tree_build(EDITOR* editor) {
 
             // Visibility eye toggle.
             b8 eye_clicked = false;
-            if (row.has_mesh) {
+            if (row.has_mesh && can_change) {
                 eye_clicked = editor_row_button("##eye", row.is_hidden ? UI_ICON_EYE_OFF : UI_ICON_EYE, is_selected ? theme->button_text : row.is_hidden ? theme->text_muted : theme->text);
                 ui_tooltip(row.is_hidden ? "Show" : "Hide");
                 ui_accessible_name(row.is_hidden ? "Show" : "Hide");
                 if (eye_clicked) {
-                    state->pending_toggle_vis = true;
-                    state->pending_vis_entity = row.entity;
+                    state->pending.toggles_visibility = true;
+                    state->pending.visibility_entity = row.entity;
                 }
             }
+            if (config->row_build && config->row_build(context, row.entity, config->user)) eye_clicked = true;
 
             // Row click selection & double-click rename.
             if (!chevron_clicked && !eye_clicked && !is_renaming) {
-                if (sig.double_clicked) {
-                    panel_scene_tree_rename_begin(editor, row.entity);
+                if (sig.double_clicked && can_change) {
+                    panel_scene_tree_rename_begin(context, state, row.entity);
                 } else if (sig.clicked) {
                     const b8 ctrl = input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL);
                     const b8 shift = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT);
-                    if (shift && entity_handle_is_valid(editor->selection.primary)) {
-                        range_select(editor, row.entity);
+                    if (shift && entity_handle_is_valid(context->selection.primary)) {
+                        range_select(context, state, row.entity);
                     } else if (ctrl) {
-                        editor_selection_toggle(editor, row.entity);
+                        edit_selection_toggle(context, row.entity);
                     } else {
-                        editor_selection_set(editor, row.entity);
+                        edit_selection_set(context, row.entity);
                     }
                 } else if (sig.right_clicked) {
-                    if (!is_selected) editor_selection_set(editor, row.entity);
-                    editor->assets.is_active = false;  // the menu is for entities
+                    if (!is_selected) edit_selection_set(context, row.entity);
+                    edit_host_event(context, EDIT_EVENT_CHOSEN, 0);  // the menu is for entities
                 }
             }
 
             // Drag & drop reparenting.
-            if (!is_renaming) {
-                ui_drag_source(row_box, EDITOR_DRAG_ENTITY, editor_pack_entity(row.entity), name_buf);
+            if (!is_renaming && can_change) {
+                ui_drag_source(row_box, drag_type, edit_entity_pack(row.entity), name_buf);
                 u64 dropped_id = 0;
-                if (ui_drop_target(row_box, EDITOR_DRAG_ENTITY, &dropped_id)) {
-                    const Vector2 local = ui_box_local_pointer(row_box);
-                    const b8 before = local.y < row_box->rect.h * 0.25f;
-                    state->pending_reparent = true;
-                    state->pending_dragged = editor_unpack_entity(dropped_id);
+                if (ui_drop_target(row_box, drag_type, &dropped_id)) {
+                    const b8 before = is_top_part;
+                    state->pending.moves = true;
+                    state->pending.moved = edit_entity_unpack(dropped_id);
                     if (before && entity_handle_is_valid(row.parent)) {
-                        state->pending_target_parent = row.parent;
-                        state->pending_before_sibling = row.entity;
+                        state->pending.new_parent = row.parent;
+                        state->pending.new_before = row.entity;
                     } else if (before && !entity_handle_is_valid(row.parent)) {
-                        state->pending_target_parent = ENTITY_HANDLE_INVALID;
-                        state->pending_before_sibling = ENTITY_HANDLE_INVALID;
+                        state->pending.new_parent = ENTITY_HANDLE_INVALID;
+                        state->pending.new_before = ENTITY_HANDLE_INVALID;
                     } else {
-                        state->pending_target_parent = row.entity;
-                        state->pending_before_sibling = ENTITY_HANDLE_INVALID;
+                        state->pending.new_parent = row.entity;
+                        state->pending.new_before = ENTITY_HANDLE_INVALID;
                     }
                 }
             }
 
-            ASSET_INFO over;
-            if (ui_drop_target_is_over(row_box, EDITOR_DRAG_ASSET) && editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &over)) editor_preview_material(editor, row.entity, YNAME_NONE, over.id);
-
-            // Scenes and models from the Asset Browser go below an entity or before it, a material on it.
-            u64 dropped_asset = 0;
-            if (ui_drop_target(row_box, EDITOR_DRAG_ASSET, &dropped_asset)) {
-                const b8 before = ui_box_local_pointer(row_box).y < row_box->rect.h * 0.25f && entity_handle_is_valid(row.parent);
-                ASSET_INFO info;
-                const b8 is_material = editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
-                state->pending_drop = true;
-                state->pending_drop_parent = before && !is_material ? row.parent : row.entity;
-                state->pending_drop_before = before && !is_material ? row.entity : ENTITY_HANDLE_INVALID;
-            }
-
             // Right-click context menu.
-            if (ui_context_menu_begin("##entity_ctx", row_box)) {
-                if (ui_submenu_begin("Create Child")) {
-                    preset_menu_items_build(state, row.entity);
-                    scene_add_menu_build(editor, row.entity);
-                    ui_submenu_end();
-                }
-                ui_separator(0);
-                if (editor->owns_scene) instance_menu_build(editor, row.entity);
-                if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = editor->selection.count != 1u})) {
-                    panel_scene_tree_rename_begin(editor, row.entity);
-                }
-                copy_menu_build(editor, row.entity);
-                const b8 is_top = !entity_handle_is_valid(row.parent) || entity_handle_equals(row.parent, editor->scene_root);
-                if (ui_menu_item_ex("Unparent", &(UI_MENU_ITEM_CONFIG){.is_disabled = is_top || entity_handle_equals(row.entity, editor->scene_root)})) {
-                    state->pending_unparent = true;
-                    state->pending_unparent_entity = row.entity;
-                }
-                if (ui_menu_item_ex("Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = entity_handle_equals(row.entity, editor->scene_root)})) {
-                    state->pending_delete = true;
-                }
+            if ((can_change || config->entity_menu_build) && ui_context_menu_begin("##entity_ctx", row_box)) {
+                if (config->entity_menu_build) config->entity_menu_build(context, row.entity, config->user);
+                if (config->entity_menu_build && can_change) ui_separator(0);
+                if (can_change) entity_menu_build(context, state, config, &row);
                 ui_menu_end();
             }
         }
@@ -919,44 +658,45 @@ void panel_scene_tree_build(EDITOR* editor) {
     ui_vlist_end();
 
     // Empty-area drop target (reparents to scene root) and root context menu.
-    UI_BOX* empty_drop = ui_box_make("##tree_root_drop", UI_BOX_FLAG_CLICKABLE);
+    UI_BOX* empty_drop = !can_change ? 0 : ui_box_make("##tree_root_drop", UI_BOX_FLAG_CLICKABLE);
     if (empty_drop) {
         empty_drop->size[UI_AXIS_X] = UI_GROW(1);
         empty_drop->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
-        if (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ENTITY) || (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor))) {
+        const b8 is_over = ui_drop_target_is_over(empty_drop, drag_type);
+        if ((config->drop_build && config->drop_build(context, &(SCENE_TREE_DROP){.box = empty_drop, .parent = context->root}, config->user)) || is_over) {
             empty_drop->style.border_color = accent;
             empty_drop->style.border_width = 1.0f;
             empty_drop->style.background = color_lerp((Color){{{0, 0, 0, 0}}}, accent, 0.12f);
         }
         u64 dropped_id = 0;
-        if (ui_drop_target(empty_drop, EDITOR_DRAG_ENTITY, &dropped_id)) {
-            state->pending_reparent = true;
-            state->pending_dragged = editor_unpack_entity(dropped_id);
-            state->pending_target_parent = editor->scene_root;
-            state->pending_before_sibling = ENTITY_HANDLE_INVALID;
-        }
-        if (ui_drop_target(empty_drop, EDITOR_DRAG_ASSET, &dropped_id)) {
-            state->pending_drop = true;
-            state->pending_drop_parent = editor->scene_root;
-            state->pending_drop_before = ENTITY_HANDLE_INVALID;
+        if (ui_drop_target(empty_drop, drag_type, &dropped_id)) {
+            state->pending.moves = true;
+            state->pending.moved = edit_entity_unpack(dropped_id);
+            state->pending.new_parent = context->root;
+            state->pending.new_before = ENTITY_HANDLE_INVALID;
         }
         if (ui_context_menu_begin("##tree_empty_ctx", empty_drop)) {
-            preset_menu_items_build(state, editor->scene_root);
-            scene_add_menu_build(editor, editor->scene_root);
-            const b8 can_paste = editor_can_paste(editor) && darray_length(editor->clipboard.entities);
+            create_menu_items_build(context, state, config, context->root);
             ui_separator(0);
-            if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .is_disabled = !can_paste})) {
+            if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .is_disabled = !edit_can_paste(context)})) {
                 // At the end of the scene.
-                state->pending_edit = entity_handle_is_valid(editor->scene_root) ? TREE_EDIT_PASTE_BELOW : TREE_EDIT_PASTE;
-                state->pending_edit_entity = editor->scene_root;
+                state->pending.edit = entity_handle_is_valid(context->root) ? TREE_EDIT_PASTE_BELOW : TREE_EDIT_PASTE;
+                state->pending.edit_entity = context->root;
             }
             ui_menu_end();
         }
     }
 
     ui_column_end();
+}
 
-    execute_pending_actions(editor);
+void panel_scene_tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config) {
+    static const PANEL_SCENE_TREE_CONFIG as_in_editor = {0};
+    if (!config) config = &as_in_editor;
+    if (config->key) ui_push_id_str(config->key);
+    tree_build(context, state, config);
+    if (config->key) ui_pop_id();
+    pending_execute(context, state);
 }
 //END Building
 #endif  // YUI_YWMAA

@@ -153,7 +153,7 @@ void editor_play_start(EDITOR* editor, b8 is_open_scene) {
     if (!editor_play_is_there(editor)) return;
     // The game reads the project's file.
     editor_project_save(editor);
-    const ASSET_ID open = editor->scene_tree ? scene_file_id_get(editor->scene_tree, editor->scene_root) : ASSET_ID_NONE;
+    const ASSET_ID open = editor->edit.tree ? scene_file_id_get(editor->edit.tree, editor->edit.root) : ASSET_ID_NONE;
     if (!is_open_scene && !asset_id_is_valid(editor->project.entry_scene) && !editor->project.entry_scene_path[0]) {
         ui_toast(UI_TOAST_WARNING, "The project has no entry scene. Choose one in the Project pane, or play the open scene with F6.", 8.0f);
         return;

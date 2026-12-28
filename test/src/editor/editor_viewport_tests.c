@@ -32,9 +32,9 @@ static b8 host_begin(VIEW_HOST* host) {
     memset(host, 0, sizeof(*host));
     if (!yname_system_init()) return false;
     host->tree = scene_tree_create(&(SCENE_TREE_CONFIG){0});
-    host->editor.scene_tree = host->tree;
-    host->editor.undo_journal = yundo_create(0);
-    host->editor.scene_undo = scene_undo_create(host->tree, host->editor.undo_journal);
+    host->editor.edit.tree = host->tree;
+    host->editor.edit.journal = yundo_create(0);
+    host->editor.edit.undo = scene_undo_create(host->tree, host->editor.edit.journal);
     panel_inspector_init(&host->editor.inspector_panel);
     editor_assets_init(&host->editor);
     panel_asset_browser_init(&host->editor.asset_browser);
@@ -64,10 +64,8 @@ static b8 host_begin(VIEW_HOST* host) {
 }
 
 static void host_end(VIEW_HOST* host) {
-    scene_undo_destroy(host->editor.scene_undo);
+    edit_context_destroy(&host->editor.edit);
     scene_tree_destroy(host->tree);
-    yundo_destroy(host->editor.undo_journal);
-    editor_selection_destroy(&host->editor);
     panel_inspector_destroy(&host->editor.inspector_panel);
     panel_asset_inspector_destroy(&host->editor.asset_inspector);
     panel_asset_browser_destroy(&host->editor.asset_browser);
@@ -128,7 +126,7 @@ static u8 editor_gizmo_moves_and_undoes(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
     // The parent is selected too, and moves the child only once.
-    editor_selection_set(&host.editor, host.child);
+    edit_selection_set(&host.editor.edit, host.child);
     const TRANSFORM_COMP before = transform_of(&host, host.child);
     const Vector3 pivot = world_position(&host, host.child), axis = {{{1.0f, 0.0f, 0.0f}}};
     const Vector3 grabbed = on_handle(&host, pivot, axis);
@@ -138,17 +136,17 @@ static u8 editor_gizmo_moves_and_undoes(void) {
     expect_to_be_true(update(&host, seen(&host, grabbed), true, true, false));
     for (u32 i = 1; i <= 4; ++i) update(&host, seen(&host, Vector3_add(grabbed, (Vector3){{{0.5f * (f32)i, 0.0f, 0.0f}}})), true, false, false);
     expect_to_be_true(Vector3_compare(world_position(&host, host.child), Vector3_add(pivot, (Vector3){{{2.0f, 0.0f, 0.0f}}}), 0.002f));
-    expect_to_be_true(yundo_is_in_group(host.editor.undo_journal));
+    expect_to_be_true(yundo_is_in_group(host.editor.edit.journal));
     update(&host, seen(&host, grabbed), false, false, false);
-    expect_to_be_false(yundo_is_in_group(host.editor.undo_journal));
+    expect_to_be_false(yundo_is_in_group(host.editor.edit.journal));
     const TRANSFORM_COMP after = transform_of(&host, host.child);
 
     // The whole drag is one step, and every bit comes back.
-    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    expect_to_be_true(yundo_undo(host.editor.edit.journal));
     TRANSFORM_COMP now = transform_of(&host, host.child);
     expect_should_be(0, memcmp(&now, &before, sizeof(before)));
-    expect_to_be_false(yundo_undo(host.editor.undo_journal));
-    expect_to_be_true(yundo_redo(host.editor.undo_journal));
+    expect_to_be_false(yundo_undo(host.editor.edit.journal));
+    expect_to_be_true(yundo_redo(host.editor.edit.journal));
     now = transform_of(&host, host.child);
     expect_should_be(0, memcmp(&now, &after, sizeof(after)));
     host_end(&host);
@@ -158,7 +156,7 @@ static u8 editor_gizmo_moves_and_undoes(void) {
 static u8 editor_gizmo_cancels_and_snaps(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
-    editor_selection_set(&host.editor, host.other);
+    edit_selection_set(&host.editor.edit, host.other);
     const TRANSFORM_COMP before = transform_of(&host, host.other);
     const Vector3 pivot = world_position(&host, host.other), axis = {{{0.0f, 1.0f, 0.0f}}}, grabbed = on_handle(&host, pivot, axis);
     host.editor.gizmo.is_snapping = true;
@@ -169,13 +167,13 @@ static u8 editor_gizmo_cancels_and_snaps(void) {
     update(&host, seen(&host, grabbed), true, false, true);
     TRANSFORM_COMP now = transform_of(&host, host.other);
     expect_should_be(0, memcmp(&now, &before, sizeof(before)));
-    expect_to_be_false(yundo_is_in_group(host.editor.undo_journal));
+    expect_to_be_false(yundo_is_in_group(host.editor.edit.journal));
     // The button is still down, which must not start anything.
     expect_to_be_true(update(&host, seen(&host, grabbed), true, false, false));
     now = transform_of(&host, host.other);
     expect_should_be(0, memcmp(&now, &before, sizeof(before)));
     update(&host, seen(&host, grabbed), false, false, false);
-    expect_to_be_false(yundo_undo(host.editor.undo_journal));
+    expect_to_be_false(yundo_undo(host.editor.edit.journal));
     host_end(&host);
     return true;
 }
@@ -184,7 +182,7 @@ static u8 editor_gizmo_rotates_and_scales(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
     EDITOR_GIZMO* gizmo = &host.editor.gizmo;
-    editor_selection_set(&host.editor, host.child);
+    edit_selection_set(&host.editor.edit, host.child);
     const TRANSFORM_COMP before = transform_of(&host, host.child);
     const Vector3 pivot = world_position(&host, host.child);
     gizmo->tool = EDITOR_TOOL_ROTATE;
@@ -203,7 +201,7 @@ static u8 editor_gizmo_rotates_and_scales(void) {
     const Quaternion wanted = Quaternion_from_axis_angle(Vector3_up(), Y_HALF_PI, true), got = transform_of(&host, host.child).rotation;
     expect_to_be_true(yabs(Quaternion_dot(wanted, got)) > 0.99999f);
     expect_to_be_true(Vector3_compare(world_position(&host, host.child), pivot, 0.0001f));
-    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    expect_to_be_true(yundo_undo(host.editor.edit.journal));
 
     gizmo->tool = EDITOR_TOOL_SCALE;
     scene_tree_update(host.tree);
@@ -219,7 +217,7 @@ static u8 editor_gizmo_rotates_and_scales(void) {
     update(&host, seen(&host, Vector3_sub(pivot, Vector3_sub(handle, pivot))), true, false, false);
     expect_to_be_true(transform_of(&host, host.child).scale.x > 0.0f);
     update(&host, seen(&host, handle), false, false, false);
-    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    expect_to_be_true(yundo_undo(host.editor.edit.journal));
     const TRANSFORM_COMP now = transform_of(&host, host.child);
     expect_should_be(0, memcmp(&now, &before, sizeof(before)));
     host_end(&host);
@@ -243,7 +241,7 @@ static u8 editor_gizmo_quick_moves(void) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
     const Vector2 start = {{{400.0f, 100.0f}}};
     expect_to_be_false(editor_gizmo_quick_begin(editor, &host.view, EDITOR_TOOL_MOVE, start, false));  // nothing is selected
-    editor_selection_set(editor, host.child);
+    edit_selection_set(&editor->edit, host.child);
     gizmo->tool = EDITOR_TOOL_SELECT;
     const TRANSFORM_COMP before = transform_of(&host, host.child);
     const Vector3 pivot = world_position(&host, host.child);
@@ -277,21 +275,21 @@ static u8 editor_gizmo_quick_moves(void) {
     expect_to_be_true(yabs(now.x - from.x - way.x) < 0.1f && yabs(now.y - from.y - way.y) < 0.1f);
     // One step, and the tool is what it was.
     quick(&host, there, true, false);
-    expect_to_be_true(!gizmo->is_quick && !editor_gizmo_is_dragging(gizmo) && gizmo->tool == EDITOR_TOOL_SELECT && !yundo_is_in_group(editor->undo_journal));
-    expect_to_be_true(yundo_undo(editor->undo_journal) && !yundo_undo(editor->undo_journal));
+    expect_to_be_true(!gizmo->is_quick && !editor_gizmo_is_dragging(gizmo) && gizmo->tool == EDITOR_TOOL_SELECT && !yundo_is_in_group(editor->edit.journal));
+    expect_to_be_true(yundo_undo(editor->edit.journal) && !yundo_undo(editor->edit.journal));
     TRANSFORM_COMP back = transform_of(&host, host.child);
     expect_should_be(0, memcmp(&back, &before, sizeof(before)));
     // Cancelled inside of a step that began before: that one stays.
     scene_tree_update(host.tree);
-    expect_to_be_true(yundo_group_begin(editor->undo_journal, "Duplicate"));
+    expect_to_be_true(yundo_group_begin(editor->edit.journal, "Duplicate"));
     const Vector3 size = {{{3.0f, 3.0f, 3.0f}}};
-    scene_undo_property_set(editor->scene_undo, host.child, host.tree->transform, yname_hash("scale"), &size);
+    scene_undo_property_set(editor->edit.undo, host.child, host.tree->transform, yname_hash("scale"), &size);
     expect_to_be_true(editor_gizmo_quick_begin(editor, &host.view, EDITOR_TOOL_MOVE, start, true));
     quick(&host, there, false, false);
     quick(&host, there, false, true);
     back = transform_of(&host, host.child);
-    expect_to_be_true(!yundo_is_in_group(editor->undo_journal) && back.scale.x == 3.0f && Vector3_compare(back.position, before.position, 0.0f));
-    expect_to_be_true(strcmp(yundo_undo_label(editor->undo_journal), "Duplicate") == 0 && yundo_undo(editor->undo_journal));
+    expect_to_be_true(!yundo_is_in_group(editor->edit.journal) && back.scale.x == 3.0f && Vector3_compare(back.position, before.position, 0.0f));
+    expect_to_be_true(strcmp(yundo_undo_label(editor->edit.journal), "Duplicate") == 0 && yundo_undo(editor->edit.journal));
     host_end(&host);
     return true;
 }
@@ -300,7 +298,7 @@ static u8 editor_gizmo_quick_turns_and_scales(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
     EDITOR* editor = &host.editor;
-    editor_selection_set(editor, host.other);
+    edit_selection_set(&editor->edit, host.other);
     const Vector2 center = seen(&host, world_position(&host, host.other));
     const Vector2 right = {{{center.x + 100.0f, center.y}}}, above = {{{center.x, center.y - 100.0f}}}, farther = {{{center.x + 200.0f, center.y}}};
     // A quarter around the pivot. y points up, so it is seen from its tip, and turns the same way.
@@ -329,11 +327,11 @@ static u8 editor_gizmo_quick_turns_and_scales(void) {
     now = transform_of(&host, host.other);
     expect_to_be_true(now.scale.x == 1.0f && now.scale.y > 0.0f && now.scale.y < 0.01f);
     quick(&host, farther, true, false);
-    expect_to_be_true(yundo_undo(editor->undo_journal) && !yundo_undo(editor->undo_journal));
+    expect_to_be_true(yundo_undo(editor->edit.journal) && !yundo_undo(editor->edit.journal));
 
     // Back to what a new entity has.
     expect_to_be_true(panel_viewport_reset(editor, EDITOR_TOOL_MOVE));
-    expect_to_be_true(Vector3_compare(transform_of(&host, host.other).position, Vector3_zero(), 0.0f) && yundo_undo(editor->undo_journal));
+    expect_to_be_true(Vector3_compare(transform_of(&host, host.other).position, Vector3_zero(), 0.0f) && yundo_undo(editor->edit.journal));
     host_end(&host);
     return true;
 }
@@ -342,18 +340,18 @@ static u8 editor_viewport_hides_and_shows(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
     EDITOR* editor = &host.editor;
-    editor->scene_root = host.parent;
+    editor->edit.root = host.parent;
     yworld_add(host.tree->world, host.child, host.tree->mesh_instance, 0);
     // All but the first entity of the scene. The other one isn't in it.
     panel_viewport_select_all(editor);
-    expect_to_be_true(editor->selection.count == 1 && editor_selection_contains(editor, host.child));
+    expect_to_be_true(editor->edit.selection.count == 1 && edit_selection_contains(&editor->edit, host.child));
     const MESH_INSTANCE_COMP* mesh = yworld_get(host.tree->world, host.child, host.tree->mesh_instance);
     expect_to_be_true(mesh && !mesh->is_hidden && !panel_viewport_show_all(editor));
     // With what is below it, and in one step.
-    editor_selection_set(editor, host.parent);
+    edit_selection_set(&editor->edit, host.parent);
     expect_to_be_true(panel_viewport_hide_selected(editor) && mesh->is_hidden && !panel_viewport_hide_selected(editor));
     expect_to_be_true(panel_viewport_show_all(editor) && !mesh->is_hidden);
-    expect_to_be_true(yundo_undo(editor->undo_journal) && mesh->is_hidden && yundo_undo(editor->undo_journal) && !mesh->is_hidden && !yundo_undo(editor->undo_journal));
+    expect_to_be_true(yundo_undo(editor->edit.journal) && mesh->is_hidden && yundo_undo(editor->edit.journal) && !mesh->is_hidden && !yundo_undo(editor->edit.journal));
     host_end(&host);
     return true;
 }
@@ -361,9 +359,9 @@ static u8 editor_viewport_hides_and_shows(void) {
 static u8 editor_gizmo_many_at_once(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
-    editor_selection_set(&host.editor, host.parent);
-    editor_selection_add(&host.editor, host.child);
-    editor_selection_add(&host.editor, host.other);
+    edit_selection_set(&host.editor.edit, host.parent);
+    edit_selection_add(&host.editor.edit, host.child);
+    edit_selection_add(&host.editor.edit, host.other);
     const Vector3 child = world_position(&host, host.child), other = world_position(&host, host.other), step = {{{0.0f, 0.5f, -0.5f}}};
     for (u32 i = 0; i < 3; ++i) {
         expect_to_be_true(editor_gizmo_nudge(&host.editor, step));
@@ -373,10 +371,10 @@ static u8 editor_gizmo_many_at_once(void) {
     // The child moves with its parent, not twice as far.
     expect_to_be_true(Vector3_compare(world_position(&host, host.child), Vector3_add(child, way), 0.0001f));
     expect_to_be_true(Vector3_compare(world_position(&host, host.other), Vector3_add(other, way), 0.0001f));
-    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    expect_to_be_true(yundo_undo(host.editor.edit.journal));
     scene_tree_update(host.tree);
     expect_to_be_true(Vector3_compare(world_position(&host, host.child), child, 0.0f));
-    expect_to_be_false(yundo_undo(host.editor.undo_journal));
+    expect_to_be_false(yundo_undo(host.editor.edit.journal));
     host_end(&host);
     return true;
 }
@@ -384,8 +382,8 @@ static u8 editor_gizmo_many_at_once(void) {
 static u8 editor_gizmo_drag_without_allocations(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
-    editor_selection_set(&host.editor, host.child);
-    editor_selection_add(&host.editor, host.other);
+    edit_selection_set(&host.editor.edit, host.child);
+    edit_selection_add(&host.editor.edit, host.other);
     const Vector3 a = world_position(&host, host.child), b = world_position(&host, host.other);
     const Vector3 pivot = Vector3_multiply_scalar(Vector3_add(a, b), 0.5f);
     const Vector3 grabbed = on_handle(&host, pivot, (Vector3){{{1.0f, 0.0f, 0.0f}}});
@@ -416,7 +414,7 @@ static u8 editor_viewport_camera_and_settings(void) {
     expect_to_be_true(host_begin(&host));
     PANEL_VIEWPORT_STATE* state = &host.editor.viewport;
     panel_viewport_init(state, 0, 0);
-    editor_selection_set(&host.editor, host.other);
+    edit_selection_set(&host.editor.edit, host.other);
     panel_viewport_focus(&host.editor);
     // The entity is in the middle now, and stays there while the camera goes around it and nearer.
     const Vector3 target = world_position(&host, host.other);

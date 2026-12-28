@@ -29,6 +29,9 @@ static void editor_toggle(TESTBED_GAME_STATE* state) {
         keymap_clear(&state->editor_keymap);
         return;
     }
+    // Only one of them can have the scene's undo.
+    state->level_builder.open = false;
+    game_level_builder_scene_detach(&state->level_builder);
     // It has a keymap of its own, which has to go before this one. The editor shows the same lines.
     if (debug_console_visible(&state->debug_console)) {
         debug_console_visible_set(&state->debug_console, false);
@@ -52,6 +55,11 @@ void game_editor_scene_detach(TESTBED_GAME_STATE* state) {
     if (state->editor) editor_scene_set(state->editor, 0);
 }
 
+void game_editor_close(TESTBED_GAME_STATE* state) {
+    if (state->editor_open) editor_toggle(state);
+    game_editor_scene_detach(state);
+}
+
 void game_editor_destroy(TESTBED_GAME_STATE* state) {
     editor_destroy(state->editor);
     state->editor = 0;
@@ -71,6 +79,7 @@ void game_editor_code_load(TESTBED_GAME_STATE* state) {
 void game_editor_build(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_destroy(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_scene_detach(struct TESTBED_GAME_STATE* state) { (void)state; }
+void game_editor_close(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_code_unload(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_code_load(struct TESTBED_GAME_STATE* state) { (void)state; }
 #endif

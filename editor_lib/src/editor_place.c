@@ -166,7 +166,7 @@ EDITOR_PLACE editor_place_find(EDITOR* editor, const EDITOR_VIEW* view, Vector2 
     const RAY ray = {view->position, editor_view_ray(view, point)};
     EDITOR_PLACE place = {.normal = Vector3_up(), .entity = ENTITY_HANDLE_INVALID};
     f32 nearest = INFINITY;
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->mesh_instance, tree->world_transform}});
     while (yquery_next(&query)) {
         const MESH_INSTANCE_COMP* meshes = yquery_column(&query, tree->mesh_instance);
@@ -231,5 +231,11 @@ Vector3 editor_place_stand(const EDITOR_PLACE* place, const Extents3D* box) {
     // At a wall, something that is larger than the room before it would be behind the camera.
     if (yabs(place->normal.y) < 0.7f && depth > place->room) depth = 0.0f;
     return Vector3_add(place->position, Vector3_multiply_scalar(place->normal, depth));
+}
+
+yname editor_place_slot(EDITOR* editor, const EDITOR_PLACE* place) {
+    const MESH_INSTANCE_COMP* mesh = yworld_get(editor->edit.tree->world, place->entity, editor->edit.tree->mesh_instance);
+    const EDIT_MATERIAL_SLOT* slots;
+    return mesh && edit_materials_slots(&editor->edit, mesh->mesh, &slots) > 1 ? place->slot : YNAME_NONE;
 }
 #endif  // YUI_YWMAA

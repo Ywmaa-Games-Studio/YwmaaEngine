@@ -107,10 +107,10 @@ static Vector3 direction_transform(Vector3 v, const Matrice4* matrix) {
 }
 
 static b8 has_selected_parent(const EDITOR* editor, ENTITY_HANDLE entity) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     const HIERARCHY_COMP* links = yworld_get(tree->world, entity, tree->hierarchy);
     while (links && entity_handle_is_valid(links->parent)) {
-        if (editor_selection_contains(editor, links->parent)) return true;
+        if (edit_selection_contains(&editor->edit, links->parent)) return true;
         links = yworld_get(tree->world, links->parent, tree->hierarchy);
     }
     return false;
@@ -118,16 +118,16 @@ static b8 has_selected_parent(const EDITOR* editor, ENTITY_HANDLE entity) {
 
 // Where the handles are. False if nothing is selected that has a place.
 static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3]) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     out_axes[0] = (Vector3){{{1, 0, 0}}};
     out_axes[1] = (Vector3){{{0, 1, 0}}};
     out_axes[2] = (Vector3){{{0, 0, 1}}};
     if (!tree) return false;
     Vector3 sum = Vector3_zero();
     u32 count = 0;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->selection.entities[i], tree->world_transform);
-        if (!world || !yworld_has(tree->world, editor->selection.entities[i], tree->transform)) continue;
+    for (u32 i = 0; i < editor->edit.selection.count; ++i) {
+        const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->edit.selection.entities[i], tree->world_transform);
+        if (!world || !yworld_has(tree->world, editor->edit.selection.entities[i], tree->transform)) continue;
         sum = Vector3_add(sum, matrix_row(&world->matrix, 3));
         ++count;
     }
@@ -136,7 +136,7 @@ static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3
     // Sizes are always along an entity's own axes.
     const b8 is_local = editor->gizmo.is_quick ? editor->gizmo.is_quick_local : editor->gizmo.is_local;
     if (!is_local && editor->gizmo.tool != EDITOR_TOOL_SCALE) return true;
-    const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->selection.primary, tree->world_transform);
+    const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->edit.selection.primary, tree->world_transform);
     for (u32 i = 0; world && i < 3; ++i) {
         const Vector3 row = matrix_row(&world->matrix, i);
         if (Vector3_length_squared(row) > 1e-12f) out_axes[i] = Vector3_normalized(row);
@@ -146,16 +146,16 @@ static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3
 
 static b8 items_collect(EDITOR* editor) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
-    const SCENE_TREE* tree = editor->scene_tree;
-    if (editor->selection.count > gizmo->item_capacity) {
+    const SCENE_TREE* tree = editor->edit.tree;
+    if (editor->edit.selection.count > gizmo->item_capacity) {
         if (gizmo->items) yfree(gizmo->items);
-        gizmo->item_capacity = YMAX(editor->selection.count, 16u);
+        gizmo->item_capacity = YMAX(editor->edit.selection.count, 16u);
         gizmo->items = yallocate_aligned(sizeof(EDITOR_GIZMO_ITEM) * gizmo->item_capacity, 16, MEMORY_TAG_GAME);
         if (!gizmo->items) gizmo->item_capacity = 0;
     }
     gizmo->item_count = 0;
-    for (u32 i = 0; i < editor->selection.count && gizmo->items; ++i) {
-        const ENTITY_HANDLE entity = editor->selection.entities[i];
+    for (u32 i = 0; i < editor->edit.selection.count && gizmo->items; ++i) {
+        const ENTITY_HANDLE entity = editor->edit.selection.entities[i];
         const TRANSFORM_COMP* transform = yworld_get(tree->world, entity, tree->transform);
         const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, entity, tree->world_transform);
         // It moves with its parent.
@@ -172,7 +172,7 @@ static b8 items_collect(EDITOR* editor) {
 
 //START Changing entities
 static void property_set(EDITOR* editor, const EDITOR_GIZMO_ITEM* item, const char* name, const void* value) {
-    scene_undo_property_set(editor->scene_undo, item->entity, editor->scene_tree->transform, yname_hash(name), value);
+    scene_undo_property_set(editor->edit.undo, item->entity, editor->edit.tree->transform, yname_hash(name), value);
 }
 
 static void items_place(EDITOR* editor, const EDITOR_GIZMO_ITEM* item, Vector3 distance) {
@@ -341,7 +341,7 @@ static f32 ring_angle(const EDITOR_GIZMO* gizmo, Vector3 axis, Vector3 point) {
 static b8 drag_begin(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input, E_GIZMO_HANDLE handle) {
     static const char* const labels[EDITOR_TOOL_COUNT] = {"", "Move", "Rotate", "Scale"};
     EDITOR_GIZMO* gizmo = &editor->gizmo;
-    if (!editor->scene_undo || !place_get(editor, &gizmo->pivot, gizmo->axes) || !items_collect(editor)) return false;
+    if (!editor->edit.undo || !place_get(editor, &gizmo->pivot, gizmo->axes) || !items_collect(editor)) return false;
     gizmo->pivot_now = gizmo->pivot;
     gizmo->start_pointer = input->pointer;
     gizmo->dragged = handle;
@@ -374,8 +374,8 @@ static b8 drag_begin(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO
     }
     if (is_possible) {
         // What is typed or dragged in the Inspector is a step of its own.
-        panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
-        is_possible = yundo_group_begin(editor->undo_journal, labels[gizmo->tool]);
+        panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
+        is_possible = yundo_group_begin(editor->edit.journal, labels[gizmo->tool]);
     }
     if (!is_possible) gizmo->dragged = GIZMO_HANDLE_NONE;
     return is_possible;
@@ -457,7 +457,7 @@ static void drag_scale(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZ
 
 static void drag_end(EDITOR* editor, b8 is_kept) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
-    YUNDO* journal = editor->undo_journal;
+    YUNDO* journal = editor->edit.journal;
     gizmo->dragged = GIZMO_HANDLE_NONE;
     gizmo->text[0] = 0;
     if (gizmo->is_quick) gizmo->tool = gizmo->tool_before;
@@ -486,9 +486,9 @@ b8 editor_gizmo_quick_begin(EDITOR* editor, const EDITOR_VIEW* view, E_EDITOR_TO
         gizmo->is_in_step = false;
         pointer = gizmo->quick_last;
         drag_end(editor, false);
-        if (editor->owns_scene) scene_tree_update(editor->scene_tree);
+        if (editor->edit.is_document) scene_tree_update(editor->edit.tree);
     }
-    b8 is_possible = editor->scene_undo && tool != EDITOR_TOOL_SELECT && !editor_gizmo_is_dragging(gizmo);
+    b8 is_possible = editor->edit.undo && tool != EDITOR_TOOL_SELECT && !editor_gizmo_is_dragging(gizmo);
     const E_EDITOR_TOOL tool_before = gizmo->tool;
     if (is_possible) {
         gizmo->tool = tool;
@@ -499,14 +499,14 @@ b8 editor_gizmo_quick_begin(EDITOR* editor, const EDITOR_VIEW* view, E_EDITOR_TO
         }
         is_possible = is_possible && editor_view_project(view, gizmo->pivot, &gizmo->quick_center) && items_collect(editor);
         if (is_possible) {
-            panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
-            is_possible = yundo_group_begin(editor->undo_journal, labels[tool]);
+            panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
+            is_possible = yundo_group_begin(editor->edit.journal, labels[tool]);
         }
     }
     if (!is_possible) {
         gizmo->tool = tool_before;
         gizmo->is_quick = false;
-        if (is_in_step) yundo_group_end(editor->undo_journal);
+        if (is_in_step) yundo_group_end(editor->edit.journal);
         return false;
     }
     gizmo->tool_before = tool_before;
@@ -688,12 +688,12 @@ b8 editor_gizmo_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZ
 }
 
 b8 editor_gizmo_nudge(EDITOR* editor, Vector3 distance) {
-    if (!editor->scene_undo || editor_gizmo_is_dragging(&editor->gizmo) || !items_collect(editor)) return false;
-    panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
-    const u64 key = 0x4E55444745ull ^ editor_pack_entity(editor->selection.primary) * 0x9E3779B97F4A7C15ull ^ editor->selection.count;
-    if (!yundo_group_begin_joined(editor->undo_journal, "Move", key)) return false;
+    if (!editor->edit.undo || editor_gizmo_is_dragging(&editor->gizmo) || !items_collect(editor)) return false;
+    panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
+    const u64 key = 0x4E55444745ull ^ edit_entity_pack(editor->edit.selection.primary) * 0x9E3779B97F4A7C15ull ^ editor->edit.selection.count;
+    if (!yundo_group_begin_joined(editor->edit.journal, "Move", key)) return false;
     items_move(editor, distance);
-    yundo_group_end(editor->undo_journal);
+    yundo_group_end(editor->edit.journal);
     engine_request_redraw();
     return true;
 }

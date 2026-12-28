@@ -19,7 +19,7 @@ void editor_preview_material(EDITOR* editor, ENTITY_HANDLE entity, yname slot, A
 
 static void material_update(EDITOR* editor) {
     EDITOR_PREVIEW* preview = &editor->preview;
-    SCENE_TREE* tree = editor->scene_tree;
+    SCENE_TREE* tree = editor->edit.tree;
     PREVIEW_MATERIAL *wanted = &preview->wanted, *shown = &preview->shown;
     if (!entity_handle_is_valid(wanted->entity) || !yworld_has(tree->world, wanted->entity, tree->mesh_instance)) *wanted = (PREVIEW_MATERIAL){.entity = ENTITY_HANDLE_INVALID};
     if (entity_handle_equals(wanted->entity, shown->entity) && wanted->slot == shown->slot && asset_id_equal(wanted->material, shown->material)) return;
@@ -49,7 +49,7 @@ static void tree_load(EDITOR* editor) {
     preview->is_hidden = false;
     // As turned and as large as in the scene that they go into.
     TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
-    const TRANSFORM_COMP* scene_place = yworld_get(editor->scene_tree->world, editor->scene_root, editor->scene_tree->transform);
+    const TRANSFORM_COMP* scene_place = yworld_get(editor->edit.tree->world, editor->edit.root, editor->edit.tree->transform);
     if (scene_place) place = *scene_place;
     preview->above = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, &place}, {tree->world_transform, 0}}, 2);
     ASSET_REGISTRY* registry = resource_system_registry();
@@ -113,7 +113,7 @@ static void hidden_set(EDITOR_PREVIEW* preview, b8 is_hidden) {
 static void places_set(EDITOR* editor) {
     EDITOR_PREVIEW* preview = &editor->preview;
     const SCENE_TREE* tree = preview->tree;
-    const WORLD_TRANSFORM_COMP* above = yworld_get(editor->scene_tree->world, editor->scene_root, editor->scene_tree->world_transform);
+    const WORLD_TRANSFORM_COMP* above = yworld_get(editor->edit.tree->world, editor->edit.root, editor->edit.tree->world_transform);
     const Matrice4 to_above = above ? Matrice4_inverse(above->matrix) : Matrice4_identity();
     f32 way = 0.0f;
     for (u32 i = 0; i < darray_length(preview->roots); ++i) {
@@ -130,7 +130,7 @@ static void places_set(EDITOR* editor) {
 
 void editor_preview_update(EDITOR* editor) {
     EDITOR_PREVIEW* preview = &editor->preview;
-    if (!editor->scene_tree) return;
+    if (!editor->edit.tree) return;
     material_update(editor);
     if (editor->assets.has_place) {
         if (!preview->tree) tree_load(editor);
@@ -153,8 +153,8 @@ void editor_preview_update(EDITOR* editor) {
 
 void editor_preview_close(EDITOR* editor) {
     EDITOR_PREVIEW* preview = &editor->preview;
-    const SCENE_TREE* tree = editor->scene_tree;
-    if (tree && yworld_is_alive(tree->world, preview->shown.entity)) scene_tree_material_preview(editor->scene_tree, preview->shown.entity, YNAME_NONE, ASSET_ID_NONE);
+    const SCENE_TREE* tree = editor->edit.tree;
+    if (tree && yworld_is_alive(tree->world, preview->shown.entity)) scene_tree_material_preview(editor->edit.tree, preview->shown.entity, YNAME_NONE, ASSET_ID_NONE);
     preview->wanted = preview->shown = (PREVIEW_MATERIAL){.entity = ENTITY_HANDLE_INVALID};
     tree_free(preview);
 }

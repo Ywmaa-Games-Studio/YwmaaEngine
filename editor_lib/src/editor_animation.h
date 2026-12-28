@@ -1,5 +1,5 @@
 #pragma once
-// Animations in the editor: which clips a model has, and a look at one in the Viewport without starting the game. The scene isn't
+// Animations in the editor: a look at one in the Viewport without starting the game. The scene isn't
 // changed by it, and nothing of it is saved.
 
 #include <defines.h>
@@ -11,23 +11,14 @@
 struct EDITOR;
 
 typedef struct EDITOR_ANIMATION {
-    //START Of the model that was asked for last, so that not all assets are looked at in every frame
-    ASSET_ID mesh;
-    u64 revision;
-    const char** clips;  // darray
-    //END Of the model that was asked for last
-
     SCENE_ANIMATION* scene;  // beside the editor's tree, from the first look on
     ENTITY_HANDLE entity;    // that is looked at, or none
     yname clip;              // what its Animator had chosen when it began
     native_clock clock;
 } EDITOR_ANIMATION;
 
-void editor_animation_destroy(EDITOR_ANIMATION* animation);
 /** @brief Before the tree goes. */
 void editor_animation_scene_close(struct EDITOR* editor);
-/** @brief The names of a model's clips. @param out_names Until the next call. */
-u32 editor_animation_clips(struct EDITOR* editor, ASSET_ID mesh, const char* const** out_names);
 
 /** @brief False if the game itself runs in this tree, where the animations move already. */
 b8 editor_animation_can_show(const struct EDITOR* editor);

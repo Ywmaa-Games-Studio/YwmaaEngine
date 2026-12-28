@@ -9,8 +9,6 @@
 
 struct EDITOR;
 
-#define EDITOR_SCENE_ENDING ".y_scene"
-
 typedef enum E_EDITOR_REQUEST {
     EDITOR_REQUEST_NONE = 0,
     EDITOR_REQUEST_SAVE,     // asks for a name if there is none

@@ -167,11 +167,12 @@ static b8 host_begin(TEST_HOST* host) {
     scene_tree_update(host->tree);
     yundo_saved_set(host->journal);
 
-    host->editor.scene_tree = host->tree;
-    host->editor.scene_root = host->root;
-    host->editor.undo_journal = host->journal;
-    host->editor.scene_undo = host->undo;
+    host->editor.edit.tree = host->tree;
+    host->editor.edit.root = host->root;
+    host->editor.edit.journal = host->journal;
+    host->editor.edit.undo = host->undo;
     host->editor.is_open = true;
+    editor_context_init(&host->editor);
     panel_scene_tree_init(&host->editor.scene_tree_panel);
     panel_inspector_init(&host->editor.inspector_panel);
     editor_assets_init(&host->editor);
@@ -185,11 +186,8 @@ static b8 host_begin(TEST_HOST* host) {
 
 static void host_end(TEST_HOST* host) {
     ui_context_destroy(&host->ui);
-    panel_inspector_edit_finish(&host->editor.inspector_panel, host->journal);
-    scene_undo_destroy(host->undo);
+    edit_context_destroy(&host->editor.edit);
     scene_tree_destroy(host->tree);
-    yundo_destroy(host->journal);
-    editor_selection_destroy(&host->editor);
     panel_scene_tree_destroy(&host->editor.scene_tree_panel);
     panel_inspector_destroy(&host->editor.inspector_panel);
     panel_asset_inspector_destroy(&host->editor.asset_inspector);
@@ -210,15 +208,15 @@ static void host_frame(TEST_HOST* host, f32 pointer_x, f32 pointer_y, b8 pointer
     UI_BOX* left = ui_column_begin("left");
     left->size[UI_AXIS_X] = UI_FIXED(360.0f);
     left->size[UI_AXIS_Y] = UI_GROW(1);
-    panel_scene_tree_build(&host->editor);
+    editor_scene_tree_pane_build(&host->editor);
     ui_column_end();
     UI_BOX* right = ui_column_begin("right");
     right->size[UI_AXIS_X] = UI_FIXED(420.0f);
     right->size[UI_AXIS_Y] = UI_GROW(1);
-    panel_inspector_build(&host->editor);
+    editor_inspector_pane_build(&host->editor);
     ui_column_end();
     ui_row_end();
-    panel_inspector_popups_build(&host->editor);
+    editor_inspector_popups_build(&host->editor);
     ui_end_frame();
 }
 
@@ -227,11 +225,11 @@ static u8 editor_scene_presets_and_undo(void) {
     expect_to_be_true(host_begin(&host));
     YWORLD* w = host.tree->world;
 
-    ENTITY_HANDLE empty = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_EMPTY, host.root);
-    ENTITY_HANDLE mesh = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_MESH, host.root);
-    ENTITY_HANDLE sun = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_DIR_LIGHT, host.root);
-    ENTITY_HANDLE lamp = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_POINT_LIGHT, host.root);
-    ENTITY_HANDLE cam = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_CAMERA, host.root);
+    ENTITY_HANDLE empty = edit_create(&host.editor.edit, EDIT_PRESET_EMPTY, host.root);
+    ENTITY_HANDLE mesh = edit_create(&host.editor.edit, EDIT_PRESET_MESH, host.root);
+    ENTITY_HANDLE sun = edit_create(&host.editor.edit, EDIT_PRESET_DIR_LIGHT, host.root);
+    ENTITY_HANDLE lamp = edit_create(&host.editor.edit, EDIT_PRESET_POINT_LIGHT, host.root);
+    ENTITY_HANDLE cam = edit_create(&host.editor.edit, EDIT_PRESET_CAMERA, host.root);
 
     expect_to_be_true(yworld_is_alive(w, empty) && yworld_has(w, empty, host.tree->transform));
     expect_to_be_true(yworld_has(w, mesh, host.tree->mesh_instance));
@@ -254,14 +252,14 @@ static u8 editor_scene_presets_and_undo(void) {
     expect_to_be_true(yworld_is_alive(w, cam_now) && yworld_has(w, cam_now, host.tree->camera));
 
     // Selection remap keeps an entity selected across property undo/redo.
-    editor_selection_set(&host.editor, cam_now);
+    edit_selection_set(&host.editor.edit, cam_now);
     f32 fov = 70.0f;
     yundo_group_begin(host.journal, "Field of view");
     scene_undo_property_set(host.undo, cam_now, host.tree->camera, yname_hash("fov_degrees"), &fov);
     yundo_group_end(host.journal);
     expect_to_be_true(editor_undo(&host.editor));
-    expect_to_be_true(host.editor.selection.count == 1u);
-    expect_to_be_true(entity_handle_equals(host.editor.selection.entities[0], cam_now));
+    expect_to_be_true(host.editor.edit.selection.count == 1u);
+    expect_to_be_true(entity_handle_equals(host.editor.edit.selection.entities[0], cam_now));
 
     host_end(&host);
     return true;
@@ -273,32 +271,32 @@ static u8 editor_scene_reparent_rename_visibility_delete(void) {
     SCENE_TREE* tree = host.tree;
     YWORLD* w = tree->world;
 
-    ENTITY_HANDLE a = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_EMPTY, host.root);
-    ENTITY_HANDLE b = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_MESH, host.root);
-    ENTITY_HANDLE c = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_POINT_LIGHT, host.root);
+    ENTITY_HANDLE a = edit_create(&host.editor.edit, EDIT_PRESET_EMPTY, host.root);
+    ENTITY_HANDLE b = edit_create(&host.editor.edit, EDIT_PRESET_MESH, host.root);
+    ENTITY_HANDLE c = edit_create(&host.editor.edit, EDIT_PRESET_POINT_LIGHT, host.root);
 
     // Reparent b under a, verify cycle rejection (a under b must fail).
-    expect_to_be_true(panel_scene_tree_reparent(&host.editor, b, a, ENTITY_HANDLE_INVALID));
+    expect_to_be_true(edit_reparent(&host.editor.edit, b, a, ENTITY_HANDLE_INVALID));
     expect_to_be_true(entity_handle_equals(((const HIERARCHY_COMP*)yworld_get(w, b, tree->hierarchy))->parent, a));
-    expect_to_be_false(panel_scene_tree_reparent(&host.editor, a, b, ENTITY_HANDLE_INVALID));
+    expect_to_be_false(edit_reparent(&host.editor.edit, a, b, ENTITY_HANDLE_INVALID));
 
     // Reparent c under a before b.
-    expect_to_be_true(panel_scene_tree_reparent(&host.editor, c, a, b));
+    expect_to_be_true(edit_reparent(&host.editor.edit, c, a, b));
     expect_to_be_true(entity_handle_equals(((const HIERARCHY_COMP*)yworld_get(w, a, tree->hierarchy))->first_child, c));
 
     // Rename c -> "Beacon".
-    expect_to_be_true(panel_scene_tree_rename_commit(&host.editor, c, "Beacon"));
+    expect_to_be_true(edit_rename(&host.editor.edit, c, "Beacon"));
     const NAME_COMP* nc = yworld_get(w, c, tree->name);
     expect_to_be_true(nc && strcmp(yname_string(nc->name), "Beacon") == 0);
 
     // Search reveals matching child and its ancestors.
     strcpy(host.editor.scene_tree_panel.search, "beac");
-    panel_scene_tree_refresh(&host.editor.scene_tree_panel, tree, host.root);
+    panel_scene_tree_refresh(&host.editor.edit, &host.editor.scene_tree_panel, &(PANEL_SCENE_TREE_CONFIG){0});
     expect_to_be_true(host.editor.scene_tree_panel.row_count == 3u);  // Root -> a -> Beacon
     host.editor.scene_tree_panel.search[0] = 0;
 
     // Toggle visibility on folder 'a' hides descendant mesh 'b'.
-    expect_to_be_true(panel_scene_tree_toggle_visibility(&host.editor, a));
+    expect_to_be_true(edit_visibility_toggle(&host.editor.edit, a));
     expect_to_be_true(((const MESH_INSTANCE_COMP*)yworld_get(w, b, tree->mesh_instance))->is_hidden);
 
     // Undo visibility -> visible again.
@@ -311,13 +309,13 @@ static u8 editor_scene_reparent_rename_visibility_delete(void) {
     expect_to_be_true(nc && strcmp(yname_string(nc->name), "Point Light") == 0);
 
     // Multi-select parent 'a' and child 'b' and delete in one undo group.
-    editor_selection_set(&host.editor, a);
-    editor_selection_add(&host.editor, b);
-    panel_scene_tree_delete_selection(&host.editor);
+    edit_selection_set(&host.editor.edit, a);
+    edit_selection_add(&host.editor.edit, b);
+    edit_selection_delete(&host.editor.edit);
     expect_to_be_false(yworld_is_alive(w, a));
     expect_to_be_false(yworld_is_alive(w, b));
     expect_to_be_false(yworld_is_alive(w, c));
-    expect_to_be_true(host.editor.selection.count == 0u);
+    expect_to_be_true(host.editor.edit.selection.count == 0u);
 
     // Undo delete brings all three back.
     expect_to_be_true(editor_undo(&host.editor));
@@ -350,9 +348,9 @@ static u8 editor_inspector_all_property_types(void) {
     // Register TEST_MEGA with all property types and build Inspector frames over it.
     COMPONENT_ID mega = yworld_component_register(w, &COMPONENT_DESC_OF(TEST_MEGA, .properties = YSTRUCT_OF(TEST_MEGA)));
     expect_to_be_true(mega != COMPONENT_ID_INVALID);
-    ENTITY_HANDLE e = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_EMPTY, host.root);
+    ENTITY_HANDLE e = edit_create(&host.editor.edit, EDIT_PRESET_EMPTY, host.root);
     expect_to_be_true(scene_undo_component_add(host.undo, e, mega, 0));
-    editor_selection_set(&host.editor, e);
+    edit_selection_set(&host.editor.edit, e);
 
     // Build several frames so every property widget renders cleanly without error.
     for (u32 f = 0; f < 3; ++f) host_frame(&host, 10.0f, 10.0f, false);
@@ -386,16 +384,16 @@ static u8 editor_inspector_multiselect_and_drag_cancel(void) {
     SCENE_TREE* tree = host.tree;
     YWORLD* w = tree->world;
 
-    ENTITY_HANDLE e1 = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_POINT_LIGHT, host.root);
-    ENTITY_HANDLE e2 = panel_scene_tree_spawn_preset(&host.editor, EDITOR_PRESET_POINT_LIGHT, host.root);
+    ENTITY_HANDLE e1 = edit_create(&host.editor.edit, EDIT_PRESET_POINT_LIGHT, host.root);
+    ENTITY_HANDLE e2 = edit_create(&host.editor.edit, EDIT_PRESET_POINT_LIGHT, host.root);
 
     Vector3 p1 = {{{1.0f, 10.0f, 0.0f}}};
     Vector3 p2 = {{{2.0f, 20.0f, 0.0f}}};
     scene_undo_property_set(host.undo, e1, tree->transform, yname_hash("position"), &p1);
     scene_undo_property_set(host.undo, e2, tree->transform, yname_hash("position"), &p2);
 
-    editor_selection_set(&host.editor, e1);
-    editor_selection_add(&host.editor, e2);
+    edit_selection_set(&host.editor.edit, e1);
+    edit_selection_add(&host.editor.edit, e2);
     host_frame(&host, 10.0f, 10.0f, false);
 
     // Multi-select grouped edit into ONE undo step.
@@ -434,7 +432,7 @@ static u8 editor_panels_zero_steady_state_allocs(void) {
     expect_to_be_true(host_begin(&host));
 
     for (u32 i = 0; i < 12; ++i) {
-        panel_scene_tree_spawn_preset(&host.editor, (E_EDITOR_PRESET)(i % EDITOR_PRESET_COUNT), host.root);
+        edit_create(&host.editor.edit, (E_EDIT_PRESET)(i % EDIT_PRESET_COUNT), host.root);
     }
     scene_tree_update(host.tree);
 

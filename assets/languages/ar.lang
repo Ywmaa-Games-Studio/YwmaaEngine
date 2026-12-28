@@ -60,6 +60,7 @@ general.color_picker = منتقي الألوان
 general.inspector = الفاحص
 general.memory = الذاكرة
 general.editor = نموذج المحرر
+general.level_builder = منشئ المراحل
 general.panels = لوحات في العالم
 general.stress = اختبار التحمّل
 general.system = النظام

@@ -858,12 +858,6 @@ static void rename_build(EDITOR* editor) {
     panel_asset_browser_rename_commit(editor, name);
 }
 
-// Not entities, which would go into the scene.
-static b8 can_paste(const EDITOR* editor) {
-    const EDITOR_CLIPBOARD* clipboard = &editor->clipboard;
-    return clipboard->files && darray_length(clipboard->files) && editor_can_paste(editor);
-}
-
 static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const ASSET_ROW* row, ACTIONS* actions) {
     if (!ui_context_menu_begin("##asset_menu", box)) return;
     const u32 count = editor_assets_selected_count(editor);
@@ -875,12 +869,12 @@ static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const 
         if (ui_menu_item_ex("New Inherited Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_PLUS})) editor_request(editor, EDITOR_REQUEST_SCENE_INHERIT, path);
     }
     if (row->type == ASSET_TYPE_SCENE || row->type == ASSET_TYPE_MODEL || row->type == ASSET_TYPE_PREFAB) {
-        if (ui_menu_item_ex("Add to the Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLUS, .is_disabled = !editor->scene_tree || row->is_copy})) snprintf(actions->add, sizeof(actions->add), "%s", path);
+        if (ui_menu_item_ex("Add to the Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLUS, .is_disabled = !editor->edit.tree || row->is_copy})) snprintf(actions->add, sizeof(actions->add), "%s", path);
     }
     if (ui_menu_item_ex("Copy Path", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY})) platform_clipboard_set_text(path, (u32)strlen(path));
     ui_separator(0);
     if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILES, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) actions->copies = true;
-    if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste(editor)})) actions->pastes = true;
+    if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !editor_can_paste_files(editor)})) actions->pastes = true;
     if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) actions->duplicates = true;
     if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = !is_one || !is_changeable})) actions->renames = true;
     if (ui_menu_item_ex("Delete...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = !is_changeable})) actions->deletes = true;
@@ -1023,7 +1017,7 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
     if (!state->search[0] && !state->filter && folder_target(editor, column, state->folder)) memcpy(actions->drop_folder, state->folder, sizeof(state->folder));
     if (ui_context_menu_begin("##assets_menu", column)) {
         if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !can_change(editor, state->folder)})) actions->makes_folder = true;
-        if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !can_paste(editor)})) actions->pastes = true;
+        if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !editor_can_paste_files(editor)})) actions->pastes = true;
         ui_menu_end();
     }
 }
@@ -1051,7 +1045,7 @@ void panel_asset_browser_build(EDITOR* editor) {
     // Now that nothing reads the lists anymore.
     if (actions.open_folder[0]) panel_asset_browser_folder_open(editor, actions.open_folder);
     if (actions.drop_folder[0]) panel_asset_browser_move_dragged(editor, actions.drop_folder);
-    if (actions.add[0]) editor_scene_add(editor, actions.add, editor->scene_root);
+    if (actions.add[0]) editor_scene_add(editor, actions.add, editor->edit.root);
     if (actions.makes_folder) panel_asset_browser_folder_new(editor);
     if (actions.copies) editor_copy(editor);
     if (actions.pastes) editor_paste(editor);

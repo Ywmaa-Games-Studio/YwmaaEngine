@@ -275,6 +275,9 @@ void application_shutdown(APPLICATION* application_instance) {
     physics_demo_stop(&state->physics_demo);
     game_editor_destroy(state);
     game_world_destroy(state);
+#ifdef YUI_YWMAA
+    game_level_builder_destroy(&state->level_builder);
+#endif
     if (state->scene) {
         PRINT_DEBUG("Destroying render scene...");
         render_scene_destroy(state->scene);

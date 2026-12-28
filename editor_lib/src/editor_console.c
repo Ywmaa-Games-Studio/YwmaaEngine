@@ -2,6 +2,7 @@
 
 #ifdef YUI_YWMAA
 #include "editor_theme.h"
+#include "edit_context.h"
 
 #include <core/console.h>
 #include <core/engine.h>
@@ -60,22 +61,12 @@ static void lines_clear(EDITOR_CONSOLE* console) {
     console->is_changed = true;
 }
 
-b8 editor_text_has(const char* text, const char* part) {
-    if (!part[0]) return true;
-    for (; *text; ++text) {
-        u32 i = 0;
-        while (part[i] && tolower((u8)text[i]) == tolower((u8)part[i])) ++i;
-        if (!part[i]) return true;
-    }
-    return false;
-}
-
 static void shown_update(EDITOR_CONSOLE* console) {
     static const E_LOG_LEVEL levels[] = {LOG_LEVEL_TRACE, LOG_LEVEL_WARNING, LOG_LEVEL_ERROR};
     console->shown_count = 0;
     for (u32 i = 0; i < console->count; ++i) {
         const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + i) % EDITOR_CONSOLE_LINES];
-        if (line->level <= levels[console->level] && editor_text_has(line->text, console->search)) console->shown[console->shown_count++] = i;
+        if (line->level <= levels[console->level] && edit_text_has(line->text, console->search)) console->shown[console->shown_count++] = i;
     }
 }
 //END Lines

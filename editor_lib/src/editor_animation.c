@@ -4,22 +4,11 @@
 #include "editor_internal.h"
 
 #include <core/engine.h>
-#include <data_structures/darray.h>
 #include <math/ymath.h>
-#include <systems/resource_system.h>
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define KEY_START "anim:"
-
-void editor_animation_destroy(EDITOR_ANIMATION* animation) {
-    if (animation->clips) darray_destroy(animation->clips);
-    *animation = (EDITOR_ANIMATION){0};
-}
 
 void editor_animation_scene_close(EDITOR* editor) {
     scene_animation_destroy(editor->animation.scene);
@@ -27,57 +16,21 @@ void editor_animation_scene_close(EDITOR* editor) {
     editor->animation.entity = ENTITY_HANDLE_INVALID;
 }
 
-static i32 names_compare(const void* a, const void* b) {
-    return strcmp(*(const char* const*)a, *(const char* const*)b);
-}
-
-u32 editor_animation_clips(EDITOR* editor, ASSET_ID mesh, const char* const** out_names) {
-    EDITOR_ANIMATION* animation = &editor->animation;
-    ASSET_REGISTRY* registry = resource_system_registry();
-    if (!animation->clips) animation->clips = darray_create(const char*);
-    const u64 revision = registry ? asset_registry_revision_get(registry) : 0;
-    if (!asset_id_equal(mesh, animation->mesh) || revision != animation->revision) {
-        animation->mesh = mesh;
-        animation->revision = revision;
-        darray_clear(animation->clips);
-        ASSET_INFO model;
-        const b8 is_model = registry && asset_registry_get(registry, mesh, &model);
-        const ASSET_ID file = is_model && model.key[0] ? model.file_id : mesh;
-        const u32 count = is_model ? asset_registry_count(registry) : 0;
-        for (u32 i = 0; i < count; ++i) {
-            ASSET_INFO part;
-            if (!asset_registry_at(registry, i, &part) || !asset_id_equal(part.file_id, file) || strncmp(part.key, KEY_START, sizeof(KEY_START) - 1) != 0) continue;
-            const char* name = part.key + sizeof(KEY_START) - 1;
-            char numbered[64];
-            // One without a name (asset_cooked_model.c).
-            if (name[0] == '#') {
-                snprintf(numbered, sizeof(numbered), "animation_%.32s", name + 1);
-                name = numbered;
-            }
-            const char* kept = yname_string(yname_create(name));
-            darray_push(animation->clips, kept);
-        }
-        if (darray_length(animation->clips) > 1) qsort(animation->clips, darray_length(animation->clips), sizeof(const char*), names_compare);
-    }
-    *out_names = animation->clips;
-    return (u32)darray_length(animation->clips);
-}
-
 //START Looking at one
 static const ANIMATOR_COMP* animator_get(const EDITOR* editor, ENTITY_HANDLE entity) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     return tree ? yworld_get(tree->world, entity, tree->animator) : 0;
 }
 
 b8 editor_animation_can_show(const EDITOR* editor) {
-    return editor->scene_tree && (!editor->scene_tree->animation || editor->scene_tree->animation == editor->animation.scene);
+    return editor->edit.tree && (!editor->edit.tree->animation || editor->edit.tree->animation == editor->animation.scene);
 }
 
 b8 editor_animation_show(EDITOR* editor, ENTITY_HANDLE entity) {
     EDITOR_ANIMATION* animation = &editor->animation;
     const ANIMATOR_COMP* animator = animator_get(editor, entity);
     if (!animator || !editor_animation_can_show(editor)) return false;
-    if (!animation->scene) animation->scene = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = editor->scene_tree, .render_scene = editor->viewport.render_scene, .ignores_plays_at_start = true});
+    if (!animation->scene) animation->scene = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = editor->edit.tree, .render_scene = editor->viewport.render_scene, .ignores_plays_at_start = true});
     if (!animation->scene) return false;
     editor_animation_hide(editor);
     if (!scene_animation_play(animation->scene, entity, 0, animator->is_looping, 0.0f)) return false;
@@ -106,7 +59,7 @@ void editor_animation_step(EDITOR* editor, f32 seconds) {
     const ENTITY_HANDLE entity = animation->entity;
     const ANIMATOR_COMP* animator = entity_handle_is_valid(entity) ? animator_get(editor, entity) : 0;
     if (animator) {
-        if (editor->selection.count != 1 || !entity_handle_equals(editor->selection.entities[0], entity)) editor_animation_hide(editor);
+        if (editor->edit.selection.count != 1 || !entity_handle_equals(editor->edit.selection.entities[0], entity)) editor_animation_hide(editor);
         else if (animator->clip != animation->clip && !editor_animation_show(editor, entity)) editor_animation_hide(editor);
         SCENE_ANIMATION_STATE state;
         if (editor_animation_is_shown(editor, entity) && scene_animation_state_get(animation->scene, entity, &state)) {
@@ -134,13 +87,13 @@ void editor_animation_update(EDITOR* editor) {
 }
 
 void editor_animation_build(EDITOR* editor) {
-    if (editor->selection.count != 1 || !editor_animation_can_show(editor)) return;
+    if (editor->edit.selection.count != 1 || !editor_animation_can_show(editor)) return;
     EDITOR_ANIMATION* animation = &editor->animation;
-    const ENTITY_HANDLE entity = editor->selection.entities[0];
-    const SCENE_TREE* tree = editor->scene_tree;
+    const ENTITY_HANDLE entity = editor->edit.selection.entities[0];
+    const SCENE_TREE* tree = editor->edit.tree;
     const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, entity, tree->mesh_instance);
     const char* const* names;
-    if (!mesh || !editor_animation_clips(editor, mesh->mesh, &names)) {
+    if (!mesh || !edit_clips(&editor->edit, mesh->mesh, &names)) {
         editor_muted(ui_paragraph(mesh ? "The model has no animations." : "It needs a MeshInstance with an animated model."));
         return;
     }

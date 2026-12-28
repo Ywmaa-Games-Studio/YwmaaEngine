@@ -1,27 +1,28 @@
 #pragma once
-// Reflected Property Inspector panel: auto-generates UI controls from YPROPERTY_DESC tables,
-// supports multi-select mixed values, reset-to-default, Add/Remove components, and undo/redo.
+// The values of the entities that are selected in an EDIT_CONTEXT (edit_context.h), with a field for each property that a component
+// describes (YPROPERTY_DESC): several entities at once, back to the default, adding and removing components, and undo. The
+// editor's pane, and one for any other program, which can say in a config what is shown and add things of its own.
 
-#include <defines.h>
 #include <core/yreflect.h>
+#include <defines.h>
 #include <scene/scene_tree.h>
+
+#include "edit_context.h"
 
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
 #include <ui/ui_types.h>
 #endif
 
-struct EDITOR;
-struct YUNDO;
-
 typedef struct INSPECTOR_FOLD_ENTRY {
     u64 key;
     b8 open;
 } INSPECTOR_FOLD_ENTRY;
 
+/** @brief Each pane has its own. */
 typedef struct PANEL_INSPECTOR_STATE {
-    u64 active_edit_box;  // UI_ID that opened a continuous undo group, or 0
-    b8 active_edit_is_color;
+    u32 scene_revision, undo_revision, finish_revision;  // of the EDIT_CONTEXT, when it was looked at last
+    u64 color_box;  // EDIT_CONTEXT.drag_box while the color window is dragged in
     b8 euler_valid;
 
     // Text editing buffer for STRING / YNAME / I64 / U64 (commit on Enter or blur).
@@ -77,15 +78,57 @@ typedef struct PANEL_INSPECTOR_STATE {
     char add_filter[32];
 } PANEL_INSPECTOR_STATE;
 
-void panel_inspector_init(PANEL_INSPECTOR_STATE* state);
-void panel_inspector_reset(PANEL_INSPECTOR_STATE* state);
-void panel_inspector_destroy(PANEL_INSPECTOR_STATE* state);
-void panel_inspector_edit_finish(PANEL_INSPECTOR_STATE* state, struct YUNDO* journal);
-void panel_inspector_on_undo(PANEL_INSPECTOR_STATE* state);
+typedef struct INSPECTOR_EDIT INSPECTOR_EDIT;
+/** @brief One property, for a program that draws it itself. */
+typedef struct INSPECTOR_FIELD {
+    COMPONENT_ID component;
+    const YPROPERTY_DESC* property;
+    const char* label;
+    const void* value;  // of the first selected entity, with the property's type. Until something is set
+    b8 is_mixed;        // the others have different ones
+    b8 is_readonly;
+    const INSPECTOR_EDIT* edit;  // for panel_inspector_field_set
+} INSPECTOR_FIELD;
 
-// Euler <-> Quaternion helpers matching Matrice4_euler_xyz (Rx * Ry * Rz) convention.
+/** @brief 0, for all of it or for a part, is as in the editor. */
+typedef struct PANEL_INSPECTOR_CONFIG {
+    const char* key;         // another one for each, if there are several in one box of the UI
+    const char* empty_text;  // when nothing is selected
+    /** @brief False: neither shown nor in the list of Add Component. */
+    b8 (*shows_component)(EDIT_CONTEXT* context, COMPONENT_ID component, void* user);
+    /** @brief Also asked for what is inside of structures and lists. Undo still changes what isn't shown. */
+    b8 (*shows_property)(EDIT_CONTEXT* context, COMPONENT_ID component, const YPROPERTY_DESC* property, void* user);
+    /** @brief Draws a property in its own way, with its name. False: it is drawn as always. */
+    b8 (*property_build)(EDIT_CONTEXT* context, const INSPECTOR_FIELD* field, void* user);
+    /** @brief Above and below all components, while something is selected. Changes of the scene go through context->undo. */
+    void (*above_build)(EDIT_CONTEXT* context, void* user);
+    void (*below_build)(EDIT_CONTEXT* context, void* user);
+    /** @brief Below the properties of a component, while it is unfolded. */
+    void (*component_below_build)(EDIT_CONTEXT* context, COMPONENT_ID component, void* user);
+    b8 has_no_add, has_no_remove, has_no_help;
+    b8 is_readonly;  // only looking
+    void* user;
+} PANEL_INSPECTOR_CONFIG;
+
+void panel_inspector_init(PANEL_INSPECTOR_STATE* state);
+void panel_inspector_destroy(PANEL_INSPECTOR_STATE* state);
+/** @brief Every frame. It fills the box that it is in. @param config Can be 0. */
+void panel_inspector_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, const PANEL_INSPECTOR_CONFIG* config);
+/** @brief Every frame, after all panels, with the same config: the window for a color. It also ends the undo step of what was dragged. */
+void panel_inspector_popups_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, const PANEL_INSPECTOR_CONFIG* config);
+
+/**
+ * @brief In property_build: gives all selected entities a value, with undo. While a slider of the UI is dragged, all of it is one step.
+ * @param value With the property's type and size. A string: its text.
+ */
+b8 panel_inspector_field_set(const INSPECTOR_FIELD* field, const void* value);
+
+/** @brief Ends what is being dragged or typed in this pane. edit_finish does it for all. */
+void panel_inspector_edit_finish(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state);
+/** @brief Notices another scene and undo. panel_inspector_build does it, too. */
+void panel_inspector_sync(const EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state);
+
+//START Euler angles as in Matrice4_euler_xyz
 Quaternion editor_euler_deg_to_quat(Vector3 deg);
 Vector3 editor_quat_to_euler_deg(Quaternion q);
-
-void panel_inspector_build(struct EDITOR* editor);
-void panel_inspector_popups_build(struct EDITOR* editor);
+//END Euler angles

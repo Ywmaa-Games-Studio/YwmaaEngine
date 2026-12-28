@@ -14,6 +14,7 @@
 #include "physics_demo.h"
 #ifdef YUI_YWMAA
 #include "game_editor_mockup.h"
+#include "game_level_builder.h"
 #endif
 #include "game_touch_controls.h"
 #include "game_actions.h"
@@ -90,6 +91,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_GESTURES_STATE gestures;
     GAME_DENSITY_STATE density;
     EDITOR_MOCKUP_STATE editor_mockup;
+    LEVEL_BUILDER_STATE level_builder;
 #endif
     GAME_SYSTEM_STATE system;
     GAME_PANELS_STATE panels;

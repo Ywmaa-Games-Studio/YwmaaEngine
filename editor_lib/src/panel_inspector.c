@@ -1,7 +1,7 @@
 #include "panel_inspector.h"
 
 #ifdef YUI_YWMAA
-#include "editor_internal.h"
+#include "editor_theme.h"
 
 #include <assets/asset_registry.h>
 #include <core/ymemory.h>
@@ -20,6 +20,13 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+
+// What the functions of one pane share while it is built.
+typedef struct PANE {
+    EDIT_CONTEXT* context;
+    PANEL_INSPECTOR_STATE* state;
+    const PANEL_INSPECTOR_CONFIG* config;
+} PANE;
 
 typedef struct PROP_PATH {
     COMPONENT_ID comp_id;
@@ -69,12 +76,14 @@ void panel_inspector_init(PANEL_INSPECTOR_STATE* state) {
     state->color_pos = (Vector2){{{420.0f, 160.0f}}};
 }
 
-void panel_inspector_reset(PANEL_INSPECTOR_STATE* state) {
-    state->active_edit_box = 0;
-    state->active_edit_is_color = false;
+static void text_forget(PANEL_INSPECTOR_STATE* state) {
     state->text_edit_id = 0;
     state->text_edit_active = false;
     state->text_edit_dirty = false;
+}
+
+static void state_reset(PANEL_INSPECTOR_STATE* state) {
+    text_forget(state);
     state->text_edit_seen = false;
     state->euler_valid = false;
     state->color_open = false;
@@ -88,23 +97,21 @@ void panel_inspector_destroy(PANEL_INSPECTOR_STATE* state) {
     yzero_memory(state, sizeof(*state));
 }
 
-void panel_inspector_edit_finish(PANEL_INSPECTOR_STATE* state, YUNDO* journal) {
-    if (state->active_edit_box != 0 && journal && yundo_is_in_group(journal)) {
-        yundo_group_end(journal);
-    }
-    state->active_edit_box = 0;
-    state->active_edit_is_color = false;
-    state->text_edit_id = 0;
-    state->text_edit_active = false;
-    state->text_edit_dirty = false;
+void panel_inspector_edit_finish(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state) {
+    edit_drag_end(context);
+    text_forget(state);
 }
 
-void panel_inspector_on_undo(PANEL_INSPECTOR_STATE* state) {
-    state->euler_valid = false;
-    state->text_edit_id = 0;
-    state->text_edit_active = false;
-    state->text_edit_dirty = false;
-    state->color_picker.initialized = false;
+void panel_inspector_sync(const EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state) {
+    if (state->scene_revision != context->scene_revision) state_reset(state);
+    if (state->undo_revision != context->undo_revision) {
+        state->euler_valid = false;
+        state->color_picker.initialized = false;
+    }
+    if (state->undo_revision != context->undo_revision || state->finish_revision != context->finish_revision) text_forget(state);
+    state->scene_revision = context->scene_revision;
+    state->undo_revision = context->undo_revision;
+    state->finish_revision = context->finish_revision;
 }
 
 static u8* scratch_ensure(PANEL_INSPECTOR_STATE* state, u64 size) {
@@ -203,33 +210,33 @@ static const void* entity_subvalue(const YWORLD* world, ENTITY_HANDLE entity, co
     return comp + path->top_prop->offset + path->rel_offset;
 }
 
-static b8 check_mixed(const EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val) {
-    if (editor->selection.count <= 1u) return false;
-    YWORLD* world = editor->scene_tree->world;
-    for (u32 i = 1; i < editor->selection.count; ++i) {
-        const void* other = entity_subvalue(world, editor->selection.entities[i], path);
+static b8 check_mixed(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val) {
+    if (pane->context->selection.count <= 1u) return false;
+    YWORLD* world = pane->context->tree->world;
+    for (u32 i = 1; i < pane->context->selection.count; ++i) {
+        const void* other = entity_subvalue(world, pane->context->selection.entities[i], path);
         if (!other || !yproperty_equals(prop, first_val, other)) return true;
     }
     return false;
 }
 
-static b8 check_top_any_non_default(const EDITOR* editor, COMPONENT_ID comp_id, const YSTRUCT_DESC* struct_desc, const YPROPERTY_DESC* top_prop) {
-    YWORLD* world = editor->scene_tree->world;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        const void* comp = yworld_get(world, editor->selection.entities[i], comp_id);
+static b8 check_top_any_non_default(const PANE* pane, COMPONENT_ID comp_id, const YSTRUCT_DESC* struct_desc, const YPROPERTY_DESC* top_prop) {
+    YWORLD* world = pane->context->tree->world;
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        const void* comp = yworld_get(world, pane->context->selection.entities[i], comp_id);
         if (comp && !yproperty_is_default(top_prop, struct_desc, comp)) return true;
     }
     return false;
 }
 
-static void apply_subvalue(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* sub_prop, const void* new_val, u32 sub_size, const char* label, b8 in_group) {
-    if (!editor->scene_tree || !editor->scene_undo || !editor->undo_journal || editor->selection.count == 0u) return;
-    u8* scratch = scratch_ensure(&editor->inspector_panel, path->top_prop->size);
+static void apply_subvalue(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* sub_prop, const void* new_val, u32 sub_size, const char* label, b8 in_group) {
+    if (!pane->context->tree || !pane->context->undo || !pane->context->journal || pane->context->selection.count == 0u) return;
+    u8* scratch = scratch_ensure(pane->state, path->top_prop->size);
     if (!scratch) return;
-    YWORLD* world = editor->scene_tree->world;
-    if (!in_group) yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        ENTITY_HANDLE e = editor->selection.entities[i];
+    YWORLD* world = pane->context->tree->world;
+    if (!in_group) yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        ENTITY_HANDLE e = pane->context->selection.entities[i];
         const u8* comp = yworld_get(world, e, path->comp_id);
         if (!comp) continue;
         memcpy(scratch, comp + path->top_prop->offset, path->top_prop->size);
@@ -240,35 +247,35 @@ static void apply_subvalue(EDITOR* editor, const PROP_PATH* path, const YPROPERT
         } else {
             memcpy(scratch + path->rel_offset, new_val, sub_size);
         }
-        scene_undo_property_set(editor->scene_undo, e, path->comp_id, path->top_prop_name, scratch);
+        scene_undo_property_set(pane->context->undo, e, path->comp_id, path->top_prop_name, scratch);
     }
-    if (!in_group) yundo_group_end(editor->undo_journal);
+    if (!in_group) yundo_group_end(pane->context->journal);
 }
 
-static void apply_vec_axis(EDITOR* editor, const PROP_PATH* path, u32 axis, f32 val, const char* label, b8 in_group) {
-    u8* scratch = scratch_ensure(&editor->inspector_panel, path->top_prop->size);
+static void apply_vec_axis(const PANE* pane, const PROP_PATH* path, u32 axis, f32 val, const char* label, b8 in_group) {
+    u8* scratch = scratch_ensure(pane->state, path->top_prop->size);
     if (!scratch) return;
-    YWORLD* world = editor->scene_tree->world;
-    if (!in_group) yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        ENTITY_HANDLE e = editor->selection.entities[i];
+    YWORLD* world = pane->context->tree->world;
+    if (!in_group) yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        ENTITY_HANDLE e = pane->context->selection.entities[i];
         const u8* comp = yworld_get(world, e, path->comp_id);
         if (!comp) continue;
         memcpy(scratch, comp + path->top_prop->offset, path->top_prop->size);
         f32* floats = (f32*)(scratch + path->rel_offset);
         floats[axis] = val;
-        scene_undo_property_set(editor->scene_undo, e, path->comp_id, path->top_prop_name, scratch);
+        scene_undo_property_set(pane->context->undo, e, path->comp_id, path->top_prop_name, scratch);
     }
-    if (!in_group) yundo_group_end(editor->undo_journal);
+    if (!in_group) yundo_group_end(pane->context->journal);
 }
 
-static void apply_flag_bit(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, i64 bit, b8 set, const char* label) {
-    u8* scratch = scratch_ensure(&editor->inspector_panel, path->top_prop->size);
+static void apply_flag_bit(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, i64 bit, b8 set, const char* label) {
+    u8* scratch = scratch_ensure(pane->state, path->top_prop->size);
     if (!scratch) return;
-    YWORLD* world = editor->scene_tree->world;
-    yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        ENTITY_HANDLE e = editor->selection.entities[i];
+    YWORLD* world = pane->context->tree->world;
+    yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        ENTITY_HANDLE e = pane->context->selection.entities[i];
         const u8* comp = yworld_get(world, e, path->comp_id);
         if (!comp) continue;
         memcpy(scratch, comp + path->top_prop->offset, path->top_prop->size);
@@ -277,54 +284,54 @@ static void apply_flag_bit(EDITOR* editor, const PROP_PATH* path, const YPROPERT
         YPROPERTY_DESC tmp = *prop;
         tmp.offset = path->rel_offset;
         yproperty_number_set(&tmp, scratch, num);
-        scene_undo_property_set(editor->scene_undo, e, path->comp_id, path->top_prop_name, scratch);
+        scene_undo_property_set(pane->context->undo, e, path->comp_id, path->top_prop_name, scratch);
     }
-    yundo_group_end(editor->undo_journal);
+    yundo_group_end(pane->context->journal);
 }
 
-static void reset_top_property(EDITOR* editor, COMPONENT_ID comp_id, yname prop_name, const char* label) {
-    yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        scene_undo_property_reset(editor->scene_undo, editor->selection.entities[i], comp_id, prop_name);
+static void reset_top_property(const PANE* pane, COMPONENT_ID comp_id, yname prop_name, const char* label) {
+    yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        scene_undo_property_reset(pane->context->undo, pane->context->selection.entities[i], comp_id, prop_name);
     }
-    yundo_group_end(editor->undo_journal);
-    editor->inspector_panel.euler_valid = false;
+    yundo_group_end(pane->context->journal);
+    pane->state->euler_valid = false;
 }
 
-static void revert_top_property(EDITOR* editor, COMPONENT_ID comp_id, yname prop_name) {
+static void revert_top_property(const PANE* pane, COMPONENT_ID comp_id, yname prop_name) {
     char label[96];
-    const COMPONENT_DESC* desc = yworld_component_desc(editor->scene_tree->world, comp_id);
+    const COMPONENT_DESC* desc = yworld_component_desc(pane->context->tree->world, comp_id);
     const YPROPERTY_DESC* prop = desc && desc->properties ? ystruct_property_find(desc->properties, prop_name) : 0;
     snprintf(label, sizeof(label), "Revert %s", prop ? prop_label(prop) : "Property");
-    yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        const ENTITY_HANDLE e = editor->selection.entities[i];
-        if (scene_property_is_overridden(editor->scene_tree, editor->scene_root, e, comp_id, prop_name)) {
-            scene_undo_property_revert(editor->scene_undo, editor->scene_root, e, comp_id, prop_name);
+    yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        const ENTITY_HANDLE e = pane->context->selection.entities[i];
+        if (scene_property_is_overridden(pane->context->tree, pane->context->root, e, comp_id, prop_name)) {
+            scene_undo_property_revert(pane->context->undo, pane->context->root, e, comp_id, prop_name);
         }
     }
-    yundo_group_end(editor->undo_journal);
-    editor->inspector_panel.euler_valid = false;
+    yundo_group_end(pane->context->journal);
+    pane->state->euler_valid = false;
 }
 
-static void revert_component(EDITOR* editor, COMPONENT_ID comp_id) {
+static void revert_component(const PANE* pane, COMPONENT_ID comp_id) {
     char label[96];
-    const COMPONENT_DESC* desc = yworld_component_desc(editor->scene_tree->world, comp_id);
+    const COMPONENT_DESC* desc = yworld_component_desc(pane->context->tree->world, comp_id);
     snprintf(label, sizeof(label), "Revert %s", desc ? desc->name : "Component");
-    yundo_group_begin(editor->undo_journal, label);
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        const ENTITY_HANDLE e = editor->selection.entities[i];
-        if (scene_component_override_get(editor->scene_tree, editor->scene_root, e, comp_id, 0) != SCENE_OVERRIDE_NONE) {
-            scene_undo_component_revert(editor->scene_undo, editor->scene_root, e, comp_id);
+    yundo_group_begin(pane->context->journal, label);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        const ENTITY_HANDLE e = pane->context->selection.entities[i];
+        if (scene_component_override_get(pane->context->tree, pane->context->root, e, comp_id, 0) != SCENE_OVERRIDE_NONE) {
+            scene_undo_component_revert(pane->context->undo, pane->context->root, e, comp_id);
         }
     }
-    yundo_group_end(editor->undo_journal);
-    editor->inspector_panel.euler_valid = false;
+    yundo_group_end(pane->context->journal);
+    pane->state->euler_valid = false;
 }
 
 // Of all selected entities together. Fills state->overrides for the type's properties.
-static E_SCENE_OVERRIDE overrides_find(EDITOR* editor, COMPONENT_ID comp_id, const COMPONENT_DESC* desc) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
+static E_SCENE_OVERRIDE overrides_find(const PANE* pane, COMPONENT_ID comp_id, const COMPONENT_DESC* desc) {
+    PANEL_INSPECTOR_STATE* state = pane->state;
     const u32 count = desc->properties ? desc->properties->property_count : 0;
     if (count * 2u > state->override_capacity) {
         if (state->overrides) yfree(state->overrides);
@@ -332,51 +339,43 @@ static E_SCENE_OVERRIDE overrides_find(EDITOR* editor, COMPONENT_ID comp_id, con
         state->overrides = yallocate(sizeof(b8) * state->override_capacity, MEMORY_TAG_GAME);
     }
     if (count) memset(state->overrides, 0, count * sizeof(b8));
-    if (!editor->owns_scene) return SCENE_OVERRIDE_NONE;
+    if (!pane->context->is_document) return SCENE_OVERRIDE_NONE;
     E_SCENE_OVERRIDE found = SCENE_OVERRIDE_NONE;
     b8* one = state->overrides + count;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        const E_SCENE_OVERRIDE is = scene_component_override_get(editor->scene_tree, editor->scene_root, editor->selection.entities[i], comp_id, count ? one : 0);
+    for (u32 i = 0; i < pane->context->selection.count; ++i) {
+        const E_SCENE_OVERRIDE is = scene_component_override_get(pane->context->tree, pane->context->root, pane->context->selection.entities[i], comp_id, count ? one : 0);
         if (is != SCENE_OVERRIDE_NONE) found = is;
         for (u32 k = 0; k < count && is == SCENE_OVERRIDE_CHANGED; ++k) state->overrides[k] |= one[k];
     }
     return found;
 }
 
-static b8 begin_or_continue_edit(PANEL_INSPECTOR_STATE* state, YUNDO* journal, const UI_BOX* box, const char* label) {
-    if (!box) return false;
-    UI_SIGNAL sig = ui_box_signal(box);
-    if (sig.edit_started) {
-        if (state->active_edit_box != 0 && state->active_edit_box != box->id) {
-            yundo_group_end(journal);
-        }
-        yundo_group_begin(journal, label);
-        state->active_edit_box = box->id;
-        state->active_edit_is_color = false;
-    }
-    return state->active_edit_box == box->id && yundo_is_in_group(journal);
+static void drag_begin(EDIT_CONTEXT* context, UI_ID box, const char* label) {
+    if (context->drag_box != box) edit_drag_end(context);
+    yundo_group_begin(context->journal, label);
+    context->drag_box = box;
 }
 
-static void end_edit_if_committed(PANEL_INSPECTOR_STATE* state, YUNDO* journal, const UI_BOX* box) {
-    if (!box) return;
-    UI_SIGNAL sig = ui_box_signal(box);
-    if (sig.edit_committed && state->active_edit_box == box->id) {
-        yundo_group_end(journal);
-        state->active_edit_box = 0;
-        state->active_edit_is_color = false;
-    }
+static b8 begin_or_continue_edit(EDIT_CONTEXT* context, const UI_BOX* box, const char* label) {
+    if (!box) return false;
+    if (ui_box_signal(box).edit_started) drag_begin(context, box->id, label);
+    return context->drag_box == box->id && yundo_is_in_group(context->journal);
+}
+
+static void end_edit_if_committed(EDIT_CONTEXT* context, const UI_BOX* box) {
+    if (box && context->drag_box == box->id && ui_box_signal(box).edit_committed) edit_drag_end(context);
 }
 //END Property read/write helpers
 
 //START Text field commit helper (STRING / YNAME / I64 / U64)
-static void text_field_commit(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
+static void text_field_commit(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop) {
+    PANEL_INSPECTOR_STATE* state = pane->state;
     const char* label = prop_label(prop);
     if (prop->type == YPROPERTY_TYPE_STRING) {
-        apply_subvalue(editor, path, prop, state->text_edit_buf, prop->size, label, false);
+        apply_subvalue(pane, path, prop, state->text_edit_buf, prop->size, label, false);
     } else if (prop->type == YPROPERTY_TYPE_YNAME) {
         yname n = state->text_edit_buf[0] ? yname_create(state->text_edit_buf) : YNAME_NONE;
-        apply_subvalue(editor, path, prop, &n, sizeof(yname), label, false);
+        apply_subvalue(pane, path, prop, &n, sizeof(yname), label, false);
     } else if (prop->type == YPROPERTY_TYPE_I64) {
         char* end = 0;
         i64 v = (i64)strtoll(state->text_edit_buf, &end, 10);
@@ -385,7 +384,7 @@ static void text_field_commit(EDITOR* editor, const PROP_PATH* path, const YPROP
                 if (isfinite(prop->min) && (f64)v < prop->min) v = (i64)prop->min;
                 if (isfinite(prop->max) && (f64)v > prop->max) v = (i64)prop->max;
             }
-            apply_subvalue(editor, path, prop, &v, sizeof(i64), label, false);
+            apply_subvalue(pane, path, prop, &v, sizeof(i64), label, false);
         }
     } else if (prop->type == YPROPERTY_TYPE_U64) {
         char* end = 0;
@@ -395,13 +394,13 @@ static void text_field_commit(EDITOR* editor, const PROP_PATH* path, const YPROP
                 if (isfinite(prop->min) && (f64)v < prop->min) v = (u64)(prop->min > 0.0 ? prop->min : 0.0);
                 if (isfinite(prop->max) && (f64)v > prop->max) v = (u64)(prop->max > 0.0 ? prop->max : 0.0);
             }
-            apply_subvalue(editor, path, prop, &v, sizeof(u64), label, false);
+            apply_subvalue(pane, path, prop, &v, sizeof(u64), label, false);
         }
     }
 }
 
-static void draw_buffered_text_prop(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* current_text, b8 is_mixed, b8 readonly) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
+static void draw_buffered_text_prop(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* current_text, b8 is_mixed, b8 readonly) {
+    PANEL_INSPECTOR_STATE* state = pane->state;
     const UI_ID id = ui_id_from_label("##text");
     const b8 editing_this = state->text_edit_active && state->text_edit_id == id;
 
@@ -454,7 +453,7 @@ static void draw_buffered_text_prop(EDITOR* editor, const PROP_PATH* path, const
             state->text_edit_dirty = false;
             state->text_edit_id = 0;
         } else if ((res & UI_TEXT_INPUT_SUBMITTED) || !has_focus) {
-            if (state->text_edit_dirty) text_field_commit(editor, path, prop);
+            if (state->text_edit_dirty) text_field_commit(pane, path, prop);
             state->text_edit_active = false;
             state->text_edit_dirty = false;
             state->text_edit_id = 0;
@@ -470,32 +469,32 @@ typedef enum E_RESET {
     RESET_REVERT,   // to what the scene has that the entity comes from
 } E_RESET;
 
-static void reset_button_build(EDITOR* editor, const PROP_PATH* path, const char* display_name, E_RESET reset) {
+static void reset_button_build(const PANE* pane, const PROP_PATH* path, const char* display_name, E_RESET reset) {
     const b8 is_revert = reset == RESET_REVERT;
     char text[VFS_PATH_MAX + 32] = "Reset to default";
     if (is_revert) {
-        const char* from = scene_instance_path(editor->scene_tree, editor->scene_root, editor->selection.entities[0]);
+        const char* from = scene_instance_path(pane->context->tree, pane->context->root, pane->context->selection.entities[0]);
         snprintf(text, sizeof(text), "Revert to %s", from ? from : "the other scene");
     }
     if (editor_icon_button("##reset", UI_ICON_ROTATE_CCW, text)) {
-        if (is_revert) revert_top_property(editor, path->comp_id, path->top_prop_name);
-        else reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
+        if (is_revert) revert_top_property(pane, path->comp_id, path->top_prop_name);
+        else reset_top_property(pane, path->comp_id, path->top_prop_name, display_name);
     }
     if (is_revert) ui_last_box()->style.text_color = ui_theme_get()->accent;
 }
 
-static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset);
+static void draw_property_recursive(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset);
 
 // The clip of an Animator, out of those that the model has. False if they aren't known, and the name has to be typed.
-static b8 clip_choice_build(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, yname clip, b8 is_mixed) {
-    const SCENE_TREE* tree = editor->scene_tree;
-    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, editor->selection.entities[0], tree->mesh_instance);
-    for (u32 i = 1; mesh && i < editor->selection.count; ++i) {
-        const MESH_INSTANCE_COMP* other = yworld_get(tree->world, editor->selection.entities[i], tree->mesh_instance);
+static b8 clip_choice_build(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, yname clip, b8 is_mixed) {
+    const SCENE_TREE* tree = pane->context->tree;
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, pane->context->selection.entities[0], tree->mesh_instance);
+    for (u32 i = 1; mesh && i < pane->context->selection.count; ++i) {
+        const MESH_INSTANCE_COMP* other = yworld_get(tree->world, pane->context->selection.entities[i], tree->mesh_instance);
         if (!other || !asset_id_equal(other->mesh, mesh->mesh)) return false;
     }
     const char* const* clips;
-    const u32 count = mesh ? editor_animation_clips(editor, mesh->mesh, &clips) : 0;
+    const u32 count = mesh ? edit_clips(pane->context, mesh->mesh, &clips) : 0;
     const char** names = count ? ui_frame_allocate(sizeof(const char*) * (count + 2)) : 0;
     if (!names) return false;
     names[0] = "(The Model's First)";
@@ -514,7 +513,7 @@ static b8 clip_choice_build(EDITOR* editor, const PROP_PATH* path, const YPROPER
     if (is_mixed) selected = -1;
     if (ui_combo("##clip", &selected, names, count + 1 + is_missing) && selected >= 0 && selected <= (i32)count) {
         const yname chosen = selected ? yname_create(clips[selected - 1]) : YNAME_NONE;
-        apply_subvalue(editor, path, prop, &chosen, sizeof(yname), prop_label(prop), false);
+        apply_subvalue(pane, path, prop, &chosen, sizeof(yname), prop_label(prop), false);
     }
     UI_BOX* box = ui_last_box();
     if (box) box->size[UI_AXIS_X] = UI_GROW(1);
@@ -523,9 +522,8 @@ static b8 clip_choice_build(EDITOR* editor, const PROP_PATH* path, const YPROPER
     return true;
 }
 
-static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val, b8 is_mixed, b8 readonly) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
-    YUNDO* journal = editor->undo_journal;
+static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val, b8 is_mixed, b8 readonly) {
+    PANEL_INSPECTOR_STATE* state = pane->state;
     const UI_THEME* theme = ui_theme_get();
     const char* label = prop_label(prop);
 
@@ -539,7 +537,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             UI_BOX* box = ui_last_box();
             if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
             ui_accessible_name(label);
-            if (!readonly && changed) apply_subvalue(editor, path, prop, &val, sizeof(b8), label, false);
+            if (!readonly && changed) apply_subvalue(pane, path, prop, &val, sizeof(b8), label, false);
             ui_row_end();
         } break;
 
@@ -553,9 +551,9 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(state, journal, box, label);
-                if (changed) apply_subvalue(editor, path, prop, &val, sizeof(i32), label, in_group);
-                end_edit_if_committed(state, journal, box);
+                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                if (changed) apply_subvalue(pane, path, prop, &val, sizeof(i32), label, in_group);
+                end_edit_if_committed(pane->context, box);
             }
         } break;
 
@@ -570,25 +568,25 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(state, journal, box, label);
+                b8 in_group = begin_or_continue_edit(pane->context, box, label);
                 if (changed) {
                     u32 out = val < 0 ? 0u : (u32)val;
-                    apply_subvalue(editor, path, prop, &out, sizeof(u32), label, in_group);
+                    apply_subvalue(pane, path, prop, &out, sizeof(u32), label, in_group);
                 }
-                end_edit_if_committed(state, journal, box);
+                end_edit_if_committed(pane->context, box);
             }
         } break;
 
         case YPROPERTY_TYPE_I64: {
             char buf[48];
             string_format(buf, "%lld", (long long)*(const i64*)first_val);
-            draw_buffered_text_prop(editor, path, prop, buf, is_mixed, readonly);
+            draw_buffered_text_prop(pane, path, prop, buf, is_mixed, readonly);
         } break;
 
         case YPROPERTY_TYPE_U64: {
             char buf[48];
             string_format(buf, "%llu", (unsigned long long)*(const u64*)first_val);
-            draw_buffered_text_prop(editor, path, prop, buf, is_mixed, readonly);
+            draw_buffered_text_prop(pane, path, prop, buf, is_mixed, readonly);
         } break;
 
         case YPROPERTY_TYPE_F32: {
@@ -601,9 +599,9 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(state, journal, box, label);
-                if (changed) apply_subvalue(editor, path, prop, &val, sizeof(f32), label, in_group);
-                end_edit_if_committed(state, journal, box);
+                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                if (changed) apply_subvalue(pane, path, prop, &val, sizeof(f32), label, in_group);
+                end_edit_if_committed(pane->context, box);
             }
         } break;
 
@@ -617,12 +615,12 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(state, journal, box, label);
+                b8 in_group = begin_or_continue_edit(pane->context, box, label);
                 if (changed) {
                     f64 out = (f64)val;
-                    apply_subvalue(editor, path, prop, &out, sizeof(f64), label, in_group);
+                    apply_subvalue(pane, path, prop, &out, sizeof(f64), label, in_group);
                 }
-                end_edit_if_committed(state, journal, box);
+                end_edit_if_committed(pane->context, box);
             }
         } break;
 
@@ -641,8 +639,8 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             row->layout.cross_align = UI_ALIGN_CENTER;
             for (u32 a = 0; a < count; ++a) {
                 b8 axis_mixed = false;
-                for (u32 i = 1; i < editor->selection.count; ++i) {
-                    const f32* other = entity_subvalue(editor->scene_tree->world, editor->selection.entities[i], path);
+                for (u32 i = 1; i < pane->context->selection.count; ++i) {
+                    const f32* other = entity_subvalue(pane->context->tree->world, pane->context->selection.entities[i], path);
                     if (!other || other[a] != first_f[a]) {
                         axis_mixed = true;
                         break;
@@ -655,9 +653,9 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
-                    b8 in_group = begin_or_continue_edit(state, journal, box, label);
-                    if (changed) apply_vec_axis(editor, path, a, v, label, in_group);
-                    end_edit_if_committed(state, journal, box);
+                    b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                    if (changed) apply_vec_axis(pane, path, a, v, label, in_group);
+                    end_edit_if_committed(pane->context, box);
                 }
                 ui_pop_id();
             }
@@ -667,7 +665,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
         case YPROPERTY_TYPE_QUAT: {
             static const char* const axes[3] = {"X", "Y", "Z"};
             const Quaternion q = *(const Quaternion*)first_val;
-            const ENTITY_HANDLE primary = editor->selection.entities[0];
+            const ENTITY_HANDLE primary = pane->context->selection.entities[0];
             if (!state->euler_valid || !entity_handle_equals(state->euler_entity, primary) || state->euler_comp != path->comp_id ||
                 state->euler_prop != path->top_prop_name || state->euler_offset != path->rel_offset ||
                 memcmp(&state->euler_quat, &q, sizeof(Quaternion)) != 0) {
@@ -693,16 +691,16 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
-                    b8 in_group = begin_or_continue_edit(state, journal, box, label);
+                    b8 in_group = begin_or_continue_edit(pane->context, box, label);
                     if (changed) {
                         deg.elements[a] = v;
                         state->euler_deg = deg;
                         const Quaternion out_q = editor_euler_deg_to_quat(deg);
                         state->euler_quat = out_q;
-                        apply_subvalue(editor, path, prop, &out_q, sizeof(Quaternion), label, in_group);
+                        apply_subvalue(pane, path, prop, &out_q, sizeof(Quaternion), label, in_group);
                         any_changed = true;
                     }
-                    end_edit_if_committed(state, journal, box);
+                    end_edit_if_committed(pane->context, box);
                 }
                 ui_pop_id();
             }
@@ -744,26 +742,26 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
         } break;
 
         case YPROPERTY_TYPE_STRING: {
-            draw_buffered_text_prop(editor, path, prop, (const char*)first_val, is_mixed, readonly);
+            draw_buffered_text_prop(pane, path, prop, (const char*)first_val, is_mixed, readonly);
         } break;
 
         case YPROPERTY_TYPE_YNAME: {
             const yname n = *(const yname*)first_val;
-            if (path->comp_id == editor->scene_tree->animator && path->top_prop_name == yname_hash("clip") && !readonly && clip_choice_build(editor, path, prop, n, is_mixed)) break;
-            draw_buffered_text_prop(editor, path, prop, n != YNAME_NONE ? yname_string(n) : "", is_mixed, readonly);
+            if (path->comp_id == pane->context->tree->animator && path->top_prop_name == yname_hash("clip") && !readonly && clip_choice_build(pane, path, prop, n, is_mixed)) break;
+            draw_buffered_text_prop(pane, path, prop, n != YNAME_NONE ? yname_string(n) : "", is_mixed, readonly);
         } break;
 
         case YPROPERTY_TYPE_ASSET_ID: {
             ASSET_ID id = *(const ASSET_ID*)first_val;
             const ASSET_SLOT slot = {
                 .key = "##asset_slot", .label = label, .type = (E_ASSET_TYPE)prop->asset_type, .has_box = prop->asset_type == 0 || prop->asset_type == ASSET_TYPE_MODEL, .none = "(None)", .is_mixed = is_mixed, .is_readonly = readonly,
-                .shown_on = path->comp_id == editor->scene_tree->mesh_instance && editor->selection.count == 1 ? editor->selection.entities[0] : ENTITY_HANDLE_INVALID};
-            if (editor_asset_slot_build(editor, &slot, &id)) apply_subvalue(editor, path, prop, &id, sizeof(ASSET_ID), label, false);
+                .shown_on = path->comp_id == pane->context->tree->mesh_instance && pane->context->selection.count == 1 ? pane->context->selection.entities[0] : ENTITY_HANDLE_INVALID};
+            if (edit_asset_field_build(pane->context, &slot, &id)) apply_subvalue(pane, path, prop, &id, sizeof(ASSET_ID), label, false);
         } break;
 
         case YPROPERTY_TYPE_ENTITY_HANDLE: {
             const ENTITY_HANDLE cur = *(const ENTITY_HANDLE*)first_val;
-            YWORLD* world = editor->scene_tree->world;
+            YWORLD* world = pane->context->tree->world;
             YWORLD_STATS stats;
             yworld_stats(world, &stats);
             const u32 max_items = stats.entity_count + 1u;
@@ -778,7 +776,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 for (u32 i = 0; i < q.count && count < max_items; ++i) {
                     char* text = ui_frame_allocate(96);
                     if (!text) continue;
-                    editor_entity_display_name(editor->scene_tree, q.entities[i], text, 96);
+                    edit_entity_name(pane->context->tree, q.entities[i], text, 96);
                     names[count] = text;
                     handles[count++] = q.entities[i];
                 }
@@ -795,21 +793,21 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             UI_BOX* box = ui_last_box();
             if (box) {
                 if (readonly) box->flags |= UI_BOX_FLAG_DISABLED;
-                if (!readonly && ui_drop_target_is_over(box, EDITOR_DRAG_ENTITY)) {
+                if (!readonly && ui_drop_target_is_over(box, edit_drag_type(pane->context))) {
                     box->style.border_color = theme->accent;
                     box->style.border_width = 2.0f;
                 }
                 u64 dropped_id = 0;
-                if (!readonly && ui_drop_target(box, EDITOR_DRAG_ENTITY, &dropped_id)) {
-                    ENTITY_HANDLE dropped = editor_unpack_entity(dropped_id);
+                if (!readonly && ui_drop_target(box, edit_drag_type(pane->context), &dropped_id)) {
+                    ENTITY_HANDLE dropped = edit_entity_unpack(dropped_id);
                     if (yworld_is_alive(world, dropped)) {
-                        apply_subvalue(editor, path, prop, &dropped, sizeof(ENTITY_HANDLE), label, false);
+                        apply_subvalue(pane, path, prop, &dropped, sizeof(ENTITY_HANDLE), label, false);
                     }
                 }
             }
             ui_accessible_name(label);
             if (!readonly && changed && selected >= 0 && (u32)selected < count) {
-                apply_subvalue(editor, path, prop, &handles[selected], sizeof(ENTITY_HANDLE), label, false);
+                apply_subvalue(pane, path, prop, &handles[selected], sizeof(ENTITY_HANDLE), label, false);
             }
         } break;
 
@@ -833,7 +831,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 YPROPERTY_DESC tmp = *prop;
                 tmp.offset = 0;
                 yproperty_number_set(&tmp, temp, prop->values[selected].value);
-                apply_subvalue(editor, path, prop, temp, prop->size, label, false);
+                apply_subvalue(pane, path, prop, temp, prop->size, label, false);
             }
         } break;
 
@@ -853,8 +851,8 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 const i64 bit = prop->values[i].value;
                 const b8 first_set = (yproperty_number_get(prop, first_val) & bit) != 0;
                 b8 bit_mixed = false;
-                for (u32 e = 1; e < editor->selection.count; ++e) {
-                    const void* other = entity_subvalue(editor->scene_tree->world, editor->selection.entities[e], path);
+                for (u32 e = 1; e < pane->context->selection.count; ++e) {
+                    const void* other = entity_subvalue(pane->context->tree->world, pane->context->selection.entities[e], path);
                     if (!other || ((yproperty_number_get(prop, other) & bit) != 0) != first_set) {
                         bit_mixed = true;
                         break;
@@ -885,7 +883,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 }
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
-                if (!readonly && changed) apply_flag_bit(editor, path, prop, bit, val, label);
+                if (!readonly && changed) apply_flag_bit(pane, path, prop, bit, val, label);
                 ui_pop_id();
             }
             if (is_grid) ui_grid_end(); else ui_row_end();
@@ -895,14 +893,39 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
     }
 }
 
-static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
-    YWORLD* world = editor->scene_tree->world;
+struct INSPECTOR_EDIT {
+    const PANE* pane;
+    const PROP_PATH* path;
+};
+
+b8 panel_inspector_field_set(const INSPECTOR_FIELD* field, const void* value) {
+    const PANE* pane = field->edit->pane;
+    EDIT_CONTEXT* context = pane->context;
+    if (field->is_readonly || !context->undo) return false;
+    const char* label = prop_label(field->property);
+    // While something is dragged, all of it is one step.
+    const UI_ID dragged = ui_context_get_current()->editing_id;
+    if (dragged != UI_ID_NONE && context->drag_box != dragged) drag_begin(context, dragged, label);
+    const b8 in_group = dragged != UI_ID_NONE && yundo_is_in_group(context->journal);
+    apply_subvalue(pane, field->edit->path, field->property, value, field->property->size, label, in_group);
+    pane->state->euler_valid = false;
+    return true;
+}
+
+static void draw_property_recursive(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset) {
+    const PANEL_INSPECTOR_CONFIG* config = pane->config;
+    if (config->shows_property && !config->shows_property(pane->context, path->comp_id, prop, config->user)) return;
+    PANEL_INSPECTOR_STATE* state = pane->state;
+    YWORLD* world = pane->context->tree->world;
     const UI_THEME* theme = ui_theme_get();
     const b8 readonly = path->is_readonly || (prop->flags & YPROP_READONLY) != 0;
-    const void* first_val = entity_subvalue(world, editor->selection.entities[0], path);
+    const void* first_val = entity_subvalue(world, pane->context->selection.entities[0], path);
     if (!first_val) return;
-    const b8 is_mixed = check_mixed(editor, path, prop, first_val);
+    const b8 is_mixed = check_mixed(pane, path, prop, first_val);
+    if (config->property_build) {
+        const INSPECTOR_FIELD field = {.component = path->comp_id, .property = prop, .label = display_name, .value = first_val, .is_mixed = is_mixed, .is_readonly = readonly, .edit = &(INSPECTOR_EDIT){pane, path}};
+        if (config->property_build(pane->context, &field, config->user)) return;
+    }
 
     // A container with a button next to it, which is for all of it.
     const b8 is_container = (prop->type == YPROPERTY_TYPE_STRUCT && prop->structure) || ((prop->type == YPROPERTY_TYPE_ARRAY || prop->type == YPROPERTY_TYPE_LIST) && prop->element);
@@ -912,9 +935,9 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
         whole->layout.gap = editor_sizes()->gap;
         UI_BOX* content = ui_column_begin("##container");
         content->size[UI_AXIS_X] = UI_GROW(1);
-        draw_property_recursive(editor, path, prop, display_name, RESET_NONE);
+        draw_property_recursive(pane, path, prop, display_name, RESET_NONE);
         ui_column_end();
-        reset_button_build(editor, path, display_name, reset);
+        reset_button_build(pane, path, display_name, reset);
         ui_row_end();
         return;
     }
@@ -932,7 +955,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 child_path.rel_offset += child->offset;
                 child_path.is_readonly = readonly;
                 ui_push_id_str(child->name);
-                draw_property_recursive(editor, &child_path, child, prop_label(child), RESET_NONE);
+                draw_property_recursive(pane, &child_path, child, prop_label(child), RESET_NONE);
                 ui_pop_id();
             }
             ui_collapsible_end();
@@ -956,7 +979,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 char idx_label[24];
                 string_format(idx_label, "[%u]", i);
                 ui_push_id_u64(i);
-                draw_property_recursive(editor, &elem_path, prop->element, idx_label, RESET_NONE);
+                draw_property_recursive(pane, &elem_path, prop->element, idx_label, RESET_NONE);
                 ui_pop_id();
             }
             ui_collapsible_end();
@@ -988,7 +1011,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 string_format(idx_label, "[%u]", i);
                 UI_BOX* content = ui_column_begin("##item_body");
                 content->size[UI_AXIS_X] = UI_GROW(1);
-                draw_property_recursive(editor, &elem_path, prop->element, idx_label, RESET_NONE);
+                draw_property_recursive(pane, &elem_path, prop->element, idx_label, RESET_NONE);
                 ui_column_end();
                 if (!readonly && editor_icon_button("##rm", UI_ICON_X, "Remove")) remove_idx = (i32)i;
                 ui_row_end();
@@ -997,9 +1020,9 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
             if (remove_idx >= 0) {
                 u8* scratch = scratch_ensure(state, path->top_prop->size);
                 if (scratch) {
-                    yundo_group_begin(editor->undo_journal, display_name);
-                    for (u32 e = 0; e < editor->selection.count; ++e) {
-                        ENTITY_HANDLE ent = editor->selection.entities[e];
+                    yundo_group_begin(pane->context->journal, display_name);
+                    for (u32 e = 0; e < pane->context->selection.count; ++e) {
+                        ENTITY_HANDLE ent = pane->context->selection.entities[e];
                         const u8* comp = yworld_get(world, ent, path->comp_id);
                         if (!comp) continue;
                         memcpy(scratch, comp + path->top_prop->offset, path->top_prop->size);
@@ -1015,19 +1038,19 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                             }
                             memset(base + (cnt - 1u) * prop->element->size, 0, prop->element->size);
                             *cnt_ptr = cnt - 1u;
-                            scene_undo_property_set(editor->scene_undo, ent, path->comp_id, path->top_prop_name, scratch);
+                            scene_undo_property_set(pane->context->undo, ent, path->comp_id, path->top_prop_name, scratch);
                         }
                     }
-                    yundo_group_end(editor->undo_journal);
+                    yundo_group_end(pane->context->journal);
                 }
             }
             if (!readonly && count < cap && ui_button(UI_ICON_PLUS " Add##list_add")) {
                 u8* scratch = scratch_ensure(state, path->top_prop->size);
                 const COMPONENT_DESC* cdesc = yworld_component_desc(world, path->comp_id);
                 if (scratch && cdesc && cdesc->properties) {
-                    yundo_group_begin(editor->undo_journal, display_name);
-                    for (u32 e = 0; e < editor->selection.count; ++e) {
-                        ENTITY_HANDLE ent = editor->selection.entities[e];
+                    yundo_group_begin(pane->context->journal, display_name);
+                    for (u32 e = 0; e < pane->context->selection.count; ++e) {
+                        ENTITY_HANDLE ent = pane->context->selection.entities[e];
                         const u8* comp = yworld_get(world, ent, path->comp_id);
                         if (!comp) continue;
                         memcpy(scratch, comp + path->top_prop->offset, path->top_prop->size);
@@ -1038,10 +1061,10 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                             u8* base = list_ptr + items_start;
                             memset(base + cnt * prop->element->size, 0, prop->element->size);
                             *cnt_ptr = cnt + 1u;
-                            scene_undo_property_set(editor->scene_undo, ent, path->comp_id, path->top_prop_name, scratch);
+                            scene_undo_property_set(pane->context->undo, ent, path->comp_id, path->top_prop_name, scratch);
                         }
                     }
-                    yundo_group_end(editor->undo_journal);
+                    yundo_group_end(pane->context->journal);
                 }
             }
             ui_collapsible_end();
@@ -1071,11 +1094,11 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
     }
     UI_BOX* editor_col = ui_column_begin("##prop_val");
     editor_col->size[UI_AXIS_X] = UI_GROW(1);
-    draw_scalar_value(editor, path, prop, first_val, is_mixed, readonly);
+    draw_scalar_value(pane, path, prop, first_val, is_mixed, readonly);
     ui_column_end();
 
     if (reset != RESET_NONE && !readonly) {
-        reset_button_build(editor, path, display_name, reset);
+        reset_button_build(pane, path, display_name, reset);
     } else if (prop == path->top_prop) {
         // Reserve reset-button width so X/Y/Z fields align vertically across rows.
         UI_BOX* sp = ui_box_make("##reset_sp", 0);
@@ -1102,18 +1125,24 @@ static void unknown_name_add(const char* component, const char* field, void* use
 }
 
 // Whether the Inspector shows a type with this one, and not by itself.
-static b8 is_with_mesh(const EDITOR* editor, COMPONENT_ID component) {
-    const SCENE_TREE* tree = editor->scene_tree;
+static b8 is_with_mesh(const PANE* pane, COMPONENT_ID component) {
+    const SCENE_TREE* tree = pane->context->tree;
     if (component != tree->mesh_materials) return false;
-    for (u32 i = 0; i < editor->selection.count; ++i) if (!yworld_has(tree->world, editor->selection.entities[i], tree->mesh_instance)) return false;
+    for (u32 i = 0; i < pane->context->selection.count; ++i) if (!yworld_has(tree->world, pane->context->selection.entities[i], tree->mesh_instance)) return false;
     return true;
 }
 
-static void material_row_build(EDITOR* editor, yname slot, const char* name, b8 is_missing) {
-    const EDITOR_SELECTION* selection = &editor->selection;
-    ASSET_ID material = editor_materials_get(editor, selection->entities[0], slot);
+static b8 component_is_shown(const PANE* pane, COMPONENT_ID component) {
+    const PANEL_INSPECTOR_CONFIG* config = pane->config;
+    if (!is_inspectable_component(yworld_component_desc(pane->context->tree->world, component))) return false;
+    return !config->shows_component || config->shows_component(pane->context, component, config->user);
+}
+
+static void material_row_build(const PANE* pane, yname slot, const char* name, b8 is_missing) {
+    const EDIT_SELECTION* selection = &pane->context->selection;
+    ASSET_ID material = edit_materials_get(pane->context, selection->entities[0], slot);
     b8 is_mixed = false;
-    for (u32 i = 1; i < selection->count; ++i) is_mixed = is_mixed || !asset_id_equal(editor_materials_get(editor, selection->entities[i], slot), material);
+    for (u32 i = 1; i < selection->count; ++i) is_mixed = is_mixed || !asset_id_equal(edit_materials_get(pane->context, selection->entities[i], slot), material);
     ui_push_id_u64(slot);
     UI_BOX* row = ui_row_begin("##material_row");
     row->size[UI_AXIS_X] = UI_GROW(1);
@@ -1122,36 +1151,36 @@ static void material_row_build(EDITOR* editor, yname slot, const char* name, b8 
     UI_BOX* label = editor_name_label(name);
     if (is_missing) editor_muted(label);
     ui_tooltip(is_missing ? "The model has no material with this name anymore" : name);
-    const ASSET_SLOT field = {.key = "##material", .label = name, .type = ASSET_TYPE_MATERIAL, .none = "(As in the Model)", .is_mixed = is_mixed,
+    const ASSET_SLOT field = {.key = "##material", .label = name, .type = ASSET_TYPE_MATERIAL, .none = "(As in the Model)", .is_mixed = is_mixed, .is_readonly = pane->config->is_readonly,
                               .shown_on = selection->count == 1 ? selection->entities[0] : ENTITY_HANDLE_INVALID, .shown_slot = slot};
-    if (editor_asset_slot_build(editor, &field, &material)) {
-        yundo_group_begin(editor->undo_journal, "Material");
-        for (u32 i = 0; i < selection->count; ++i) editor_materials_set(editor, selection->entities[i], slot, material);
-        yundo_group_end(editor->undo_journal);
+    if (edit_asset_field_build(pane->context, &field, &material)) {
+        yundo_group_begin(pane->context->journal, "Material");
+        for (u32 i = 0; i < selection->count; ++i) edit_materials_set(pane->context, selection->entities[i], slot, material);
+        yundo_group_end(pane->context->journal);
     }
     ui_row_end();
     ui_pop_id();
 }
 
 // One for each material that the model has. True if all of them have to go back to those of the scene that the entity comes from.
-static b8 materials_build(EDITOR* editor) {
-    SCENE_TREE* tree = editor->scene_tree;
-    const EDITOR_SELECTION* selection = &editor->selection;
+static b8 materials_build(const PANE* pane) {
+    SCENE_TREE* tree = pane->context->tree;
+    const EDIT_SELECTION* selection = &pane->context->selection;
     const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, selection->entities[0], tree->mesh_instance);
-    const EDITOR_MATERIAL_SLOT* slots;
-    const u32 count = editor_materials_slots(editor, mesh->mesh, &slots);
+    const EDIT_MATERIAL_SLOT* slots;
+    const u32 count = edit_materials_slots(pane->context, mesh->mesh, &slots);
     b8 has_other = false, reverts = false;
     E_SCENE_OVERRIDE override = SCENE_OVERRIDE_NONE;
     for (u32 i = 0; i < selection->count; ++i) {
         const MESH_INSTANCE_COMP* other = yworld_get(tree->world, selection->entities[i], tree->mesh_instance);
         has_other = has_other || yworld_has(tree->world, selection->entities[i], tree->mesh_materials);
         if (!asset_id_equal(other->mesh, mesh->mesh)) return false;  // their parts are different ones
-        if (!editor->owns_scene || override != SCENE_OVERRIDE_NONE) continue;
-        override = scene_component_override_get(tree, editor->scene_root, selection->entities[i], tree->mesh_materials, 0);
+        if (!pane->context->is_document || override != SCENE_OVERRIDE_NONE) continue;
+        override = scene_component_override_get(tree, pane->context->root, selection->entities[i], tree->mesh_materials, 0);
     }
     // With a single one, the field above is for it.
     if (count < 2 && !has_other) return false;
-    b8* open = fold_open_ptr(&editor->inspector_panel, hash_combine_u64(0xC1000000ULL, tree->mesh_materials), count <= 8);
+    b8* open = fold_open_ptr(pane->state, hash_combine_u64(0xC1000000ULL, tree->mesh_materials), count <= 8);
     char header[64];
     snprintf(header, sizeof(header), "Materials of its Parts [%u]", count);
     UI_BOX* whole = ui_row_begin("##materials");
@@ -1162,19 +1191,19 @@ static b8 materials_build(EDITOR* editor) {
         const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, selection->entities[0], tree->mesh_materials);
         MESH_MATERIALS_COMP before = {0};  // a field can change them
         if (materials) before = *materials;
-        for (u32 i = 0; i < count; ++i) material_row_build(editor, slots[i].slot, slots[i].name, false);
+        for (u32 i = 0; i < count; ++i) material_row_build(pane, slots[i].slot, slots[i].name, false);
         // Those of another version of the model.
         for (u32 i = 0; i < before.slots.count; ++i) {
             const yname slot = before.slots.items[i].slot;
             b8 is_there = slot == YNAME_NONE;
             for (u32 k = 0; k < count && !is_there; ++k) is_there = slots[k].slot == slot;
             const char* name = yname_string(slot);
-            if (!is_there) material_row_build(editor, slot, strncmp(name, "mat:", 4) == 0 ? name + 4 : name, true);
+            if (!is_there) material_row_build(pane, slot, strncmp(name, "mat:", 4) == 0 ? name + 4 : name, true);
         }
         ui_collapsible_end();
     }
     ui_column_end();
-    if (override != SCENE_OVERRIDE_NONE) {
+    if (override != SCENE_OVERRIDE_NONE && !pane->config->is_readonly) {
         reverts = editor_icon_button("##materials_revert", UI_ICON_ROTATE_CCW, "Revert the materials of its parts");
         ui_last_box()->style.text_color = ui_theme_get()->accent;
     }
@@ -1182,33 +1211,33 @@ static b8 materials_build(EDITOR* editor) {
     return reverts;
 }
 
-void panel_inspector_build(EDITOR* editor) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
-    SCENE_TREE* tree = editor->scene_tree;
-    if (editor->assets.is_active) {
-        panel_asset_inspector_build(editor);
-        return;
-    }
+static void inspector_build(const PANE* pane) {
+    EDIT_CONTEXT* context = pane->context;
+    PANEL_INSPECTOR_STATE* state = pane->state;
+    const PANEL_INSPECTOR_CONFIG* config = pane->config;
+    SCENE_TREE* tree = context->tree;
     if (!tree) {
         editor_muted(ui_label("No scene is open."));
         return;
     }
-    if (editor->selection.count == 0u) {
-        editor_muted(ui_label("Select an entity or an asset."));
+    panel_inspector_sync(context, state);
+    edit_selection_prune(context);
+    if (context->selection.count == 0u) {
+        editor_muted(ui_label(config->empty_text ? config->empty_text : "Select an entity."));
         return;
     }
+    const b8 is_readonly = config->is_readonly || !context->undo;
 
     // Cancel an active drag/color edit on Escape (text inputs handle their own Escape).
     const UI_BOX* focused = ui_box_from_id(ui_focus_get());
     const b8 is_typing = focused && focused->role == UI_ROLE_TEXT_INPUT;
-    if (state->active_edit_box != 0 && !is_typing && input_is_key_just_pressed(KEY_ESCAPE)) {
-        if (editor->undo_journal && yundo_is_in_group(editor->undo_journal)) {
-            yundo_group_cancel(editor->undo_journal);
+    if (context->drag_box && !is_typing && input_is_key_just_pressed(KEY_ESCAPE)) {
+        if (context->journal && yundo_is_in_group(context->journal)) {
+            yundo_group_cancel(context->journal);
         }
         ui_pointer_cancel();
-        ui_edit_commit((UI_ID)state->active_edit_box);
-        state->active_edit_box = 0;
-        state->active_edit_is_color = false;
+        ui_edit_commit((UI_ID)context->drag_box);
+        context->drag_box = 0;
         state->euler_valid = false;
         state->color_picker.initialized = false;
     }
@@ -1227,20 +1256,20 @@ void panel_inspector_build(EDITOR* editor) {
 
     // Selection header.
     char header[160];
-    if (editor->selection.count == 1u) {
+    if (context->selection.count == 1u) {
         char name_buf[128];
-        editor_entity_display_name(tree, editor->selection.entities[0], name_buf, sizeof(name_buf));
-        string_format(header, "%s  (#%u)", name_buf, editor->selection.entities[0].index);
+        edit_entity_name(tree, context->selection.entities[0], name_buf, sizeof(name_buf));
+        string_format(header, "%s  (#%u)", name_buf, context->selection.entities[0].index);
     } else {
-        string_format(header, "%u entities selected", editor->selection.count);
+        string_format(header, "%u entities selected", context->selection.count);
     }
     ui_heading(header);
-    const b8 is_one = editor->owns_scene && editor->selection.count == 1u;
-    const ENTITY_HANDLE instance_root = is_one ? scene_instance_root(tree, editor->scene_root, editor->selection.entities[0]) : ENTITY_HANDLE_INVALID;
+    const b8 is_one = context->is_document && context->selection.count == 1u;
+    const ENTITY_HANDLE instance_root = is_one ? scene_instance_root(tree, context->root, context->selection.entities[0]) : ENTITY_HANDLE_INVALID;
     const b8 is_instance = entity_handle_is_valid(instance_root);
     b8 pending_revert_all = false;
     if (is_instance) {
-        const char* from = scene_instance_path(tree, editor->scene_root, editor->selection.entities[0]);
+        const char* from = scene_instance_path(tree, context->root, context->selection.entities[0]);
         UI_BOX* origin = ui_row_begin("##origin");
         origin->size[UI_AXIS_X] = UI_GROW(1);
         origin->layout.cross_align = UI_ALIGN_CENTER;
@@ -1252,14 +1281,15 @@ void panel_inspector_build(EDITOR* editor) {
         label->style.text_max_lines = 1;
         label->style.text_color = theme->text_muted;
         ui_tooltip("The scene that this entity comes from. What is different here has another color.");
-        const u64 length = strlen(from), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
-        if (length > ending && strcmp(from + length - ending, EDITOR_SCENE_ENDING) == 0) {
-            if (editor_icon_button("##origin_open", UI_ICON_FOLDER_OPEN, "Open its scene")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, from);
+        const u64 length = strlen(from), ending = sizeof(EDIT_SCENE_ENDING) - 1;
+        if (edit_host_can(context, EDIT_REQUEST_SCENE_OPEN) && length > ending && strcmp(from + length - ending, EDIT_SCENE_ENDING) == 0) {
+            if (editor_icon_button("##origin_open", UI_ICON_FOLDER_OPEN, "Open its scene")) edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_SCENE_OPEN, .path = from, .entity = context->selection.entities[0]});
         }
-        if (editor_icon_button("##origin_revert", UI_ICON_ROTATE_CCW, "Revert everything in it, also added and removed entities")) pending_revert_all = true;
+        if (!is_readonly && editor_icon_button("##origin_revert", UI_ICON_ROTATE_CCW, "Revert everything in it, also added and removed entities")) pending_revert_all = true;
         ui_row_end();
     }
     ui_separator(0);
+    if (config->above_build) config->above_build(context, config->user);
 
     // Re-query component tables every frame (supports hot-reload).
     const u32 comp_count = yworld_component_count(world);
@@ -1270,18 +1300,18 @@ void panel_inspector_build(EDITOR* editor) {
 
     for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
         const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
-        if (!is_inspectable_component(desc) || is_with_mesh(editor, cid)) continue;
+        if (!component_is_shown(pane, cid) || is_with_mesh(pane, cid)) continue;
 
         b8 all_have = true;
-        for (u32 i = 0; i < editor->selection.count; ++i) {
-            if (!yworld_has(world, editor->selection.entities[i], cid)) {
+        for (u32 i = 0; i < context->selection.count; ++i) {
+            if (!yworld_has(world, context->selection.entities[i], cid)) {
                 all_have = false;
                 break;
             }
         }
         if (!all_have) {
             if (!yworld_component_is_detached(world, cid)) missing_count++;
-            if (is_instance && scene_component_override_get(tree, editor->scene_root, editor->selection.entities[0], cid, 0) == SCENE_OVERRIDE_REMOVED) {
+            if (is_instance && scene_component_override_get(tree, context->root, context->selection.entities[0], cid, 0) == SCENE_OVERRIDE_REMOVED) {
                 ui_push_id_u64(cid);
                 UI_BOX* gone = ui_row_begin("##comp_removed");
                 gone->size[UI_AXIS_X] = UI_GROW(1);
@@ -1292,14 +1322,16 @@ void panel_inspector_build(EDITOR* editor) {
                 UI_BOX* label = ui_label(text);
                 label->size[UI_AXIS_X] = UI_GROW(1);
                 label->style.text_color = theme->accent;
-                if (editor_icon_button("##comp_restore", UI_ICON_ROTATE_CCW, "Bring the component back")) pending_revert = cid;
-                ui_last_box()->style.text_color = theme->accent;
+                if (!is_readonly) {
+                    if (editor_icon_button("##comp_restore", UI_ICON_ROTATE_CCW, "Bring the component back")) pending_revert = cid;
+                    ui_last_box()->style.text_color = theme->accent;
+                }
                 ui_row_end();
                 ui_pop_id();
             }
             continue;
         }
-        const E_SCENE_OVERRIDE override = overrides_find(editor, cid, desc);
+        const E_SCENE_OVERRIDE override = overrides_find(pane, cid, desc);
         const b8 is_detached = yworld_component_is_detached(world, cid);
 
         ui_push_id_u64(cid);
@@ -1330,19 +1362,21 @@ void panel_inspector_build(EDITOR* editor) {
             if (override != SCENE_OVERRIDE_NONE) toggle_btn->style.text_color = theme->accent;
         }
         if (desc->description) ui_tooltip(desc->description);
-        if (!is_detached) {
+        if (!is_detached && !config->has_no_help && edit_host_can(context, EDIT_REQUEST_HELP)) {
             char what[128];
             snprintf(what, sizeof(what), "Help about %.100s", desc->name);
-            if (editor_icon_button("##help_comp", UI_ICON_CIRCLE_HELP, what)) panel_help_component_open(editor, cid);
+            if (editor_icon_button("##help_comp", UI_ICON_CIRCLE_HELP, what)) edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_HELP, .component = cid});
             editor_quiet_style(ui_last_box());
         }
-        if (override == SCENE_OVERRIDE_CHANGED) {
+        if (override == SCENE_OVERRIDE_CHANGED && !is_readonly) {
             if (editor_icon_button("##revert_comp", UI_ICON_ROTATE_CCW, "Revert the whole component")) pending_revert = cid;
             ui_last_box()->style.text_color = theme->accent;
             editor_quiet_style(ui_last_box());
         }
-        if (editor_icon_button("##rm_comp", UI_ICON_TRASH_2, "Remove component")) pending_remove = cid;
-        editor_quiet_style(ui_last_box());
+        if (!is_readonly && !config->has_no_remove) {
+            if (editor_icon_button("##rm_comp", UI_ICON_TRASH_2, "Remove component")) pending_remove = cid;
+            editor_quiet_style(ui_last_box());
+        }
         ui_row_end();
 
         if (*open) {
@@ -1365,17 +1399,17 @@ void panel_inspector_build(EDITOR* editor) {
                         .top_prop = prop,
                         .top_prop_name = pname,
                         .rel_offset = 0,
-                        .is_readonly = (prop->flags & YPROP_READONLY) != 0,
+                        .is_readonly = is_readonly || (prop->flags & YPROP_READONLY) != 0,
                     };
                     // What comes from another scene goes back to that, not to the default.
                     const b8 has_base = is_instance && override != SCENE_OVERRIDE_ADDED;
-                    const E_RESET reset = state->overrides[p] ? RESET_REVERT : !has_base && check_top_any_non_default(editor, cid, st, prop) ? RESET_DEFAULT : RESET_NONE;
+                    const E_RESET reset = state->overrides[p] ? RESET_REVERT : !has_base && check_top_any_non_default(pane, cid, st, prop) ? RESET_DEFAULT : RESET_NONE;
                     ui_push_id_str(prop->name);
-                    draw_property_recursive(editor, &path, prop, prop_label(prop), reset);
+                    draw_property_recursive(pane, &path, prop, prop_label(prop), reset);
                     ui_pop_id();
                 }
-                if (cid == tree->mesh_instance && materials_build(editor)) pending_revert = tree->mesh_materials;
-                if (cid == tree->animator) editor_animation_build(editor);
+                if (cid == tree->mesh_instance && component_is_shown(pane, tree->mesh_materials) && materials_build(pane)) pending_revert = tree->mesh_materials;
+                if (config->component_below_build) config->component_below_build(context, cid, config->user);
             }
             ui_column_end();
         }
@@ -1386,7 +1420,7 @@ void panel_inspector_build(EDITOR* editor) {
     // What the files say about it, and no library explains.
     if (is_one) {
         UNKNOWN_NAMES unknown = {0};
-        scene_file_unknown_visit(tree, editor->selection.entities[0], unknown_name_add, &unknown);
+        scene_file_unknown_visit(tree, context->selection.entities[0], unknown_name_add, &unknown);
         if (unknown.count) {
             char text[sizeof(unknown.text) + 96];
             snprintf(text, sizeof(text), "Kept for a library that isn't loaded: %s", unknown.text);
@@ -1394,15 +1428,18 @@ void panel_inspector_build(EDITOR* editor) {
         }
     }
 
+    if (config->below_build) config->below_build(context, config->user);
+
     // "+ Add Component" button and popup.
-    ui_separator(0);
-    if (ui_button(UI_ICON_PLUS " Add Component")) {
+    const b8 can_add = !is_readonly && !config->has_no_add;
+    if (can_add) ui_separator(0);
+    if (can_add && ui_button(UI_ICON_PLUS " Add Component")) {
         UI_BOX* btn = ui_last_box();
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##add_comp_menu"));
         state->add_filter[0] = 0;
     }
-    if (ui_menu_begin("##add_comp_menu", state->add_popup_anchor)) {
+    if (can_add && ui_menu_begin("##add_comp_menu", state->add_popup_anchor)) {
         const UI_ID filter_id = ui_id_from_label("##add_filter");
         const b8 is_new = !ui_box_from_id(filter_id);  // the key that opened it isn't for the items
         if (is_new) ui_focus_move(filter_id);
@@ -1414,15 +1451,15 @@ void panel_inspector_build(EDITOR* editor) {
         } else {
             for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
                 const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
-                if (!is_inspectable_component(desc) || is_with_mesh(editor, cid)) continue;
+                if (!component_is_shown(pane, cid) || is_with_mesh(pane, cid)) continue;
                 b8 all_have = true;
-                for (u32 i = 0; i < editor->selection.count; ++i) {
-                    if (!yworld_has(world, editor->selection.entities[i], cid)) {
+                for (u32 i = 0; i < context->selection.count; ++i) {
+                    if (!yworld_has(world, context->selection.entities[i], cid)) {
                         all_have = false;
                         break;
                     }
                 }
-                if (all_have || yworld_component_is_detached(world, cid) || !editor_text_has(desc->name, state->add_filter)) continue;
+                if (all_have || yworld_component_is_detached(world, cid) || !edit_text_has(desc->name, state->add_filter)) continue;
                 if (ui_menu_item(desc->name)) pending_add = cid;
                 if (takes_first) {
                     takes_first = false;
@@ -1438,66 +1475,77 @@ void panel_inspector_build(EDITOR* editor) {
     ui_scroll_end();
 
     // Deferred component add / remove (after UI loop).
-    if (pending_revert != COMPONENT_ID_INVALID) revert_component(editor, pending_revert);
-    if (pending_revert_all) editor_instance_revert(editor, instance_root);
+    if (pending_revert != COMPONENT_ID_INVALID) revert_component(pane, pending_revert);
+    if (pending_revert_all) edit_instance_revert(context, instance_root);
     if (pending_remove != COMPONENT_ID_INVALID) {
         const COMPONENT_DESC* desc = yworld_component_desc(world, pending_remove);
         char label[96];
         string_format(label, "Remove %s", desc ? desc->name : "Component");
-        yundo_group_begin(editor->undo_journal, label);
-        for (u32 i = 0; i < editor->selection.count; ++i) {
-            const ENTITY_HANDLE entity = editor->selection.entities[i];
-            scene_undo_component_remove(editor->scene_undo, entity, pending_remove);
-            if (pending_remove == tree->mesh_instance && yworld_has(world, entity, tree->mesh_materials)) scene_undo_component_remove(editor->scene_undo, entity, tree->mesh_materials);
+        yundo_group_begin(context->journal, label);
+        for (u32 i = 0; i < context->selection.count; ++i) {
+            const ENTITY_HANDLE entity = context->selection.entities[i];
+            scene_undo_component_remove(context->undo, entity, pending_remove);
+            if (pending_remove == tree->mesh_instance && yworld_has(world, entity, tree->mesh_materials)) scene_undo_component_remove(context->undo, entity, tree->mesh_materials);
         }
-        yundo_group_end(editor->undo_journal);
+        yundo_group_end(context->journal);
         state->euler_valid = false;
     }
     if (pending_add != COMPONENT_ID_INVALID) {
         const COMPONENT_DESC* desc = yworld_component_desc(world, pending_add);
         char label[96];
         string_format(label, "Add %s", desc ? desc->name : "Component");
-        yundo_group_begin(editor->undo_journal, label);
-        for (u32 i = 0; i < editor->selection.count; ++i) {
-            ENTITY_HANDLE e = editor->selection.entities[i];
+        yundo_group_begin(context->journal, label);
+        for (u32 i = 0; i < context->selection.count; ++i) {
+            ENTITY_HANDLE e = context->selection.entities[i];
             if (!yworld_has(world, e, pending_add)) {
-                scene_undo_component_add(editor->scene_undo, e, pending_add, 0);
+                scene_undo_component_add(context->undo, e, pending_add, 0);
             }
         }
-        yundo_group_end(editor->undo_journal);
+        yundo_group_end(context->journal);
     }
 
     if (state->text_edit_active && !state->text_edit_seen) {
-        state->text_edit_active = false;
-        state->text_edit_dirty = false;
-        state->text_edit_id = 0;
+        text_forget(state);
     }
 }
 
-void panel_inspector_popups_build(EDITOR* editor) {
-    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
-    if (!state->color_open || !editor->scene_tree || !editor->scene_undo || !editor->undo_journal || editor->selection.count == 0u) {
-        if (state->active_edit_box != 0 && !ui_edit_is_active((UI_ID)state->active_edit_box)) {
-            panel_inspector_edit_finish(state, editor->undo_journal);
-        }
+static const PANEL_INSPECTOR_CONFIG as_in_editor = {0};
+
+void panel_inspector_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, const PANEL_INSPECTOR_CONFIG* config) {
+    if (!config) config = &as_in_editor;
+    if (config->key) ui_push_id_str(config->key);
+    inspector_build(&(PANE){context, state, config});
+    if (config->key) ui_pop_id();
+}
+
+// Ends the group of a slider or of the color window when nothing drags it anymore.
+static void drag_end_if_over(EDIT_CONTEXT* context) {
+    if (context->drag_box && !ui_edit_is_active((UI_ID)context->drag_box)) edit_drag_end(context);
+}
+
+static void popups_build(const PANE* pane) {
+    EDIT_CONTEXT* context = pane->context;
+    PANEL_INSPECTOR_STATE* state = pane->state;
+    if (!state->color_open || !context->tree || !context->undo || !context->journal || context->selection.count == 0u) {
+        drag_end_if_over(context);
         return;
     }
 
-    YWORLD* world = editor->scene_tree->world;
+    YWORLD* world = context->tree->world;
     const COMPONENT_DESC* desc = yworld_component_desc(world, state->color_comp);
     const YPROPERTY_DESC* top_prop = desc && desc->properties ? ystruct_property_find(desc->properties, state->color_top_prop) : 0;
-    if (!top_prop || !yworld_has(world, editor->selection.entities[0], state->color_comp)) {
+    if (!top_prop || !yworld_has(world, context->selection.entities[0], state->color_comp)) {
         state->color_open = false;
-        if (state->active_edit_is_color) panel_inspector_edit_finish(state, editor->undo_journal);
+        if (context->drag_box == state->color_box) edit_drag_end(context);
         return;
     }
 
     // Sync color picker when not actively dragging.
     const UI_CONTEXT* ctx = ui_context_get_current();
     const b8 was_dragging = state->color_picker.dragging_sv || state->color_picker.dragging_hue || state->color_picker.dragging_alpha ||
-                            (state->active_edit_is_color && state->active_edit_box != 0);
+                            (context->drag_box && context->drag_box == state->color_box);
     if (!was_dragging) {
-        const u8* comp = yworld_get(world, editor->selection.entities[0], state->color_comp);
+        const u8* comp = yworld_get(world, context->selection.entities[0], state->color_comp);
         if (comp) {
             memcpy(&state->color_current, comp + top_prop->offset + state->color_sub_offset, sizeof(Color));
         }
@@ -1508,10 +1556,9 @@ void panel_inspector_popups_build(EDITOR* editor) {
                                                   &state->color_current, &state->color_picker, true);
     const UI_ID edit_after = ctx ? ctx->editing_id : UI_ID_NONE;
 
-    if (edit_after != UI_ID_NONE && edit_after != edit_before && state->active_edit_box == 0) {
-        yundo_group_begin(editor->undo_journal, state->color_title);
-        state->active_edit_box = edit_after;
-        state->active_edit_is_color = true;
+    if (edit_after != UI_ID_NONE && edit_after != edit_before && !context->drag_box) {
+        drag_begin(context, edit_after, state->color_title);
+        state->color_box = edit_after;
     }
 
     if (changed) {
@@ -1523,14 +1570,19 @@ void panel_inspector_popups_build(EDITOR* editor) {
             .is_readonly = false,
         };
         YPROPERTY_DESC dummy = {.type = YPROPERTY_TYPE_COLOR, .size = sizeof(Color)};
-        const b8 in_group = state->active_edit_is_color && state->active_edit_box != 0 && yundo_is_in_group(editor->undo_journal);
-        apply_subvalue(editor, &path, &dummy, &state->color_current, sizeof(Color), state->color_title, in_group);
+        const b8 in_group = context->drag_box && context->drag_box == state->color_box && yundo_is_in_group(context->journal);
+        apply_subvalue(pane, &path, &dummy, &state->color_current, sizeof(Color), state->color_title, in_group);
     }
 
-    // Close any finished continuous edit group (slider drag, color picker drag, etc.).
-    if (state->active_edit_box != 0 && !ui_edit_is_active((UI_ID)state->active_edit_box)) {
-        panel_inspector_edit_finish(state, editor->undo_journal);
-    }
+    drag_end_if_over(context);
+}
+
+void panel_inspector_popups_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, const PANEL_INSPECTOR_CONFIG* config) {
+    if (!config) config = &as_in_editor;
+    if (config->key) ui_push_id_str(config->key);
+    panel_inspector_sync(context, state);
+    popups_build(&(PANE){context, state, config});
+    if (config->key) ui_pop_id();
 }
 //END Inspector build
 #endif  // YUI_YWMAA

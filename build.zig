@@ -1630,8 +1630,8 @@ fn addEditorPicturesTest(b: *std.Build, test_step: *std.Build.Step, target: std.
             .link_libc = true,
         }),
     });
-    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "editor_lib/src" }) |path| pictures.root_module.addIncludePath(b.path(path));
-    for ([_][]const u8{ "test/editor_pictures/screens.c", "test/ui_pictures/painter.c" }) |path| pictures.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "editor_lib/src", "testbed_lib/src" }) |path| pictures.root_module.addIncludePath(b.path(path));
+    for ([_][]const u8{ "test/editor_pictures/screens.c", "test/ui_pictures/painter.c", "testbed_lib/src/game_level_builder.c" }) |path| pictures.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
     for (libraries) |maybe_library| if (maybe_library) |library| pictures.root_module.linkLibrary(library);
     addPicturesRuns(b, pictures, test_step, b.step("editor-pictures", "Compare the editor's panes with saved pictures, or save them: -- --update [names]"), "test/editor_pictures/saved", "editor-pictures", 4);

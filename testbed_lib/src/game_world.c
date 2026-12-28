@@ -243,6 +243,9 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
     game_editor_scene_detach(state);
+#ifdef YUI_YWMAA
+    game_level_builder_scene_detach(&state->level_builder);
+#endif
     scene_surroundings_destroy(&state->world.surroundings);
     scene_animation_destroy(state->world.animation);
     scene_audio_destroy(state->world.audio);

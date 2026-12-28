@@ -195,7 +195,7 @@ const char* editor_assets_shown_get(const EDITOR* editor) {
 static void on_moved(const char* from, const char* to, void* user) {
     EDITOR* editor = user;
     char path[VFS_PATH_MAX];
-    if (editor->scene_tree) scene_file_moved(editor->scene_tree, from, to);
+    if (editor->edit.tree) scene_file_moved(editor->edit.tree, from, to);
     editor_scene_files_moved(editor, from, to);
     editor_clipboard_moved(editor, from, to);
     panel_asset_browser_moved(editor, from, to);
@@ -252,8 +252,8 @@ b8 editor_assets_ids_renew(EDITOR* editor, const char* const* paths, u32 count) 
     ASSET_INFO info;
     // The scene that is open has its ID in memory too.
     for (u32 i = 0; i < count; ++i) {
-        if (!editor->owns_scene || strcmp(paths[i], editor->scene_io.path) != 0 || !asset_registry_find(registry, paths[i], "", &info)) continue;
-        scene_file_id_set(editor->scene_tree, editor->scene_root, info.id);
+        if (!editor->edit.is_document || strcmp(paths[i], editor->scene_io.path) != 0 || !asset_registry_find(registry, paths[i], "", &info)) continue;
+        scene_file_id_set(editor->edit.tree, editor->edit.root, info.id);
     }
     if (!ok) ui_toast(UI_TOAST_ERROR, "Not all of them could get a new ID. The console says why.", 10.0f);
     engine_request_redraw();
@@ -318,7 +318,7 @@ Vector3 editor_assets_place_next(EDITOR* editor, const ASSET_INFO* asset, const 
 b8 editor_assets_drop(EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before, const EDITOR_PLACE* place, Vector3 sideways) {
     ASSET_REGISTRY* registry = resource_system_registry();
     const u32 count = (u32)darray_length(editor->assets.dragged);
-    if (!registry || !editor->scene_tree || !editor->scene_undo || !count) return false;
+    if (!registry || !editor->edit.tree || !editor->edit.undo || !count) return false;
     if (!editor_assets_dragged_fits_scene(editor)) {
         ui_toast(UI_TOAST_INFO, "Scenes, models and materials can be dropped here.", 0.0f);
         return false;
@@ -328,14 +328,14 @@ b8 editor_assets_drop(EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before
     f32 way = 0.0f;
     char label[64];
     snprintf(label, sizeof(label), count == 1 ? "Drop %.40s" : "Drop Assets", editor_assets_name(editor->assets.dragged[0]));
-    yundo_group_begin(editor->undo_journal, label);
+    yundo_group_begin(editor->edit.journal, label);
     for (u32 i = 0; i < count; ++i) {
         ASSET_INFO info;
         if (!asset_registry_find(registry, editor->assets.dragged[i], "", &info)) continue;
         if (info.type == ASSET_TYPE_MATERIAL) {
             const ENTITY_HANDLE entity = place ? place->entity : parent;
-            if (!editor_materials_set(editor, entity, place ? place->slot : YNAME_NONE, info.id)) continue;
-            editor_selection_set(editor, entity);
+            if (!edit_materials_set(&editor->edit, entity, place ? place->slot : YNAME_NONE, info.id)) continue;
+            edit_selection_set(&editor->edit, entity);
             has_any = true;
             continue;
         }
@@ -345,7 +345,7 @@ b8 editor_assets_drop(EDITOR* editor, ENTITY_HANDLE parent, ENTITY_HANDLE before
         snprintf(path, sizeof(path), "%s", info.path);
         has_any |= editor_scene_add_at(editor, path, parent, before, place ? &position : 0);
     }
-    yundo_group_end(editor->undo_journal);
+    yundo_group_end(editor->edit.journal);
     engine_request_redraw();
     return has_any;
 }

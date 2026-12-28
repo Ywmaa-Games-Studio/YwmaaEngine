@@ -121,8 +121,8 @@ static Vector3 matrix_axis(const Matrice4* m, u32 row) {
 }
 
 static b8 mesh_box_get(const EDITOR* editor, ENTITY_HANDLE entity, Extents3D* out_box, Matrice4* out_transform) {
-    if (!editor->viewport.render_scene || !yworld_has(editor->scene_tree->world, entity, editor->scene_tree->mesh_instance)) return false;
-    const RENDER_INSTANCE_HANDLE instance = scene_tree_render_instance_get(editor->scene_tree, entity);
+    if (!editor->viewport.render_scene || !yworld_has(editor->edit.tree->world, entity, editor->edit.tree->mesh_instance)) return false;
+    const RENDER_INSTANCE_HANDLE instance = scene_tree_render_instance_get(editor->edit.tree, entity);
     return render_scene_instance_box_get(editor->viewport.render_scene, instance, out_box, out_transform);
 }
 
@@ -137,7 +137,7 @@ static void extents_add(Extents3D* extents, b8* has_any, Vector3 point) {
 
 // An entity and everything below it. What has no mesh counts as a point.
 static void extents_add_entity(const EDITOR* editor, ENTITY_HANDLE root, b8 only_meshes, Extents3D* extents, b8* has_any) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
         Extents3D box;
         Matrice4 transform;
@@ -155,11 +155,11 @@ static void extents_add_entity(const EDITOR* editor, ENTITY_HANDLE root, b8 only
 
 void panel_viewport_focus(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (!editor->scene_tree) return;
+    if (!editor->edit.tree) return;
     Extents3D extents;
     b8 has_any = false;
-    for (u32 i = 0; i < editor->selection.count; ++i) extents_add_entity(editor, editor->selection.entities[i], false, &extents, &has_any);
-    if (!has_any && entity_handle_is_valid(editor->scene_root)) extents_add_entity(editor, editor->scene_root, true, &extents, &has_any);
+    for (u32 i = 0; i < editor->edit.selection.count; ++i) extents_add_entity(editor, editor->edit.selection.entities[i], false, &extents, &has_any);
+    if (!has_any && entity_handle_is_valid(editor->edit.root)) extents_add_entity(editor, editor->edit.root, true, &extents, &has_any);
     if (!has_any) return;
     const Vector3 center = Vector3_multiply_scalar(Vector3_add(extents.min, extents.max), 0.5f);
     f32 radius = Vector3_length(Vector3_sub(extents.max, extents.min)) * 0.5f;
@@ -179,9 +179,9 @@ void panel_viewport_focus(EDITOR* editor) {
 // Where the scene's own camera is, if it has one.
 static void view_choose(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (state->has_view || !editor->scene_tree) return;
+    if (state->has_view || !editor->edit.tree) return;
     state->has_view = true;
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->camera, tree->world_transform}});
     while (yquery_next(&query)) {
         const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
@@ -278,7 +278,7 @@ typedef struct SIGN_PLACE {
 } SIGN_PLACE;
 
 static u32 signs_find(const EDITOR* editor, SIGN_PLACE out_signs[SIGNS_MAX]) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     const EDITOR_VIEW* view = &editor->viewport.view;
     const COMPONENT_ID types[SIGN_COUNT - 1] = {tree->directional_light, tree->point_light, tree->camera, tree->audio_source};
     u32 count = 0;
@@ -331,7 +331,7 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
         Color color = signs[i].color;
         const f32 brightest = YMAX(YMAX(color.r, color.g), YMAX(color.b, 0.001f));
         color = (Color){{{0.35f + 0.65f * color.r / brightest, 0.35f + 0.65f * color.g / brightest, 0.35f + 0.65f * color.b / brightest, 1.0f}}};
-        if (editor_selection_contains(editor, signs[i].entity)) color = (Color){{{selected_color.x, selected_color.y, selected_color.z, 1.0f}}};
+        if (edit_selection_contains(&editor->edit, signs[i].entity)) color = (Color){{{selected_color.x, selected_color.y, selected_color.z, 1.0f}}};
         ui_paint_circle(paint, px, py, sign * 0.72f, (Color){{{0.05f, 0.06f, 0.08f, 0.6f}}});
         ui_paint_text(paint, px - sign * 0.5f, py - sign * 0.6f, sign, color, icons[signs[i].sign]);
     }
@@ -357,11 +357,11 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
 //START Picking
 static void selection_pick(EDITOR* editor, ENTITY_HANDLE entity, b8 adds) {
     if (!entity_handle_is_valid(entity)) {
-        if (!adds) editor_selection_clear(editor);
+        if (!adds) edit_selection_clear(&editor->edit);
     } else if (adds) {
-        editor_selection_toggle(editor, entity);
+        edit_selection_toggle(&editor->edit, entity);
     } else {
-        editor_selection_set(editor, entity);
+        edit_selection_set(&editor->edit, entity);
     }
     engine_request_redraw();
 }
@@ -393,7 +393,7 @@ static void pick_finish(EDITOR* editor) {
     if (!state->pick_request || !render_view_pick_answer_get(state->pick_request, &id)) return;
     state->pick_request = 0;
     const RENDER_INSTANCE_HANDLE instance = render_scene_instance_from_pick(state->render_scene, id);
-    selection_pick(editor, scene_tree_entity_from_instance(editor->scene_tree, instance), state->pick_adds);
+    selection_pick(editor, scene_tree_entity_from_instance(editor->edit.tree, instance), state->pick_adds);
 }
 //END Picking
 
@@ -421,43 +421,43 @@ static void nudge_update(EDITOR* editor) {
 }
 
 void panel_viewport_select_all(EDITOR* editor) {
-    const SCENE_TREE* tree = editor->scene_tree;
-    if (!tree || !entity_handle_is_valid(editor->scene_root)) return;
-    editor_selection_set(editor, ENTITY_HANDLE_INVALID);
-    for (ENTITY_HANDLE entity = scene_tree_next(tree, editor->scene_root, editor->scene_root); entity_handle_is_valid(entity); entity = scene_tree_next(tree, editor->scene_root, entity)) {
-        editor_selection_add(editor, entity);
+    const SCENE_TREE* tree = editor->edit.tree;
+    if (!tree || !entity_handle_is_valid(editor->edit.root)) return;
+    edit_selection_set(&editor->edit, ENTITY_HANDLE_INVALID);
+    for (ENTITY_HANDLE entity = scene_tree_next(tree, editor->edit.root, editor->edit.root); entity_handle_is_valid(entity); entity = scene_tree_next(tree, editor->edit.root, entity)) {
+        edit_selection_add(&editor->edit, entity);
     }
     engine_request_redraw();
 }
 
 static b8 hidden_set(EDITOR* editor, ENTITY_HANDLE root, b8 is_hidden) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     b8 has_any = false;
     for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
         const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, entity, tree->mesh_instance);
         if (!mesh || mesh->is_hidden == is_hidden) continue;
-        has_any |= scene_undo_property_set(editor->scene_undo, entity, tree->mesh_instance, yname_hash("is_hidden"), &is_hidden);
+        has_any |= scene_undo_property_set(editor->edit.undo, entity, tree->mesh_instance, yname_hash("is_hidden"), &is_hidden);
     }
     return has_any;
 }
 
 b8 panel_viewport_hide_selected(EDITOR* editor) {
-    if (!editor->scene_undo || !editor->selection.count) return false;
+    if (!editor->edit.undo || !editor->edit.selection.count) return false;
     editor_edits_finish(editor);
-    if (!yundo_group_begin(editor->undo_journal, "Hide")) return false;
+    if (!yundo_group_begin(editor->edit.journal, "Hide")) return false;
     b8 has_any = false;
-    for (u32 i = 0; i < editor->selection.count; ++i) has_any |= hidden_set(editor, editor->selection.entities[i], true);
-    yundo_group_end(editor->undo_journal);
+    for (u32 i = 0; i < editor->edit.selection.count; ++i) has_any |= hidden_set(editor, editor->edit.selection.entities[i], true);
+    yundo_group_end(editor->edit.journal);
     engine_request_redraw();
     return has_any;
 }
 
 b8 panel_viewport_show_all(EDITOR* editor) {
-    if (!editor->scene_undo || !entity_handle_is_valid(editor->scene_root)) return false;
+    if (!editor->edit.undo || !entity_handle_is_valid(editor->edit.root)) return false;
     editor_edits_finish(editor);
-    if (!yundo_group_begin(editor->undo_journal, "Show All")) return false;
-    const b8 has_any = hidden_set(editor, editor->scene_root, false);
-    yundo_group_end(editor->undo_journal);
+    if (!yundo_group_begin(editor->edit.journal, "Show All")) return false;
+    const b8 has_any = hidden_set(editor, editor->edit.root, false);
+    yundo_group_end(editor->edit.journal);
     engine_request_redraw();
     return has_any;
 }
@@ -465,18 +465,18 @@ b8 panel_viewport_show_all(EDITOR* editor) {
 b8 panel_viewport_reset(EDITOR* editor, E_EDITOR_TOOL tool) {
     static const char* const labels[EDITOR_TOOL_COUNT] = {"", "Reset Position", "Reset Rotation", "Reset Scale"};
     static const char* const names[EDITOR_TOOL_COUNT] = {"", "position", "rotation", "scale"};
-    const SCENE_TREE* tree = editor->scene_tree;
-    if (!editor->scene_undo || !editor->selection.count || tool == EDITOR_TOOL_SELECT) return false;
+    const SCENE_TREE* tree = editor->edit.tree;
+    if (!editor->edit.undo || !editor->edit.selection.count || tool == EDITOR_TOOL_SELECT) return false;
     editor_edits_finish(editor);
     const TRANSFORM_COMP none = TRANSFORM_COMP_DEFAULT;
     const void* const values[EDITOR_TOOL_COUNT] = {0, &none.position, &none.rotation, &none.scale};
-    if (!yundo_group_begin(editor->undo_journal, labels[tool])) return false;
+    if (!yundo_group_begin(editor->edit.journal, labels[tool])) return false;
     b8 has_any = false;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        if (!yworld_has(tree->world, editor->selection.entities[i], tree->transform)) continue;
-        has_any |= scene_undo_property_set(editor->scene_undo, editor->selection.entities[i], tree->transform, yname_hash(names[tool]), values[tool]);
+    for (u32 i = 0; i < editor->edit.selection.count; ++i) {
+        if (!yworld_has(tree->world, editor->edit.selection.entities[i], tree->transform)) continue;
+        has_any |= scene_undo_property_set(editor->edit.undo, editor->edit.selection.entities[i], tree->transform, yname_hash(names[tool]), values[tool]);
     }
-    yundo_group_end(editor->undo_journal);
+    yundo_group_end(editor->edit.journal);
     engine_request_redraw();
     return has_any;
 }
@@ -512,7 +512,7 @@ static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
         return;
     }
     if (input_is_key_just_pressed(KEY_A) && !is_shift) {
-        if (is_alt) editor_selection_set(editor, ENTITY_HANDLE_INVALID);
+        if (is_alt) edit_selection_set(&editor->edit, ENTITY_HANDLE_INVALID);
         else panel_viewport_select_all(editor);
     }
     if (input_is_key_just_pressed(KEY_H) && !is_shift) {
@@ -520,17 +520,17 @@ static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
         else panel_viewport_hide_selected(editor);
     }
     if (is_alt) return;
-    if (input_is_key_just_pressed(KEY_X) && !is_shift && editor->selection.count) editor_selection_delete(editor);
-    if (input_is_key_just_pressed(KEY_D) && is_shift && editor->undo_journal && editor->selection.count) {
+    if (input_is_key_just_pressed(KEY_X) && !is_shift && editor->edit.selection.count) edit_selection_delete(&editor->edit);
+    if (input_is_key_just_pressed(KEY_D) && is_shift && editor->edit.journal && editor->edit.selection.count) {
         // The copy and its move are one step. If the move is taken back, the copy stays where the first one is.
         editor_edits_finish(editor);
-        if (!yundo_group_begin(editor->undo_journal, "Duplicate")) return;
+        if (!yundo_group_begin(editor->edit.journal, "Duplicate")) return;
         editor->assets.is_active = false;  // the entities, not a file that was clicked last
         if (!editor_duplicate(editor)) {
-            yundo_group_end(editor->undo_journal);
+            yundo_group_end(editor->edit.journal);
             return;
         }
-        if (editor->owns_scene) scene_tree_update(editor->scene_tree);  // the copies have no place in the world yet
+        if (editor->edit.is_document) scene_tree_update(editor->edit.tree);  // the copies have no place in the world yet
         quick_begin(editor, focus, EDITOR_TOOL_MOVE, pointer, true);
     }
 }
@@ -621,11 +621,11 @@ static void drop_update(EDITOR* editor, const UI_BOX* box, Vector2 point) {
     const b8 is_material = editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &info);
     const b8 snaps = editor->gizmo.is_snapping != control_is_held() && !is_material;
     EDITOR_PLACE place = editor_place_find(editor, view, point, snaps);
-    place.slot = shift_is_held() ? YNAME_NONE : editor_materials_slot_at(editor, &place);
+    place.slot = shift_is_held() ? YNAME_NONE : editor_place_slot(editor, &place);
     Vector3 sideways = {{{view->right.x, 0.0f, view->right.z}}};
     sideways = Vector3_length_squared(sideways) > 1e-6f ? Vector3_normalized(sideways) : (Vector3){{{1.0f, 0.0f, 0.0f}}};
     if (is_dropped) {
-        editor_assets_drop(editor, editor->scene_root, ENTITY_HANDLE_INVALID, &place, sideways);
+        editor_assets_drop(editor, editor->edit.root, ENTITY_HANDLE_INVALID, &place, sideways);
         editor_place_models_free(editor);
         return;
     }
@@ -649,7 +649,7 @@ static void place_draw(const EDITOR* editor) {
 
 void panel_viewport_game_drop_update(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (!state->is_shown || !editor->scene_tree) return;
+    if (!state->is_shown || !editor->edit.tree) return;
     const f32 left = editor_game_panel_width(editor);
     const UI_RECT window = ui_box_root()->rect;
     // Only its place counts.
@@ -743,7 +743,7 @@ static void camera_input_update(PANEL_VIEWPORT_STATE* state, const UI_BOX* box, 
 
 void panel_viewport_build(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (!editor->scene_tree) {
+    if (!editor->edit.tree) {
         ui_paragraph("No scene is open.");
         return;
     }
@@ -820,7 +820,7 @@ void panel_viewport_quick_cover_build(EDITOR* editor) {
 void panel_viewport_game_build(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     PLATFORM_WINDOW_INFO window;
-    if (!editor->scene_tree || !state->game_camera || !state->render_scene || !platform_window_info_get(platform_window_main_get(), &window) || !window.width || !window.height) return;
+    if (!editor->edit.tree || !state->game_camera || !state->render_scene || !platform_window_info_get(platform_window_main_get(), &window) || !window.width || !window.height) return;
     pick_finish(editor);
     state->ui_scale = ui_system_scale_get();
     state->view = editor_view_create(state->game_camera, (Vector2){{{(f32)window.width, (f32)window.height}}});
@@ -903,7 +903,7 @@ static void camera_lines_draw(const Matrice4* m, const CAMERA_COMP* camera, cons
 }
 
 static void selected_draw(const EDITOR* editor, ENTITY_HANDLE entity) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     const PANEL_VIEWPORT_STATE* state = &editor->viewport;
     // Bright where it can be seen, faint behind other things.
     Vector4 faint = selected_color;
@@ -935,12 +935,12 @@ static void selected_draw(const EDITOR* editor, ENTITY_HANDLE entity) {
 
 // What the selection and everything below it collides with: green, and areas violet.
 static void colliders_draw(EDITOR* editor) {
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     if (state->collider_lines) collider_lines_begin(state->collider_lines);
     u32 left = 500;
-    for (u32 i = 0; i < editor->selection.count && left; ++i) {
-        const ENTITY_HANDLE root = editor->selection.entities[i];
+    for (u32 i = 0; i < editor->edit.selection.count && left; ++i) {
+        const ENTITY_HANDLE root = editor->edit.selection.entities[i];
         for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity) && left; entity = scene_tree_next(tree, root, entity)) {
             if (!yworld_has(tree->world, entity, tree->collider) && !yworld_has(tree->world, entity, tree->character_controller)) continue;
             if (!state->collider_lines) state->collider_lines = collider_lines_create();
@@ -961,10 +961,10 @@ void panel_viewport_draw(EDITOR* editor) {
     const b8 is_shown = state->is_shown;
     state->is_shown = false;  // until it is built again
     if (!is_shown && editor->gizmo.is_quick) editor_gizmo_finish(editor);  // nothing would go on with it
-    if (!is_shown || !editor->scene_tree) return;
+    if (!is_shown || !editor->edit.tree) return;
     if (!editor->is_embedded && !state->hides_grid) grid_draw(state);
     // More would only be a tangle, and debug lines have a limit.
-    for (u32 i = 0; i < editor->selection.count && i < 200; ++i) selected_draw(editor, editor->selection.entities[i]);
+    for (u32 i = 0; i < editor->edit.selection.count && i < 200; ++i) selected_draw(editor, editor->edit.selection.entities[i]);
     colliders_draw(editor);
     editor_gizmo_draw(editor, &state->view, state->ui_scale);
     place_draw(editor);

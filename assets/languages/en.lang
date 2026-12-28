@@ -45,6 +45,7 @@ general.color_picker = Color picker
 general.inspector = Inspector
 general.memory = Memory
 general.editor = Editor mockup
+general.level_builder = Level builder
 general.panels = World panels
 general.stress = Stress test
 general.system = System

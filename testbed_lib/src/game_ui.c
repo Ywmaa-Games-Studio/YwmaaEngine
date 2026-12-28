@@ -22,6 +22,7 @@
 #include <ui/ui_draw.h>
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
+#include "game_editor.h"
 #include "game_editor_mockup.h"
 #endif
 #ifdef YUI_IMGUI
@@ -513,6 +514,7 @@ static void general_tab(TESTBED_GAME_STATE* state) {
     ui_switch_key(TEXT_KEY("general.memory"), &state->memory_overlay.open);
     ui_tooltip("F9");
     ui_switch_key(TEXT_KEY("general.editor"), &state->editor_mockup.open);
+    if (ui_switch_key(TEXT_KEY("general.level_builder"), &state->level_builder.open) && state->level_builder.open) game_editor_close(state);  // Only one of them can have the scene's undo.
     ui_switch_key(TEXT_KEY("general.panels"), &state->panels.open);
     ui_switch_key(TEXT_KEY("general.stress"), &state->ui_stress_test);
     ui_grid_end();
@@ -646,6 +648,7 @@ static void windows_build(TESTBED_GAME_STATE* state) {
     if (state->editor_mockup.open) {
         game_editor_mockup_build(&state->editor_mockup);
     }
+    game_level_builder_build(&state->level_builder, state->world.is_unloading ? 0 : state->world.tree, state->world_camera);
 }
 #endif  // YUI_YWMAA
 

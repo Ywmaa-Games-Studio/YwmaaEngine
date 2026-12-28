@@ -586,3 +586,58 @@ A scale makes everything larger, also what is only read. A density makes larger 
 **Checked:** all suites with both UIs, with new tests for the numbers and for the pointer going through; pictures of the scene all the same in Release and Debug; stress runs with the overlay shown; Windows, web, Android and Quest builds. Looked at in Gem Run on Vulkan and WebGPU, in the testbed with both UIs, and in the editor with a restart. It costs about 0.1 ms per frame in the detailed mode. **Not tried:** in a browser, on Windows, the phone and the headset, and on a real screen with VSync: the virtual one allows about 40 FPS.
 
 **Afterwards, so that it can be read (2026-12-28):** the overlay always has the same lines and the same width, with a dash for what isn't known; before, lines without a value were left out, and everything below them moved. The graph's scale stays the same, and the numbers change twice a second in place of four times.
+
+## Panes for other programs (2026-12-28)
+
+A game or a tool can use the Scene Tree and the Inspector without the whole editor. **To see it:** in the testbed, load a scene (**L**), then General > Level builder. It lists only the lights of the running scene. Its Inspector has a button "Random Color" and a slider for the range, and everything can be undone.
+
+**Use:** [edit_context.h](../editor_lib/src/edit_context.h) begins with an example, and [game_level_builder.c](../testbed_lib/src/game_level_builder.c) is a complete one of about 200 lines.
+
+- **`EDIT_CONTEXT`** has what panes share: the scene, what is selected in it, undo, and what was copied. A program opens one for its scene and builds the panes that it wants. Each pane has a state of its own, so there can be two of the same.
+- **`EDIT_HOST`** says what the program around the panes can do, such as opening a scene or showing a page of Help. Without it, the panes have no buttons for that.
+- **A config for each pane**, where 0 is as in the editor:
+
+| Pane | What a program can choose |
+|---|---|
+| Scene Tree | which entities have a row, which ones the + menu makes, own menu items, buttons in a row, what can be dropped, only looking |
+| Inspector | which components and properties are shown, own fields for a property, something above, below and in a component, no Add, Remove or Help, only looking |
+
+- **Filtered out isn't hidden:** an entity without a row stays in the scene as it is. What is below it moves up in the list, but keeps its parent. Moving, copying or deleting an entity takes everything below it along, also what is filtered out. A property that isn't shown is still changed by undo.
+- **Sizes and colors** are those of the program's theme. Without a density, the sizes are those of Compact.
+
+**In the editor:** its own panes are built in the same way, and [editor_context.c](../editor_lib/src/editor_context.c) is its side of it. The Inspector no longer knows the Asset Browser.
+
+**Size** of a small program for Linux, optimized, without what is in the engine and the UI:
+
+| With | Size |
+|---|---|
+| Scene Tree | 53 KB |
+| Inspector | 74 KB |
+| both | 89 KB |
+| the whole editor | 624 KB |
+
+### How others do it
+
+| | |
+|---|---|
+| Godot | `EditorInspector` can be used in plugins of the editor, not in a game |
+| Unity | `PropertyField` and `TreeView` for windows of the editor. A game needs a UI of its own or a package from somebody else |
+| Unreal | `IDetailsView` and the outliner can be used in own programs that are built with the editor's modules, not in a finished game |
+| **Here** | in the editor, in tools and in finished games |
+
+**Known limits:**
+
+- Only as source: the program is built together with this version of the engine, because the structs can still change. It needs `ywmaa_ui`.
+- A scene has one `EDIT_CONTEXT` at a time, because it has one undo. In the testbed, F7 closes the level builder and the other way round.
+- Shortcuts are the program's own: the panes have no Ctrl+Z. The level builder shows how.
+- The level builder doesn't save the scene.
+- The Asset Browser and the Viewport still need the whole editor: [step 12](roadmap-editor.md).
+
+**Checked:**
+
+- **The editor looks as before:** none of its 48 saved pictures changed. Four new ones show the level builder and two of each pane side by side, in a dark and a light theme of a program, in Compact and in Touch.
+- **Unit tests:** 4 new ones without the editor, in [edit_context_tests.c](../test/src/editor/edit_context_tests.c): a filtered list beside a whole one, own fields and one undo step for a drag, undo of a property that isn't shown, copying into another scene, and nothing allocated while idle.
+- **By script on a virtual X11 screen:** the level builder in the testbed with undo, making and deleting a light, unloading and loading the scene, F7 and a change from Vulkan to WebGPU; in the editor creating, copying, renaming, undo and saving.
+- **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks.
+- **Builds:** Windows, web, Android, Quest, `-Dui=none` and `-Dui=imgui`.
+- **Not tried:** the level builder by a person, with real fingers, in a browser and on Windows.

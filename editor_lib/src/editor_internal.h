@@ -1,5 +1,6 @@
 #pragma once
 
+#include "edit_context.h"
 #include "editor.h"
 #include "editor_animation.h"
 #include "editor_assets.h"
@@ -7,7 +8,6 @@
 #include "editor_console.h"
 #include "editor_game_lib.h"
 #include "editor_gizmo.h"
-#include "editor_materials.h"
 #include "editor_memory_overlay.h"
 #include "editor_play.h"
 #include "editor_preview.h"
@@ -42,7 +42,6 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
-#define EDITOR_DRAG_ENTITY 0x454E5454u  // "ENTT"
 #define EDITOR_DRAG_ASSET 0x41535354u   // "ASST": files and folders, see EDITOR_ASSETS.dragged
 
 typedef enum E_EDITOR_DIALOG {
@@ -59,13 +58,6 @@ typedef struct EDITOR_SCENE_LIST {
     char** paths;  // darrays
     ASSET_ID* ids;
 } EDITOR_SCENE_LIST;
-
-typedef struct EDITOR_SELECTION {
-    ENTITY_HANDLE* entities;
-    u32 count;
-    u32 capacity;
-    ENTITY_HANDLE primary;
-} EDITOR_SELECTION;
 
 struct EDITOR {
     b8 is_embedded;
@@ -87,21 +79,15 @@ struct EDITOR {
     PROJECT project_saved;
     EDITOR_SCENE_LIST scenes;
 
-    SCENE_TREE* scene_tree;
-    b8 owns_scene;
-    ENTITY_HANDLE scene_root;
-    YUNDO* undo_journal;
-    SCENE_UNDO* scene_undo;
-    EDITOR_SELECTION selection;
+    EDIT_CONTEXT edit;  // the open scene, its own (is_document) or that of the game around it
     EDITOR_SCENE_IO scene_io;
     EDITOR_GAME_LIB game_lib;
     EDITOR_PLAY play;
     EDITOR_ASSETS assets;
-    EDITOR_MATERIALS materials;
     EDITOR_ANIMATION animation;
     EDITOR_PREVIEW preview;
     SCENE_SURROUNDINGS surroundings;  // only for a scene of its own, not in a game
-    EDITOR_CLIPBOARD clipboard;
+    char** copied_files;  // darray, see editor_clipboard.h
     char title[VFS_PATH_MAX];  // the window's, as it is shown
 
     UI_DOCK_SPACE dock;
@@ -144,35 +130,19 @@ const char* editor_scene_items_build(EDITOR* editor, E_EDITOR_DIALOG dialog);
 void editor_scenes_find(EDITOR* editor);
 void editor_scenes_clear(EDITOR* editor);
 
-// Selection helpers.
-void editor_selection_clear(EDITOR* editor);
-void editor_selection_set(EDITOR* editor, ENTITY_HANDLE entity);
-void editor_selection_add(EDITOR* editor, ENTITY_HANDLE entity);
-void editor_selection_toggle(EDITOR* editor, ENTITY_HANDLE entity);
-b8 editor_selection_contains(const EDITOR* editor, ENTITY_HANDLE entity);
-void editor_selection_prune(EDITOR* editor);
-void editor_selection_remap(EDITOR* editor);
-void editor_selection_destroy(EDITOR* editor);
-
 /** @brief Whether keys go to a text field. */
 b8 editor_is_typing(void);
 /** @brief How much of a game's window the editor covers on the left, in UI units. */
 f32 editor_game_panel_width(const EDITOR* editor);
 
-
-// Undo/redo & shared scene actions.
 b8 editor_undo(EDITOR* editor);
 b8 editor_redo(EDITOR* editor);
-void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, char* out_buf, u32 capacity);
-void editor_selection_delete(EDITOR* editor);
-void editor_selection_rename_begin(EDITOR* editor);
-/** @brief Everything as in the scene that the entity comes from, with undo. */
-b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root);
 
-static inline u64 editor_pack_entity(ENTITY_HANDLE entity) {
-    return ((u64)entity.generation << 32) | (u64)entity.index;
-}
-
-static inline ENTITY_HANDLE editor_unpack_entity(u64 packed) {
-    return (ENTITY_HANDLE){.index = (u32)(packed & 0xFFFFFFFFu), .generation = (u32)(packed >> 32)};
-}
+//START The panes for the scene, with what only the editor has (editor_context.c)
+/** @brief What its EDIT_CONTEXT can ask for. */
+void editor_context_init(EDITOR* editor);
+void editor_scene_tree_pane_build(EDITOR* editor);
+/** @brief The Inspector, of the asset or the entities that were chosen last. */
+void editor_inspector_pane_build(EDITOR* editor);
+void editor_inspector_popups_build(EDITOR* editor);
+//END The panes for the scene

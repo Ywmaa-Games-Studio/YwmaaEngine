@@ -48,7 +48,7 @@ static void edit_remove(PANEL_ASSET_INSPECTOR_STATE* state, u32 index) {
 }
 
 void panel_asset_inspector_init(PANEL_ASSET_INSPECTOR_STATE* state) {
-    *state = (PANEL_ASSET_INSPECTOR_STATE){.edits = darray_create(ASSET_EDIT), .choices = darray_create(ASSET_CHOICES), .shows_parts = false, .shows_users = true, .shows_animations = true};
+    *state = (PANEL_ASSET_INSPECTOR_STATE){.edits = darray_create(ASSET_EDIT), .shows_parts = false, .shows_users = true, .shows_animations = true};
 }
 
 void panel_asset_inspector_reset(PANEL_ASSET_INSPECTOR_STATE* state) {
@@ -61,11 +61,6 @@ void panel_asset_inspector_destroy(PANEL_ASSET_INSPECTOR_STATE* state) {
     if (!state->edits) return;
     panel_asset_inspector_reset(state);
     darray_destroy(state->edits);
-    for (u32 i = 0; i < darray_length(state->choices); ++i) {
-        darray_destroy(state->choices[i].names);
-        darray_destroy(state->choices[i].ids);
-    }
-    darray_destroy(state->choices);
     *state = (PANEL_ASSET_INSPECTOR_STATE){0};
 }
 
@@ -317,98 +312,6 @@ b8 panel_asset_inspector_import(EDITOR* editor) {
 }
 //END Edits
 
-//START Slots
-static const ASSET_CHOICES* choices_get(PANEL_ASSET_INSPECTOR_STATE* state, const ASSET_SLOT* slot) {
-    ASSET_REGISTRY* registry = resource_system_registry();
-    const u64 revision = registry ? asset_registry_revision_get(registry) : 0;
-    ASSET_CHOICES* found = 0;
-    for (u32 i = 0; i < darray_length(state->choices); ++i) {
-        ASSET_CHOICES* choices = &state->choices[i];
-        if (choices->type == slot->type && choices->has_box == slot->has_box && strcmp(choices->none, slot->none) == 0) found = choices;
-    }
-    if (found && found->revision == revision) return found;
-    if (!found) {
-        ASSET_CHOICES choices = {.type = slot->type, .has_box = slot->has_box, .none = slot->none, .names = darray_create(const char*), .ids = darray_create(ASSET_ID)};
-        darray_push(state->choices, choices);
-        found = &state->choices[darray_length(state->choices) - 1];
-    }
-    // The registry's texts stay as long as its revision does.
-    found->revision = revision;
-    darray_clear(found->names);
-    darray_clear(found->ids);
-    ASSET_ID id = ASSET_ID_NONE;
-    darray_push(found->names, slot->none);
-    darray_push(found->ids, id);
-    if (slot->has_box) {
-        const char* name = "(Builtin Box)";
-        id = SCENE_BOX_MESH;
-        darray_push(found->names, name);
-        darray_push(found->ids, id);
-    }
-    const u32 count = registry ? asset_registry_count(registry) : 0;
-    for (u32 i = 0; i < count; ++i) {
-        ASSET_INFO info;
-        // Files, not what is in them.
-        if (!asset_registry_at(registry, i, &info) || info.key[0] || (slot->type != ASSET_TYPE_NONE && info.type != slot->type)) continue;
-        darray_push(found->names, info.path);
-        darray_push(found->ids, info.id);
-    }
-    return found;
-}
-
-b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id) {
-    const ASSET_CHOICES* choices = choices_get(&editor->asset_inspector, slot);
-    const UI_THEME* theme = ui_theme_get();
-    const u32 count = (u32)darray_length(choices->names);
-    i32 selected = -1;
-    for (u32 i = 0; !slot->is_mixed && i < count && selected < 0; ++i) if (asset_id_equal(choices->ids[i], *id)) selected = (i32)i;
-    const b8 is_missing = selected < 0 && !slot->is_mixed;
-    b8 is_changed = false;
-    UI_BOX* row = ui_row_begin(slot->key);
-    row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.gap = editor_sizes()->gap_small;
-    row->layout.cross_align = UI_ALIGN_CENTER;
-    if (ui_combo("##asset", &selected, choices->names, count) && selected >= 0 && selected < (i32)count) {
-        *id = choices->ids[selected];
-        is_changed = true;
-    }
-    UI_BOX* box = ui_last_box();
-    if (box) {
-        box->size[UI_AXIS_X] = UI_GROW(1);
-        box->size[UI_AXIS_X].min = editor_sizes()->font_size * 5.0f;
-        if (slot->is_readonly) box->flags |= UI_BOX_FLAG_DISABLED;
-        ui_accessible_name(slot->label);
-        if (is_missing) {
-            box->style.border_color = theme->accent;
-            box->style.border_width = 1.5f;
-            ui_tooltip("The asset that was here is missing.");
-        }
-        ASSET_INFO info;
-        if (!slot->is_readonly && ui_drop_target_is_over(box, EDITOR_DRAG_ASSET) && editor_assets_dragged_find(editor, slot->type, &info)) {
-            box->style.border_color = theme->accent;
-            box->style.border_width = 2.0f;
-            if (entity_handle_is_valid(slot->shown_on)) editor_preview_material(editor, slot->shown_on, slot->shown_slot, info.id);
-        }
-        u64 dropped;
-        if (!slot->is_readonly && ui_drop_target(box, EDITOR_DRAG_ASSET, &dropped)) {
-            if (editor_assets_dragged_find(editor, slot->type, &info)) {
-                *id = info.id;
-                is_changed = true;
-            } else {
-                char text[96];
-                snprintf(text, sizeof(text), "This is for an asset of another kind: %s.", asset_type_name(slot->type));
-                ui_toast(UI_TOAST_INFO, text, 0.0f);
-            }
-        }
-    }
-    if (selected >= 0 && asset_id_is_valid(choices->ids[selected]) && !asset_id_equal(choices->ids[selected], SCENE_BOX_MESH)) {
-        if (editor_icon_button("##slot_show", UI_ICON_SEARCH, "Show it in the Asset Browser")) panel_asset_browser_show(editor, choices->names[selected]);
-    }
-    ui_row_end();
-    return is_changed && !slot->is_readonly;
-}
-//END Slots
-
 //START Building
 
 static void form_begin(const char* label) {
@@ -494,7 +397,7 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         ui_tooltip(part->key + 4);
         ASSET_ID id = material_get(state, part->key);
         const b8 is_own = !asset_id_is_valid(id);
-        b8 is_new = editor_asset_slot_build(editor, &(ASSET_SLOT){.key = "##slot", .label = part->key + 4, .type = ASSET_TYPE_MATERIAL, .none = "(From the Model)", .is_readonly = is_readonly}, &id);
+        b8 is_new = edit_asset_field_build(&editor->edit, &(ASSET_SLOT){.key = "##slot", .label = part->key + 4, .type = ASSET_TYPE_MATERIAL, .none = "(From the Model)", .is_readonly = is_readonly}, &id);
         if (default_button(!is_readonly && !is_own, "##default")) {
             id = ASSET_ID_NONE;
             is_new = true;
@@ -532,7 +435,7 @@ static b8 event_build(EDITOR* editor, ANIMATION_EVENT* event, b8 is_readonly, b8
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.gap = sizes->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
-    is_changed |= editor_asset_slot_build(editor, &(ASSET_SLOT){.key = "##sound", .label = "Sound", .type = ASSET_TYPE_AUDIO, .none = "(No Sound)", .is_readonly = is_readonly}, &event->sound);
+    is_changed |= edit_asset_field_build(&editor->edit, &(ASSET_SLOT){.key = "##sound", .label = "Sound", .type = ASSET_TYPE_AUDIO, .none = "(No Sound)", .is_readonly = is_readonly}, &event->sound);
     if (asset_id_is_valid(event->sound)) {
         is_changed |= ui_number_input("##volume", &event->volume, 0.0f, 100.0f, 0.01f);
         if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;

@@ -82,7 +82,7 @@ void editor_scene_files_update(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (editor->is_embedded) return;
     if (io->path[0]) file_add(io->path, io);
-    if (editor->scene_tree) scene_file_used_visit(editor->scene_tree, file_add, io);
+    if (editor->edit.tree) scene_file_used_visit(editor->edit.tree, file_add, io);
 }
 
 static void file_accept(EDITOR* editor, const char* path) {
@@ -176,8 +176,8 @@ static void registry_update(EDITOR* editor, const char* path) {
 
 //START State
 b8 editor_scene_is_unsaved(const EDITOR* editor) {
-    if (editor->is_embedded || !editor->owns_scene || !editor->undo_journal) return false;
-    return editor->scene_io.is_touched || !yundo_is_saved(editor->undo_journal);
+    if (editor->is_embedded || !editor->edit.is_document || !editor->edit.journal) return false;
+    return editor->scene_io.is_touched || !yundo_is_saved(editor->edit.journal);
 }
 
 const char* editor_scene_name(const EDITOR* editor) {
@@ -186,16 +186,16 @@ const char* editor_scene_name(const EDITOR* editor) {
 
 void editor_edits_finish(EDITOR* editor) {
     editor_gizmo_finish(editor);
-    if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+    if (editor->edit.journal) panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
 }
 
 char* editor_scene_text(EDITOR* editor, u64* out_length) {
     *out_length = 0;
-    return editor->scene_tree && entity_handle_is_valid(editor->scene_root) ? scene_file_write(editor->scene_tree, editor->scene_root, out_length) : 0;
+    return editor->edit.tree && entity_handle_is_valid(editor->edit.root) ? scene_file_write(editor->edit.tree, editor->edit.root, out_length) : 0;
 }
 
 b8 editor_scene_can_be_saved(EDITOR* editor) {
-    if (!editor->owns_scene) return true;
+    if (!editor->edit.is_document) return true;
     u64 length = 0;
     char* text = editor_scene_text(editor, &length);
     if (text) yfree(text);
@@ -227,23 +227,23 @@ typedef struct KEPT_STATE {
 
 static KEPT_STATE state_keep(EDITOR* editor) {
     const PANEL_SCENE_TREE_STATE* panel = &editor->scene_tree_panel;
-    KEPT_STATE kept = {.selected = editor->selection.count, .collapsed = panel->collapsed_count};
+    KEPT_STATE kept = {.selected = editor->edit.selection.count, .collapsed = panel->collapsed_count};
     kept.keys = yallocate_aligned(sizeof(u64) * (kept.selected + kept.collapsed + 1), 8, MEMORY_TAG_GAME);
-    for (u32 i = 0; i < kept.selected; ++i) kept.keys[i] = scene_file_key_get(editor->scene_tree, editor->scene_root, editor->selection.entities[i]);
-    for (u32 i = 0; i < kept.collapsed; ++i) kept.keys[kept.selected + i] = scene_file_key_get(editor->scene_tree, editor->scene_root, panel->collapsed[i]);
-    kept.primary = scene_file_key_get(editor->scene_tree, editor->scene_root, editor->selection.primary);
+    for (u32 i = 0; i < kept.selected; ++i) kept.keys[i] = scene_file_key_get(editor->edit.tree, editor->edit.root, editor->edit.selection.entities[i]);
+    for (u32 i = 0; i < kept.collapsed; ++i) kept.keys[kept.selected + i] = scene_file_key_get(editor->edit.tree, editor->edit.root, panel->collapsed[i]);
+    kept.primary = scene_file_key_get(editor->edit.tree, editor->edit.root, editor->edit.selection.primary);
     if (editor->viewport.has_view) panel_viewport_view_write(editor, kept.view);
     return kept;
 }
 
 static void state_restore(EDITOR* editor, KEPT_STATE* kept) {
-    for (u32 i = 0; i < kept->selected; ++i) editor_selection_add(editor, scene_file_key_find(editor->scene_tree, editor->scene_root, kept->keys[i]));
-    const ENTITY_HANDLE primary = scene_file_key_find(editor->scene_tree, editor->scene_root, kept->primary);
-    if (entity_handle_is_valid(primary)) editor->selection.primary = primary;
+    for (u32 i = 0; i < kept->selected; ++i) edit_selection_add(&editor->edit, scene_file_key_find(editor->edit.tree, editor->edit.root, kept->keys[i]));
+    const ENTITY_HANDLE primary = scene_file_key_find(editor->edit.tree, editor->edit.root, kept->primary);
+    if (entity_handle_is_valid(primary)) editor->edit.selection.primary = primary;
     // It isn't a new selection: folds and scrolling stay.
-    if (kept->selected > 0) editor->scene_tree_panel.shown_selection = editor->selection.primary;
+    if (kept->selected > 0) editor->scene_tree_panel.shown_selection = editor->edit.selection.primary;
     for (u32 i = 0; i < kept->collapsed; ++i) {
-        const ENTITY_HANDLE entity = scene_file_key_find(editor->scene_tree, editor->scene_root, kept->keys[kept->selected + i]);
+        const ENTITY_HANDLE entity = scene_file_key_find(editor->edit.tree, editor->edit.root, kept->keys[kept->selected + i]);
         if (entity_handle_is_valid(entity)) panel_scene_tree_collapse(&editor->scene_tree_panel, entity);
     }
     if (kept->view[0]) panel_viewport_view_read(editor, kept->view);
@@ -273,18 +273,18 @@ static b8 scene_replace(EDITOR* editor, KIND kind, const char* path, const char*
         if (tree) scene_tree_destroy(tree);  // with its SCENE_UNDO
         if (journal) yundo_destroy(journal);
         // The library may keep the numbers of its types, and has to know those of the scene that stays.
-        if (editor->owns_scene && editor->scene_tree) editor_game_lib_types_register(editor, editor->scene_tree);
+        if (editor->edit.is_document && editor->edit.tree) editor_game_lib_types_register(editor, editor->edit.tree);
         return false;
     }
     KEPT_STATE kept = {0};
-    keeps_state = keeps_state && editor->scene_tree && entity_handle_is_valid(editor->scene_root);
+    keeps_state = keeps_state && editor->edit.tree && entity_handle_is_valid(editor->edit.root);
     if (keeps_state) kept = state_keep(editor);
     editor_scene_close(editor);
-    editor->scene_tree = tree;
-    editor->owns_scene = true;
-    editor->undo_journal = journal;
-    editor->scene_undo = undo;
-    editor->scene_root = root;
+    editor->edit.tree = tree;
+    editor->edit.is_document = true;
+    editor->edit.journal = journal;
+    editor->edit.undo = undo;
+    editor->edit.root = root;
     // Closing the old one asked for an empty view.
     if (editor->viewport.render_scene) render_scene_world_loaded_set(editor->viewport.render_scene);
     scene_tree_update(tree);
@@ -334,7 +334,7 @@ b8 editor_scene_inherit(EDITOR* editor, const char* path) {
 
 b8 editor_scene_reload(EDITOR* editor, b8 from_file) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
-    if (!editor->scene_tree || !editor->owns_scene) return false;
+    if (!editor->edit.tree || !editor->edit.is_document) return false;
     editor_edits_finish(editor);
     editor_error_begin(editor);
     from_file = from_file && io->path[0];
@@ -361,25 +361,25 @@ static b8 disk_is_other(const EDITOR_SCENE_IO* io) {
 
 b8 editor_scene_save_as(EDITOR* editor, const char* wanted_path) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
-    if (editor->is_embedded || !editor->owns_scene || !editor->scene_tree) return false;
+    if (editor->is_embedded || !editor->edit.is_document || !editor->edit.tree) return false;
     editor_edits_finish(editor);
     editor_error_begin(editor);
     char path[VFS_PATH_MAX];
-    const u64 length = strlen(wanted_path), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
-    const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDITOR_SCENE_ENDING) == 0;
-    snprintf(path, sizeof(path), "%s%s", wanted_path, has_ending ? "" : EDITOR_SCENE_ENDING);
+    const u64 length = strlen(wanted_path), ending = sizeof(EDIT_SCENE_ENDING) - 1;
+    const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDIT_SCENE_ENDING) == 0;
+    snprintf(path, sizeof(path), "%s%s", wanted_path, has_ending ? "" : EDIT_SCENE_ENDING);
 
-    SCENE_TREE* tree = editor->scene_tree;
+    SCENE_TREE* tree = editor->edit.tree;
     const b8 is_elsewhere = !strings_equal(path, io->path);
-    const ASSET_ID id = scene_file_id_get(tree, editor->scene_root);
+    const ASSET_ID id = scene_file_id_get(tree, editor->edit.root);
     if (is_elsewhere) {
         // Two files can't have the same ID. Who refers to a file that is replaced gets this scene.
         ASSET_INFO info;
         const b8 is_known = resource_system_registry() && asset_registry_find(resource_system_registry(), path, "", &info);
-        scene_file_id_set(tree, editor->scene_root, is_known ? info.id : ASSET_ID_NONE);
+        scene_file_id_set(tree, editor->edit.root, is_known ? info.id : ASSET_ID_NONE);
     }
-    if (!scene_file_save(tree, editor->scene_root, path, 0)) {
-        if (is_elsewhere) scene_file_id_set(tree, editor->scene_root, id);
+    if (!scene_file_save(tree, editor->edit.root, path, 0)) {
+        if (is_elsewhere) scene_file_id_set(tree, editor->edit.root, id);
         char what[VFS_PATH_MAX + 64];
         snprintf(what, sizeof(what), "'%s' wasn't saved, and the file is as it was.", file_name(path));
         return editor_error_end(editor, what);
@@ -387,7 +387,7 @@ b8 editor_scene_save_as(EDITOR* editor, const char* wanted_path) {
     snprintf(io->path, sizeof(io->path), "%s", path);
     io->is_touched = false;
     io->hash = file_hash(path);
-    yundo_saved_set(editor->undo_journal);
+    yundo_saved_set(editor->edit.journal);
     registry_update(editor, path);
     editor_scene_files_update(editor);
     file_accept(editor, path);
@@ -411,11 +411,11 @@ b8 editor_scene_add(EDITOR* editor, const char* path, ENTITY_HANDLE parent) {
 }
 
 b8 editor_scene_add_at(EDITOR* editor, const char* path, ENTITY_HANDLE parent, ENTITY_HANDLE before, const Vector3* position) {
-    if (!editor->scene_tree || !editor->scene_undo) return false;
+    if (!editor->edit.tree || !editor->edit.undo) return false;
     editor_edits_finish(editor);
     editor_error_begin(editor);
-    SCENE_TREE* tree = editor->scene_tree;
-    if (!yworld_is_alive(tree->world, parent)) parent = editor->scene_root;
+    SCENE_TREE* tree = editor->edit.tree;
+    if (!yworld_is_alive(tree->world, parent)) parent = editor->edit.root;
     const ENTITY_HANDLE added = scene_file_load(tree, path, parent);
     if (!entity_handle_is_valid(added)) return editor_error_end(editor, "The scene couldn't be added.");
     if (!editor_scene_can_be_saved(editor)) {
@@ -429,25 +429,25 @@ b8 editor_scene_add_at(EDITOR* editor, const char* path, ENTITY_HANDLE parent, E
     }
     char label[64];
     snprintf(label, sizeof(label), "Add %.50s", file_name(path));
-    yundo_group_begin(editor->undo_journal, label);
-    scene_undo_spawned(editor->scene_undo, added);
-    if (yworld_is_alive(tree->world, before) && yworld_is_alive(tree->world, parent)) scene_undo_parent_set_before(editor->scene_undo, added, parent, before);
-    yundo_group_end(editor->undo_journal);
-    editor_selection_set(editor, added);
+    yundo_group_begin(editor->edit.journal, label);
+    scene_undo_spawned(editor->edit.undo, added);
+    if (yworld_is_alive(tree->world, before) && yworld_is_alive(tree->world, parent)) scene_undo_parent_set_before(editor->edit.undo, added, parent, before);
+    yundo_group_end(editor->edit.journal);
+    edit_selection_set(&editor->edit, added);
     editor_scene_files_update(editor);
     return true;
 }
 
 b8 editor_scene_branch_save(EDITOR* editor, ENTITY_HANDLE entity, const char* wanted_path) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
-    SCENE_TREE* tree = editor->scene_tree;
-    if (!tree || editor->is_embedded || !yworld_is_alive(tree->world, entity) || entity_handle_equals(entity, editor->scene_root)) return false;
+    SCENE_TREE* tree = editor->edit.tree;
+    if (!tree || editor->is_embedded || !yworld_is_alive(tree->world, entity) || entity_handle_equals(entity, editor->edit.root)) return false;
     editor_edits_finish(editor);
     editor_error_begin(editor);
     char path[VFS_PATH_MAX];
-    const u64 length = strlen(wanted_path), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
-    const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDITOR_SCENE_ENDING) == 0;
-    snprintf(path, sizeof(path), "%s%s", wanted_path, has_ending ? "" : EDITOR_SCENE_ENDING);
+    const u64 length = strlen(wanted_path), ending = sizeof(EDIT_SCENE_ENDING) - 1;
+    const b8 has_ending = length > ending && strcmp(wanted_path + length - ending, EDIT_SCENE_ENDING) == 0;
+    snprintf(path, sizeof(path), "%s%s", wanted_path, has_ending ? "" : EDIT_SCENE_ENDING);
     if (strings_equal(path, io->path)) {
         PRINT_ERROR("'%s' is the scene that is open.", path);
         return editor_error_end(editor, "The entity wasn't saved.");
@@ -563,7 +563,7 @@ static void request_update(EDITOR* editor) {
         editor_edits_finish(editor);
         if (editor_scene_is_unsaved(editor)) io->is_asking = true;
         else request_do(editor);
-    } else if (!editor->owns_scene) {
+    } else if (!editor->edit.is_document) {
         request_clear(io);
     } else if (io->request == EDITOR_REQUEST_PLAY && !io->path[0]) {
         request_do(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
@@ -599,7 +599,7 @@ static void file_changes_take(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (!io->has_file_changes || io->is_asking || io->is_asking_disk || io->waits_for_dialog || io->request) return;
     // Not under the hands of somebody.
-    if (editor_gizmo_is_dragging(&editor->gizmo) || editor->inspector_panel.active_edit_box || editor->inspector_panel.text_edit_dirty) {
+    if (editor_gizmo_is_dragging(&editor->gizmo) || editor->edit.drag_box || editor->inspector_panel.text_edit_dirty) {
         engine_request_redraw();
         return;
     }

@@ -99,6 +99,8 @@ EDITOR_PLACE editor_place_find(struct EDITOR* editor, const struct EDITOR_VIEW* 
 b8 editor_place_box_get(struct EDITOR* editor, ASSET_ID model, Extents3D* out_box);
 /** @brief Where a model has to be to stand on a place and not in it. */
 Vector3 editor_place_stand(const EDITOR_PLACE* place, const Extents3D* box);
+/** @brief What a material is for that is dropped there: the part under the pointer, or YNAME_NONE if the model has only one material. */
+yname editor_place_slot(struct EDITOR* editor, const EDITOR_PLACE* place);
 void editor_place_models_free(struct EDITOR* editor);
 //END Places
 

@@ -198,7 +198,7 @@ static u8 help_pane_shows_pages(void) {
     memset(&editor, 0, sizeof(editor));
     panel_help_init(&editor.help);
     SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = 0});
-    editor.scene_tree = tree;
+    editor.edit.tree = tree;
     UI_CONTEXT ui;
     ui_context_create(&(UI_CONFIG){.measure_text = text_measure, .default_backend = UI_BACKEND_RENDERED}, &ui);
     ui_context_set_current(&ui);

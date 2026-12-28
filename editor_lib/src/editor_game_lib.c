@@ -166,7 +166,7 @@ static b8 has_handle(const YPROPERTY_DESC* property) {
 // A file only has what is different from the default. If the new library has another default, everything that didn't say
 // otherwise gets it, as if `text` had been opened with the new library. Undo stays.
 static void defaults_take(EDITOR* editor, const char* text, u64 length) {
-    SCENE_TREE* tree = editor->scene_tree;
+    SCENE_TREE* tree = editor->edit.tree;
     SCENE_TREE* fresh = scene_tree_create(0);
     if (!fresh) return;
     const ENTITY_HANDLE root = editor_game_lib_types_register(editor, fresh) ? scene_file_read(fresh, text, length, editor_scene_name(editor), ENTITY_HANDLE_INVALID) : ENTITY_HANDLE_INVALID;
@@ -179,7 +179,7 @@ static void defaults_take(EDITOR* editor, const char* text, u64 length) {
         while (yquery_next(&query)) {
             for (u32 row = 0; row < query.count; ++row) {
                 const ENTITY_HANDLE entity = query.entities[row];
-                const u64 key = scene_file_key_get(tree, editor->scene_root, entity);
+                const u64 key = scene_file_key_get(tree, editor->edit.root, entity);
                 const ENTITY_HANDLE same = key ? scene_file_key_find(fresh, root, key) : ENTITY_HANDLE_INVALID;
                 const void* now = entity_handle_is_valid(same) ? yworld_get(fresh->world, same, other) : 0;
                 const void* before = yworld_get(tree->world, entity, component);
@@ -208,7 +208,7 @@ static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
     lib->loaded = *loaded;
     lib->is_loaded = loaded->library.internal_data != 0;
 
-    SCENE_TREE* tree = editor->owns_scene ? editor->scene_tree : 0;
+    SCENE_TREE* tree = editor->edit.is_document ? editor->edit.tree : 0;
     if (tree) {
         YWORLD* world = tree->world;
         editor_edits_finish(editor);
@@ -244,7 +244,8 @@ static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
         }
         if (text) yfree(text);
         if (new_text) yfree(new_text);
-        panel_inspector_on_undo(&editor->inspector_panel);
+        ++editor->edit.undo_revision;
+        panel_inspector_sync(&editor->edit, &editor->inspector_panel);
         editor->inspector_panel.color_open = false;
     }
     panel_help_project_changed(&editor->help);
@@ -262,7 +263,7 @@ b8 editor_game_lib_reload(EDITOR* editor) {
     const b8 is_again = lib->is_loaded;
     exchange(editor, &loaded);
     u32 count = 0;
-    const SCENE_TREE* tree = editor->scene_tree;
+    const SCENE_TREE* tree = editor->edit.tree;
     for (u32 i = tree ? tree->engine_component_count + 1 : 1; tree && i <= yworld_component_count(tree->world); ++i) count += !yworld_component_is_detached(tree->world, (COMPONENT_ID)i);
     message_set(lib, EDITOR_GAME_LIB_LOADED, is_again ? "Loaded again" : "Loaded");
     PRINT_INFO("The game library '%s' was loaded%s.", lib->name, is_again ? " again" : "");
@@ -386,7 +387,7 @@ void editor_game_lib_update(EDITOR* editor) {
     }
     if (!lib->has_changed) return;
     // Not under the hands of somebody.
-    if (editor_gizmo_is_dragging(&editor->gizmo) || editor->inspector_panel.active_edit_box || editor->inspector_panel.text_edit_dirty) {
+    if (editor_gizmo_is_dragging(&editor->gizmo) || editor->edit.drag_box || editor->inspector_panel.text_edit_dirty) {
         engine_request_redraw();
         return;
     }

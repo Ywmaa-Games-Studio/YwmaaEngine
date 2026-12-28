@@ -33,188 +33,26 @@
 
 static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help"};
 
-//START Selection
-void editor_selection_clear(EDITOR* editor) {
-    editor->selection.count = 0;
-    editor->selection.primary = ENTITY_HANDLE_INVALID;
-}
-
-b8 editor_selection_contains(const EDITOR* editor, ENTITY_HANDLE entity) {
-    if (!entity_handle_is_valid(entity)) return false;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        if (entity_handle_equals(editor->selection.entities[i], entity)) return true;
-    }
-    return false;
-}
-
-static b8 selection_reserve(EDITOR_SELECTION* sel, u32 needed) {
-    if (needed <= sel->capacity) return true;
-    u32 new_cap = sel->capacity ? sel->capacity * 2u : 16u;
-    while (new_cap < needed) new_cap *= 2u;
-    ENTITY_HANDLE* grown = yreallocate(sel->entities, (u64)sel->capacity * sizeof(ENTITY_HANDLE), (u64)new_cap * sizeof(ENTITY_HANDLE), MEMORY_TAG_GAME);
-    if (!grown) return false;
-    sel->entities = grown;
-    sel->capacity = new_cap;
-    return true;
-}
-
-void editor_selection_add(EDITOR* editor, ENTITY_HANDLE entity) {
-    if (!entity_handle_is_valid(entity) || !editor->scene_tree || !yworld_is_alive(editor->scene_tree->world, entity)) return;
-    if (editor_selection_contains(editor, entity)) {
-        editor->selection.primary = entity;
-        return;
-    }
-    if (!selection_reserve(&editor->selection, editor->selection.count + 1u)) return;
-    editor->selection.entities[editor->selection.count++] = entity;
-    editor->selection.primary = entity;
-}
-
-void editor_selection_set(EDITOR* editor, ENTITY_HANDLE entity) {
-    editor_selection_clear(editor);
-    editor->assets.is_active = false;  // the Inspector shows what was chosen last
-    if (entity_handle_is_valid(entity)) editor_selection_add(editor, entity);
-}
-
-void editor_selection_toggle(EDITOR* editor, ENTITY_HANDLE entity) {
-    if (!entity_handle_is_valid(entity)) return;
-    editor->assets.is_active = false;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        if (!entity_handle_equals(editor->selection.entities[i], entity)) continue;
-        for (u32 j = i + 1u; j < editor->selection.count; ++j) editor->selection.entities[j - 1u] = editor->selection.entities[j];
-        editor->selection.count--;
-        if (entity_handle_equals(editor->selection.primary, entity)) {
-            editor->selection.primary = editor->selection.count ? editor->selection.entities[editor->selection.count - 1u] : ENTITY_HANDLE_INVALID;
-        }
-        return;
-    }
-    editor_selection_add(editor, entity);
-}
-
-void editor_selection_prune(EDITOR* editor) {
-    if (!editor->scene_tree) {
-        editor_selection_clear(editor);
-        return;
-    }
-    YWORLD* world = editor->scene_tree->world;
-    u32 out = 0;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        if (yworld_is_alive(world, editor->selection.entities[i])) editor->selection.entities[out++] = editor->selection.entities[i];
-    }
-    editor->selection.count = out;
-    if (!yworld_is_alive(world, editor->selection.primary)) {
-        editor->selection.primary = out ? editor->selection.entities[out - 1u] : ENTITY_HANDLE_INVALID;
-    }
-}
-
-void editor_selection_remap(EDITOR* editor) {
-    if (!editor->scene_undo || !editor->scene_tree) {
-        editor_selection_clear(editor);
-        return;
-    }
-    u32 out = 0;
-    for (u32 i = 0; i < editor->selection.count; ++i) {
-        ENTITY_HANDLE now = scene_undo_entity_now(editor->scene_undo, editor->selection.entities[i]);
-        if (!entity_handle_is_valid(now)) continue;
-        b8 dup = false;
-        for (u32 j = 0; j < out; ++j) {
-            if (entity_handle_equals(editor->selection.entities[j], now)) {
-                dup = true;
-                break;
-            }
-        }
-        if (!dup) editor->selection.entities[out++] = now;
-    }
-    editor->selection.count = out;
-    if (entity_handle_is_valid(editor->selection.primary)) {
-        editor->selection.primary = scene_undo_entity_now(editor->scene_undo, editor->selection.primary);
-    }
-    if (!entity_handle_is_valid(editor->selection.primary)) {
-        editor->selection.primary = out ? editor->selection.entities[out - 1u] : ENTITY_HANDLE_INVALID;
-    }
-}
-
-void editor_selection_destroy(EDITOR* editor) {
-    if (editor->selection.entities) yfree(editor->selection.entities);
-    editor->selection = (EDITOR_SELECTION){0};
-}
-
-void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, char* out_buf, u32 capacity) {
-    if (!out_buf || capacity == 0) return;
-    out_buf[0] = 0;
-    if (!tree || !entity_handle_is_valid(entity) || !yworld_is_alive(tree->world, entity)) return;
-    const NAME_COMP* name = yworld_get(tree->world, entity, tree->name);
-    if (name && name->name != YNAME_NONE) {
-        const char* str = yname_string(name->name);
-        if (str && str[0]) {
-            string_ncopy(out_buf, str, capacity - 1u);
-            out_buf[capacity - 1u] = 0;
-            return;
-        }
-    }
-    const char* fallback = 0;
-    if (yworld_has(tree->world, entity, tree->camera)) fallback = "Camera";
-    else if (yworld_has(tree->world, entity, tree->directional_light)) fallback = "Directional Light";
-    else if (yworld_has(tree->world, entity, tree->point_light)) fallback = "Point Light";
-    else if (yworld_has(tree->world, entity, tree->mesh_instance)) fallback = "Mesh";
-    else if (yworld_has(tree->world, entity, tree->sky)) fallback = "Sky";
-    else if (yworld_has(tree->world, entity, tree->audio_source)) fallback = "Sound";
-    else if (yworld_has(tree->world, entity, tree->picture_effect)) fallback = "Picture Effect";
-    else if (yworld_has(tree->world, entity, tree->text)) fallback = "Text";
-    else if (yworld_has(tree->world, entity, tree->area_switch)) fallback = "Area Switch";
-    if (fallback) {
-        string_ncopy(out_buf, fallback, capacity - 1u);
-        out_buf[capacity - 1u] = 0;
-    } else {
-        string_format(out_buf, "Entity %u", entity.index);
-    }
-}
-
-void editor_selection_delete(EDITOR* editor) {
-    panel_scene_tree_delete_selection(editor);
-}
-
-void editor_selection_rename_begin(EDITOR* editor) {
-    if (editor->selection.count == 1u) panel_scene_tree_rename_begin(editor, editor->selection.entities[0]);
-}
-
-b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root) {
-    editor_edits_finish(editor);
-    yundo_group_begin(editor->undo_journal, "Revert All");
-    const b8 ok = scene_undo_instance_revert(editor->scene_undo, editor->scene_root, instance_root);
-    yundo_group_end(editor->undo_journal);
-    panel_inspector_on_undo(&editor->inspector_panel);
-    editor_selection_prune(editor);
-    return ok;
-}
-//END Selection
-
 //START Scene lifecycle & undo
+// At once, not when they are built: what is folded can be asked for before that.
+static void panes_sync(EDITOR* editor) {
+    panel_scene_tree_sync(&editor->edit, &editor->scene_tree_panel);
+    panel_inspector_sync(&editor->edit, &editor->inspector_panel);
+}
+
 void editor_scene_close(EDITOR* editor) {
     editor_preview_close(editor);
     editor_animation_scene_close(editor);
     scene_surroundings_destroy(&editor->surroundings);
-    editor_clipboard_scene_forget(editor);
     panel_viewport_scene_close(editor);
-    if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
-    // Destroy SCENE_UNDO before both its journal and its SCENE_TREE (scene_tree_destroy touches tree->undo).
-    if (editor->scene_undo) {
-        scene_undo_destroy(editor->scene_undo);
-        editor->scene_undo = 0;
-    }
-    if (editor->owns_scene && editor->scene_tree) {
-        scene_tree_destroy(editor->scene_tree);
+    // Its own scene. A game's stays with the game.
+    SCENE_TREE* own = editor->edit.is_document ? editor->edit.tree : 0;
+    edit_context_close(&editor->edit);
+    if (own) {
+        scene_tree_destroy(own);
         if (editor->viewport.render_scene) render_scene_unload_world_deferred(editor->viewport.render_scene);
     }
-    editor->scene_tree = 0;
-    editor->owns_scene = false;
-    editor->scene_root = ENTITY_HANDLE_INVALID;
-    if (editor->undo_journal) {
-        yundo_destroy(editor->undo_journal);
-        editor->undo_journal = 0;
-    }
-    editor_selection_clear(editor);
-    panel_scene_tree_reset(&editor->scene_tree_panel);
-    panel_inspector_reset(&editor->inspector_panel);
+    panes_sync(editor);
 }
 
 // "" if the project has none.
@@ -244,23 +82,10 @@ static void scene_open_entry(EDITOR* editor) {
 }
 
 void editor_scene_set(EDITOR* editor, SCENE_TREE* tree) {
-    if (!editor || editor->scene_tree == tree) return;
+    if (!editor || editor->edit.tree == tree) return;
     editor_scene_close(editor);
     if (!tree) return;
-    YUNDO* journal = yundo_create(0);
-    SCENE_UNDO* undo = journal ? scene_undo_create(tree, journal) : 0;
-    if (!journal || !undo) {
-        if (undo) scene_undo_destroy(undo);
-        if (journal) yundo_destroy(journal);
-        PRINT_ERROR("Failed to attach undo journal to the scene tree.");
-        return;
-    }
-    editor->scene_tree = tree;
-    editor->owns_scene = false;
-    editor->scene_root = ENTITY_HANDLE_INVALID;
-    editor->undo_journal = journal;
-    editor->scene_undo = undo;
-    yundo_saved_set(journal);
+    edit_context_open(&editor->edit, tree, ENTITY_HANDLE_INVALID, false);
 }
 
 void editor_active_set(EDITOR* editor, b8 is_active) {
@@ -271,24 +96,14 @@ void editor_active_set(EDITOR* editor, b8 is_active) {
         editor->shortcut_shift = false;
         editor_gizmo_finish(editor);
         editor_preview_close(editor);
-        if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+        if (editor->edit.journal) panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
     }
 }
 
 static b8 undo_or_redo(EDITOR* editor, b8 is_redo) {
-    if (!editor || !editor->undo_journal || !editor->scene_undo) return false;
-    editor_gizmo_finish(editor);
-    panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
-    const b8 ok = is_redo ? yundo_redo(editor->undo_journal) : yundo_undo(editor->undo_journal);
-    if (!ok) return false;
-    if (entity_handle_is_valid(editor->scene_root)) {
-        editor->scene_root = scene_undo_entity_now(editor->scene_undo, editor->scene_root);
-    }
-    editor_selection_remap(editor);
-    panel_scene_tree_remap(&editor->scene_tree_panel, editor->scene_undo);
-    panel_inspector_on_undo(&editor->inspector_panel);
-    if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
-    engine_request_redraw();
+    if (!editor || !(is_redo ? edit_redo(&editor->edit) : edit_undo(&editor->edit))) return false;
+    panes_sync(editor);
+    if (editor->edit.is_document) scene_tree_update(editor->edit.tree);
     return true;
 }
 
@@ -496,8 +311,8 @@ static b8 on_dialog(u16 code, void* sender, void* listener, EVENT_CONTEXT contex
 }
 
 b8 editor_dialog_open(EDITOR* editor, E_EDITOR_DIALOG kind) {
-    static const PLATFORM_FILE_FILTER projects = {"Projects", "*.yproj"}, scenes = {"Scenes", "*" EDITOR_SCENE_ENDING},
-                                      all[] = {{"Scenes and models", "*" EDITOR_SCENE_ENDING ";*.glb;*.gltf;*.obj;*.fbx"}, {"All files", "*"}};
+    static const PLATFORM_FILE_FILTER projects = {"Projects", "*.yproj"}, scenes = {"Scenes", "*" EDIT_SCENE_ENDING},
+                                      all[] = {{"Scenes and models", "*" EDIT_SCENE_ENDING ";*.glb;*.gltf;*.obj;*.fbx"}, {"All files", "*"}};
     static const struct {
         E_PLATFORM_FILE_DIALOG kind;
         const char* title;
@@ -527,11 +342,11 @@ b8 editor_dialog_open(EDITOR* editor, E_EDITOR_DIALOG kind) {
     if (config.kind == PLATFORM_FILE_DIALOG_SAVE) {
         if (kind == EDITOR_DIALOG_BRANCH_SAVE) {
             char shown[128];
-            editor_entity_display_name(editor->scene_tree, editor->dialog_entity, shown, sizeof(shown));
+            edit_entity_name(editor->edit.tree, editor->dialog_entity, shown, sizeof(shown));
             for (char* c = shown; *c; ++c) if (strchr("/\\:*?\"<>|", *c)) *c = '_';
-            snprintf(name, sizeof(name), "%s" EDITOR_SCENE_ENDING, shown);
+            snprintf(name, sizeof(name), "%s" EDIT_SCENE_ENDING, shown);
         } else {
-            snprintf(name, sizeof(name), "%s", editor->scene_io.path[0] ? editor_scene_name(editor) : "new_scene" EDITOR_SCENE_ENDING);
+            snprintf(name, sizeof(name), "%s", editor->scene_io.path[0] ? editor_scene_name(editor) : "new_scene" EDIT_SCENE_ENDING);
         }
         config.file_name = name;
     }
@@ -689,6 +504,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     editor_console_create(&editor->console);
     editor_memory_overlay_init(&editor->memory_overlay);
     panel_profiler_init(&editor->profiler);
+    editor_context_init(editor);
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
     panel_help_init(&editor->help);
@@ -719,7 +535,7 @@ void editor_destroy(EDITOR* editor) {
     editor_scene_close(editor);
     if (!editor->is_embedded) editor_game_lib_close(editor);
     editor_scene_io_destroy(editor);
-    editor_selection_destroy(editor);
+    edit_context_destroy(&editor->edit);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
     panel_viewport_destroy(&editor->viewport);
@@ -729,8 +545,6 @@ void editor_destroy(EDITOR* editor) {
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
     editor_clipboard_destroy(editor);
-    editor_materials_destroy(&editor->materials);
-    editor_animation_destroy(&editor->animation);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -755,8 +569,8 @@ static void pane_build(u32 pane, void* user_data) {
     if (pane == EDITOR_PANE_PROJECT) editor_project_pane_build(editor);
     else if (pane == EDITOR_PANE_CONSOLE) editor_console_build(&editor->console);
     else if (pane == EDITOR_PANE_PROFILER) panel_profiler_draw_contents(&editor->profiler);
-    else if (pane == EDITOR_PANE_SCENE_TREE) panel_scene_tree_build(editor);
-    else if (pane == EDITOR_PANE_INSPECTOR) panel_inspector_build(editor);
+    else if (pane == EDITOR_PANE_SCENE_TREE) editor_scene_tree_pane_build(editor);
+    else if (pane == EDITOR_PANE_INSPECTOR) editor_inspector_pane_build(editor);
     else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
     else if (pane == EDITOR_PANE_ASSETS) panel_asset_browser_build(editor);
     else if (pane == EDITOR_PANE_HELP) panel_help_build(editor);
@@ -814,9 +628,9 @@ static void menus_build(EDITOR* editor) {
         }
         ui_submenu_end();
     }
-    if ((editor->has_project || editor->scene_tree) && ui_submenu_begin("Edit")) {
-        const char* undo_label = editor->undo_journal ? yundo_undo_label(editor->undo_journal) : 0;
-        const char* redo_label = editor->undo_journal ? yundo_redo_label(editor->undo_journal) : 0;
+    if ((editor->has_project || editor->edit.tree) && ui_submenu_begin("Edit")) {
+        const char* undo_label = editor->edit.journal ? yundo_undo_label(editor->edit.journal) : 0;
+        const char* redo_label = editor->edit.journal ? yundo_redo_label(editor->edit.journal) : 0;
         char text[96];
         if (undo_label && undo_label[0]) string_format(text, "Undo %.80s", undo_label);
         else string_format(text, "Undo");
@@ -829,7 +643,7 @@ static void menus_build(EDITOR* editor) {
         ui_separator(0);
         // Of what was chosen last: assets or entities.
         const b8 has_assets = editor->assets.is_active;
-        const u32 count = has_assets ? editor_assets_selected_count(editor) : editor->selection.count;
+        const u32 count = has_assets ? editor_assets_selected_count(editor) : editor->edit.selection.count;
         const b8 is_fixed = has_assets && !editor->assets.can_change;
         if (ui_menu_item_ex("Cut", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SCISSORS, .shortcut = "Ctrl+X", .is_disabled = !editor_can_cut(editor)})) editor_cut(editor);
         if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) editor_copy(editor);
@@ -837,15 +651,15 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_ex("Duplicate", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY_PLUS, .shortcut = "Ctrl+D", .is_disabled = !editor_can_duplicate(editor)})) editor_duplicate(editor);
         if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = count != 1u || is_fixed})) {
             if (has_assets) panel_asset_browser_rename_begin(editor);
-            else editor_selection_rename_begin(editor);
+            else panel_scene_tree_rename_begin(&editor->edit, &editor->scene_tree_panel, editor->edit.selection.primary);
         }
         if (ui_menu_item_key("delete", has_assets ? "Delete..." : "Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = count == 0u || is_fixed})) {
             if (has_assets) panel_asset_browser_delete_ask(editor);
-            else editor_selection_delete(editor);
+            else edit_selection_delete(&editor->edit);
         }
         ui_submenu_end();
     }
-    const b8 has_dock = editor->has_project || editor->scene_tree != 0;
+    const b8 has_dock = editor->has_project || editor->edit.tree != 0;
     if (ui_submenu_begin("View")) {
         for (u32 i = 0; i < EDITOR_PANE_COUNT && has_dock; ++i) {
             if (i == EDITOR_PANE_VIEWPORT && editor->is_embedded) continue;
@@ -955,7 +769,7 @@ static void shortcuts_update(EDITOR* editor) {
             if (input_is_key_just_pressed(KEY_F6)) editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
         }
     }
-    if (editor->undo_journal && !is_typing) {
+    if (editor->edit.journal && !is_typing) {
         if (editor->shortcut == KEY_Z && !editor->shortcut_shift) editor_undo(editor);
         else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) editor_redo(editor);
     }
@@ -969,9 +783,9 @@ static void shortcuts_update(EDITOR* editor) {
     if (editor->assets.is_active && !is_typing) {
         if (input_is_key_just_pressed(KEY_F2)) panel_asset_browser_rename_begin(editor);
         if (input_is_key_just_pressed(KEY_DELETE)) panel_asset_browser_delete_ask(editor);
-    } else if (editor->scene_tree && !is_typing) {
-        if (input_is_key_just_pressed(KEY_F2) && editor->selection.count == 1u) editor_selection_rename_begin(editor);
-        if (input_is_key_just_pressed(KEY_DELETE) && editor->selection.count > 0u) editor_selection_delete(editor);
+    } else if (editor->edit.tree && !is_typing) {
+        if (input_is_key_just_pressed(KEY_F2) && editor->edit.selection.count == 1u) panel_scene_tree_rename_begin(&editor->edit, &editor->scene_tree_panel, editor->edit.selection.primary);
+        if (input_is_key_just_pressed(KEY_DELETE) && editor->edit.selection.count > 0u) edit_selection_delete(&editor->edit);
     }
     editor->shortcut = (E_KEYS)0;
     editor->shortcut_shift = false;
@@ -984,7 +798,7 @@ f32 editor_game_panel_width(const EDITOR* editor) {
 
 static void parts_build(EDITOR* editor) {
     dialog_answer_take(editor);
-    editor_selection_prune(editor);
+    edit_selection_prune(&editor->edit);
     editor_assets_update(editor);
     shortcuts_update(editor);
 
@@ -1014,8 +828,8 @@ static void parts_build(EDITOR* editor) {
     menus_build(editor);
     editor_play_tools_build(editor);
     ui_row_end();
-    if (editor->is_embedded && editor->scene_tree && editor->viewport.game_camera) panel_viewport_tools_build(editor);
-    if (editor->has_project || editor->scene_tree) {
+    if (editor->is_embedded && editor->edit.tree && editor->viewport.game_camera) panel_viewport_tools_build(editor);
+    if (editor->has_project || editor->edit.tree) {
         const char* titles[EDITOR_PANE_COUNT];
         memcpy(titles, pane_titles, sizeof(titles));
         char scene_title[160];
@@ -1032,7 +846,7 @@ static void parts_build(EDITOR* editor) {
     ui_panel_end();
     ui_scroll_keep_end();
     if (editor->is_embedded) panel_viewport_game_drop_update(editor);
-    panel_inspector_popups_build(editor);
+    editor_inspector_popups_build(editor);
     if (editor->has_project) panel_asset_browser_dialogs_build(editor);
     if (!editor->is_embedded) {
         editor_memory_overlay_build(&editor->memory_overlay);
@@ -1044,10 +858,10 @@ static void parts_build(EDITOR* editor) {
         panel_viewport_quick_cover_build(editor);
     }
 
-    if (editor->owns_scene && editor->scene_tree) {
-        scene_switches_effects_update(editor->scene_tree, camera_position_get(&editor->viewport.camera));
-        scene_tree_update(editor->scene_tree);
-        scene_surroundings_update(&editor->surroundings, editor->scene_tree, editor->scene_root, editor->viewport.render_scene);
+    if (editor->edit.is_document && editor->edit.tree) {
+        scene_switches_effects_update(editor->edit.tree, camera_position_get(&editor->viewport.camera));
+        scene_tree_update(editor->edit.tree);
+        scene_surroundings_update(&editor->surroundings, editor->edit.tree, editor->edit.root, editor->viewport.render_scene);
     }
     editor_animation_update(editor);
     editor_preview_update(editor);

@@ -20,37 +20,46 @@ Surroundings = { scene = @ext(1) }
 Transform = {}
 
 [entity id="2" name="floor" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(3), mesh = @ext(4) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 4.0] }
 
 [entity id="3" name="pedestal" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(3), mesh = @ext(5) }
 Transform = { position = [-3.0, 0.4, 0.0], scale = [1.0, 0.8, 1.0] }
 
 [entity id="4" name="mirror" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(6), mesh = @ext(7) }
 Transform = { position = [-3.0, 1.6, 0.0], scale = [1.6, 1.6, 1.6] }
 
 [entity id="5" name="pedestal" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(3), mesh = @ext(5) }
 Transform = { position = [-1.0, 0.4, 0.0], scale = [1.0, 0.8, 1.0] }
 
 [entity id="6" name="metal_25" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(8), mesh = @ext(7) }
 Transform = { position = [-1.0, 1.6, 0.0], scale = [1.6, 1.6, 1.6] }
 
 [entity id="7" name="pedestal" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(3), mesh = @ext(5) }
 Transform = { position = [1.0, 0.4, 0.0], scale = [1.0, 0.8, 1.0] }
 
 [entity id="8" name="plastic_05" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(9), mesh = @ext(7) }
 Transform = { position = [1.0, 1.6, 0.0], scale = [1.6, 1.6, 1.6] }
 
 [entity id="9" name="pedestal" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(3), mesh = @ext(5) }
 Transform = { position = [3.0, 0.4, 0.0], scale = [1.0, 0.8, 1.0] }
 
 [entity id="10" name="color_white" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(10), mesh = @ext(7) }
 Transform = { position = [3.0, 1.6, 0.0], scale = [1.6, 1.6, 1.6] }

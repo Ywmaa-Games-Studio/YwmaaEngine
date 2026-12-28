@@ -91,7 +91,7 @@ YAPI void material_system_shadow_state_set(const Matrice4* light_spaces, const V
 /**
  * @brief Updates the active skybox IBL cubemaps used in material_system_apply_global().
  */
-YAPI void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradiance_map, TEXTURE_MAP* prefilter_map);
+YAPI void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradiance_map, TEXTURE_MAP* prefilter_map, f32 brightness);
 
 /**
  * @brief Applies instance-level material data for the given material.

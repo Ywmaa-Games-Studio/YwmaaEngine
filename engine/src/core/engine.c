@@ -1082,6 +1082,16 @@ b8 engine_character_course_get(void) {
     return character_course_enabled;
 }
 
+static u32 fair_room = 0;
+
+void engine_fair_set(u32 room) {
+    fair_room = room;
+}
+
+u32 engine_fair_get(void) {
+    return fair_room;
+}
+
 static b8 look_demo_enabled = false;
 static b8 flag_demo_enabled = false;
 static b8 outline_demo_enabled = false;

@@ -10,6 +10,7 @@
 #include "yworld_internal.h"
 
 #include <math.h>
+#include <stddef.h>
 
 #define DEGREES_TO_RADIANS 0.01745329251994329577f
 #define RESOURCE_NAME_SIZE 256
@@ -19,10 +20,17 @@ typedef struct RENDER_MESH_INSTANCE_COMP {
     RENDER_INSTANCE_HANDLE instance;  // Invalid if it couldn't be shown. Tried again when the MeshInstance has another mesh.
     MESH_INSTANCE_COMP shown;
     u64 shown_materials;  // A hash of its MeshMaterials. 0: none.
+    b8 is_off;
 } RENDER_MESH_INSTANCE_COMP;
 
+typedef struct RENDER_TEXT_COMP {
+    RENDER_INSTANCE_HANDLE instance;  // Invalid if there is nothing to show.
+    u64 shown;                        // A hash of the Text.
+    b8 is_off;
+} RENDER_TEXT_COMP;
+
 typedef struct RENDER_POINT_LIGHT_COMP {
-    RENDER_LIGHT_HANDLE light;
+    RENDER_LIGHT_HANDLE light;  // Invalid while it is off.
 } RENDER_POINT_LIGHT_COMP;
 
 // ---- Going away ----
@@ -32,6 +40,14 @@ static void render_mesh_instance_drop(void* components, u32 count, void* user_da
     const RENDER_MESH_INSTANCE_COMP* meshes = components;
     for (u32 i = 0; i < count; ++i) {
         if (render_instance_handle_is_valid(meshes[i].instance)) render_scene_instance_remove(sync->render_scene, meshes[i].instance);
+    }
+}
+
+static void render_text_drop(void* components, u32 count, void* user_data) {
+    const SCENE_SYNC* sync = user_data;
+    const RENDER_TEXT_COMP* texts = components;
+    for (u32 i = 0; i < count; ++i) {
+        if (render_instance_handle_is_valid(texts[i].instance)) render_scene_instance_remove(sync->render_scene, texts[i].instance);
     }
 }
 
@@ -139,7 +155,8 @@ static RENDER_MESH_INSTANCE_COMP mesh_show(const SCENE_SYNC* sync, const SCENE_T
     const MESH_MATERIALS_COMP* materials = yworld_get(tree->world, entity, tree->mesh_materials);
     result.shown_materials = materials_hash(materials);
     if (result.shown_materials) materials_show(sync, result.instance, materials, 0);
-    if (mesh->is_hidden) render_scene_instance_visible_set(sync->render_scene, result.instance, false);
+    result.is_off = scene_tree_is_off(tree, entity);
+    if (mesh->is_hidden || result.is_off) render_scene_instance_visible_set(sync->render_scene, result.instance, false);
     return result;
 }
 
@@ -156,7 +173,9 @@ static void mesh_change(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_H
     const u64 hash = materials_hash(materials);
     if (hash != render->shown_materials) materials_show(sync, render->instance, materials, 0);
     render->shown_materials = hash;
-    if (mesh->is_hidden != render->shown.is_hidden) render_scene_instance_visible_set(scene, render->instance, !mesh->is_hidden);
+    const b8 is_off = scene_tree_is_off(tree, entity);
+    if (mesh->is_hidden != render->shown.is_hidden || is_off != render->is_off) render_scene_instance_visible_set(scene, render->instance, !mesh->is_hidden && !is_off);
+    render->is_off = is_off;
     render->shown = *mesh;
     render_scene_instance_matrix_set(scene, render->instance, matrix);
 }
@@ -195,6 +214,63 @@ static void meshes_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     }
 }
 
+// ---- Texts ----
+
+static u64 text_hash(const TEXT_COMP* text) {
+    u64 hash = 0xCBF29CE484222325ULL;
+    // What is behind the end of the text can be anything.
+    for (u32 i = 0; i < TEXT_MODEL_TEXT_MAX && text->text[i]; ++i) hash = (hash ^ (u8)text->text[i]) * 0x100000001B3ULL;
+    const u8* rest = (const u8*)text + offsetof(TEXT_COMP, font);
+    for (u32 i = 0; i < sizeof(TEXT_COMP) - offsetof(TEXT_COMP, font); ++i) hash = (hash ^ rest[i]) * 0x100000001B3ULL;
+    return hash;
+}
+
+static RENDER_TEXT_COMP text_show(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const TEXT_COMP* text, const Matrice4* matrix) {
+    RENDER_TEXT_COMP result = {.shown = text_hash(text), .is_off = scene_tree_is_off(tree, entity)};
+    if (!text->text[0] || text->size <= 0.0f) return result;
+    char name[TEXT_MODEL_NAME_MAX];
+    text_model_name_write(&(TEXT_MODEL_DESC){.text = text->text, .font = text->font, .size = text->size, .width = text->width, .line_height = text->line_height, .alignment = text->alignment, .color = text->color}, name);
+    result.instance = render_scene_instance_add(sync->render_scene, entity_name(tree, entity), name, 0, transform_from_matrix(matrix));
+    if (result.is_off && render_instance_handle_is_valid(result.instance)) render_scene_instance_visible_set(sync->render_scene, result.instance, false);
+    return result;
+}
+
+static void texts_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
+    YWORLD* world = tree->world;
+    remove_where(world, sync->render_text, tree->text);
+    remove_where(world, sync->render_text, tree->world_transform);
+    YQUERY query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->dirty, tree->text, tree->world_transform, sync->render_text}});
+    while (yquery_next(&query)) {
+        const TEXT_COMP* texts = yquery_column(&query, tree->text);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        RENDER_TEXT_COMP* renders = yquery_column(&query, sync->render_text);
+        for (u32 i = 0; i < query.count; ++i) {
+            RENDER_TEXT_COMP* render = &renders[i];
+            if (text_hash(&texts[i]) != render->shown) {
+                // The new one first, so that they can share the picture of their letters.
+                const RENDER_TEXT_COMP next = text_show(sync, tree, query.entities[i], &texts[i], &places[i].matrix);
+                render_text_drop(render, 1, sync);
+                *render = next;
+                continue;
+            }
+            if (!render_instance_handle_is_valid(render->instance)) continue;
+            const b8 is_off = scene_tree_is_off(tree, query.entities[i]);
+            if (is_off != render->is_off) render_scene_instance_visible_set(sync->render_scene, render->instance, !is_off);
+            render->is_off = is_off;
+            render_scene_instance_matrix_set(sync->render_scene, render->instance, &places[i].matrix);
+        }
+    }
+    query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->text, tree->world_transform}, .without = {sync->render_text}});
+    while (yquery_next(&query)) {
+        const TEXT_COMP* texts = yquery_column(&query, tree->text);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        for (u32 i = 0; i < query.count; ++i) {
+            RENDER_TEXT_COMP render = text_show(sync, tree, query.entities[i], &texts[i], &places[i].matrix);
+            if (!yworld_add(world, query.entities[i], sync->render_text, &render)) render_text_drop(&render, 1, sync);
+        }
+    }
+}
+
 // ---- Lights ----
 
 static RENDER_POINT_LIGHT_DESC point_light_desc(const POINT_LIGHT_COMP* light, const Matrice4* matrix) {
@@ -208,6 +284,10 @@ static RENDER_POINT_LIGHT_DESC point_light_desc(const POINT_LIGHT_COMP* light, c
     };
 }
 
+static RENDER_LIGHT_HANDLE point_light_show(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const POINT_LIGHT_COMP* light, const Matrice4* matrix) {
+    return render_scene_point_light_add(sync->render_scene, entity_name(tree, entity), point_light_desc(light, matrix));
+}
+
 static void point_lights_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     YWORLD* world = tree->world;
     remove_where(world, sync->render_point_light, tree->point_light);
@@ -217,9 +297,14 @@ static void point_lights_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     while (yquery_next(&query)) {
         const POINT_LIGHT_COMP* lights = yquery_column(&query, tree->point_light);
         const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
-        const RENDER_POINT_LIGHT_COMP* renders = yquery_column(&query, sync->render_point_light);
+        RENDER_POINT_LIGHT_COMP* renders = yquery_column(&query, sync->render_point_light);
         for (u32 i = 0; i < query.count; ++i) {
-            if (!render_light_handle_is_valid(renders[i].light)) continue;
+            const b8 is_off = scene_tree_is_off(tree, query.entities[i]);
+            if (is_off || !render_light_handle_is_valid(renders[i].light)) {
+                render_point_light_drop(&renders[i], 1, sync);
+                renders[i].light = is_off ? RENDER_LIGHT_HANDLE_INVALID : point_light_show(sync, tree, query.entities[i], &lights[i], &places[i].matrix);
+                continue;
+            }
             render_scene_point_light_update(sync->render_scene, renders[i].light, point_light_desc(&lights[i], &places[i].matrix));
         }
     }
@@ -228,11 +313,25 @@ static void point_lights_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
         const POINT_LIGHT_COMP* lights = yquery_column(&query, tree->point_light);
         const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
         for (u32 i = 0; i < query.count; ++i) {
-            RENDER_POINT_LIGHT_COMP render = {
-                render_scene_point_light_add(sync->render_scene, entity_name(tree, query.entities[i]), point_light_desc(&lights[i], &places[i].matrix))};
+            RENDER_POINT_LIGHT_COMP render = {RENDER_LIGHT_HANDLE_INVALID};
+            if (!scene_tree_is_off(tree, query.entities[i])) render.light = point_light_show(sync, tree, query.entities[i], &lights[i], &places[i].matrix);
             if (!yworld_add(world, query.entities[i], sync->render_point_light, &render)) render_point_light_drop(&render, 1, sync);
         }
     }
+}
+
+// The first entity with these that isn't off. `second` can be the same.
+static ENTITY_HANDLE on_find(const SCENE_TREE* tree, COMPONENT_ID component, COMPONENT_ID second) {
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {component, second}});
+    while (yquery_next(&query)) {
+        for (u32 i = 0; i < query.count; ++i) {
+            const ENTITY_HANDLE entity = query.entities[i];
+            if (scene_tree_is_off(tree, entity)) continue;
+            yquery_end(&query);
+            return entity;
+        }
+    }
+    return ENTITY_HANDLE_INVALID;
 }
 
 // The entity's component if it also has a place in the world, and that place.
@@ -251,14 +350,12 @@ static void sun_release(SCENE_SYNC* sync) {
 
 static void sun_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
     const Matrice4* matrix;
-    const DIRECTIONAL_LIGHT_COMP* light = placed_get(tree, sync->sun, tree->directional_light, &matrix);
+    const DIRECTIONAL_LIGHT_COMP* light = scene_tree_is_off(tree, sync->sun) ? 0 : placed_get(tree, sync->sun, tree->directional_light, &matrix);
     const b8 is_new = !light;
     if (light && !yworld_has(tree->world, sync->sun, tree->dirty)) return;
     if (is_new) {
         sun_release(sync);
-        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->directional_light, tree->world_transform}});
-        if (yquery_next(&query)) sync->sun = query.entities[0];
-        yquery_end(&query);
+        sync->sun = on_find(tree, tree->directional_light, tree->world_transform);
         light = placed_get(tree, sync->sun, tree->directional_light, &matrix);
         if (!light) return;
     }
@@ -285,21 +382,23 @@ static void sky_release(SCENE_SYNC* sync) {
 
 // By its value, so nobody has to mark it as dirty.
 static void sky_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
-    const SKY_COMP* sky = yworld_get(tree->world, sync->sky, tree->sky);
+    const SKY_COMP* sky = scene_tree_is_off(tree, sync->sky) ? 0 : yworld_get(tree->world, sync->sky, tree->sky);
     if (!sky) {
-        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->sky}});
-        sync->sky = yquery_next(&query) ? query.entities[0] : ENTITY_HANDLE_INVALID;
-        yquery_end(&query);
+        sync->sky = on_find(tree, tree->sky, tree->sky);
         sky = yworld_get(tree->world, sync->sky, tree->sky);
     }
     const ASSET_ID wanted = sky ? sky->sky : ASSET_ID_NONE;
-    if (asset_id_equal(wanted, sync->shown_sky)) return;
+    if (asset_id_equal(wanted, sync->shown_sky)) {
+        if (sky && render_skybox_handle_is_valid(sync->skybox)) render_scene_skybox_brightness_set(sync->render_scene, sync->skybox, sky->brightness);
+        return;
+    }
     sky_release(sync);
     sync->shown_sky = wanted;
     // With the whole path, because it is also the name of a texture.
     char name[RESOURCE_NAME_SIZE];
     if (asset_id_is_valid(wanted) && resource_name_get(wanted, ASSET_TYPE_SKY, "Sky", "sky", "", name)) {
         sync->skybox = render_scene_skybox_set(sync->render_scene, entity_name(tree, sync->sky), name);
+        render_scene_skybox_brightness_set(sync->render_scene, sync->skybox, sky->brightness);
     }
 }
 
@@ -328,7 +427,7 @@ static void effects_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
     while (yquery_next(&query)) {
         const PICTURE_EFFECT_COMP* effects = yquery_column(&query, tree->picture_effect);
         for (u32 i = 0; i < query.count; ++i) {
-            if (!effects[i].is_active || !asset_id_is_valid(effects[i].material)) continue;
+            if (!effects[i].is_active || !asset_id_is_valid(effects[i].material) || scene_tree_is_off(tree, query.entities[i])) continue;
             const SHOWN_EFFECT effect = {effects[i], query.entities[i].index};
             // Into its place. If there are too many, the last ones are left out.
             u32 place = count;
@@ -410,6 +509,7 @@ void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     if (sync->camera) camera_update(sync, tree);
     if (!sync->render_scene) return;
     meshes_update(sync, tree);
+    texts_update(sync, tree);
     point_lights_update(sync, tree);
     sun_update(sync, tree);
     sky_update(sync, tree);
@@ -419,7 +519,9 @@ void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     if (!sync->render_scene) return RENDER_INSTANCE_HANDLE_INVALID;
     const RENDER_MESH_INSTANCE_COMP* render = yworld_get(tree->world, entity, sync->render_mesh_instance);
-    return render ? render->instance : RENDER_INSTANCE_HANDLE_INVALID;
+    if (render) return render->instance;
+    const RENDER_TEXT_COMP* text = yworld_get(tree->world, entity, sync->render_text);
+    return text ? text->instance : RENDER_INSTANCE_HANDLE_INVALID;
 }
 
 ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance) {
@@ -430,6 +532,13 @@ ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCEN
         const RENDER_MESH_INSTANCE_COMP* meshes = yquery_column(&query, sync->render_mesh_instance);
         for (u32 i = 0; i < query.count; ++i) {
             if (meshes[i].instance.index == instance.index && meshes[i].instance.generation == instance.generation) found = query.entities[i];
+        }
+    }
+    query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {sync->render_text}});
+    while (yquery_next(&query)) {
+        const RENDER_TEXT_COMP* texts = yquery_column(&query, sync->render_text);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (texts[i].instance.index == instance.index && texts[i].instance.generation == instance.generation) found = query.entities[i];
         }
     }
     return found;
@@ -443,8 +552,11 @@ b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree) {
     sync->render_point_light = yworld_component_register(tree->world, &(COMPONENT_DESC){
         .name = "RenderPointLight", .size = sizeof(RENDER_POINT_LIGHT_COMP), .alignment = _Alignof(RENDER_POINT_LIGHT_COMP),
         .drop = render_point_light_drop, .user_data = sync});
+    sync->render_text = yworld_component_register(tree->world, &(COMPONENT_DESC){
+        .name = "RenderText", .size = sizeof(RENDER_TEXT_COMP), .alignment = _Alignof(RENDER_TEXT_COMP),
+        .drop = render_text_drop, .user_data = sync});
     sync->render_materials = yworld_component_register(tree->world, &(COMPONENT_DESC){.name = "RenderMaterials", .flags = COMP_FLAG_SPARSE_TAG});
-    if (!sync->render_mesh_instance || !sync->render_point_light || !sync->render_materials) return false;
+    if (!sync->render_mesh_instance || !sync->render_text || !sync->render_point_light || !sync->render_materials) return false;
     render_scene_world_loaded_set(sync->render_scene);
     return true;
 }

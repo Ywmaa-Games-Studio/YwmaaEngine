@@ -13,6 +13,7 @@
 #include <math/transform.h>
 #include <math/ymath.h>
 #include <scene/scene_file.h>
+#include <scene/scene_switch.h>
 #include <systems/job_system.h>
 #include <systems/resource_system.h>
 
@@ -140,9 +141,8 @@ b8 game_world_load_course(TESTBED_GAME_STATE* state) {
     return player_start(&state->world.player, &game);
 }
 
-b8 game_world_load_example(TESTBED_GAME_STATE* state, const char* name) {
-    char path[128];
-    string_format(path, "examples/%.100s", name);
+// A scene by itself, as `ywmaa --run` shows it.
+static b8 alone_load(TESTBED_GAME_STATE* state, const char* path) {
     if (!scene_load(state, path)) return false;
     // As in `ywmaa --run`, for which they are made.
     camera_position_set(state->world_camera, (Vector3){{{0.0f, 2.0f, 8.0f}}});
@@ -152,6 +152,27 @@ b8 game_world_load_example(TESTBED_GAME_STATE* state, const char* name) {
     const GAME game = game_get(state, 0.0f);
     player_start(&state->world.player, &game);
     return true;
+}
+
+b8 game_world_load_example(TESTBED_GAME_STATE* state, const char* name) {
+    char path[128];
+    string_format(path, "examples/%.100s", name);
+    return alone_load(state, path);
+}
+
+b8 game_world_load_fair(TESTBED_GAME_STATE* state, u32 room) {
+    if (!alone_load(state, "fair")) return false;
+    // The scene has a place to start in each room but the first, where the player is anyway.
+    SCENE_TREE* tree = state->world.tree;
+    char name[32];
+    string_format(name, "start_%u", room);
+    const TRANSFORM_COMP* start = yworld_get(tree->world, entity_find(tree, state->world.scene, name), tree->transform);
+    if (!start || !player_is_there(&state->world.player)) return true;
+    const TRANSFORM_COMP place = *start;
+    yworld_add(tree->world, state->world.player.hero, tree->transform, &place);
+    scene_tree_update(tree);
+    const GAME game = game_get(state, 0.0f);
+    return player_start(&state->world.player, &game);
 }
 
 // Houses hide the ones behind them.
@@ -370,6 +391,7 @@ void game_world_update(TESTBED_GAME_STATE* state, f32 delta_time) {
     PLAYER* player = player_is_there(&state->world.player) ? &state->world.player : 0;
     if (player) player_turn(player, &game);
     scene_physics_update(state->world.physics, delta_time);
+    scene_switches_update(state->world.tree, state->world.physics);
     scene_tree_update(state->world.tree);
     if (state->world.is_example) scene_surroundings_update(&state->world.surroundings, state->world.tree, state->world.scene, state->scene);
     if (player) player_look(player, &game);

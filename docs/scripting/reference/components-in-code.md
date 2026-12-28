@@ -153,6 +153,8 @@ typedef struct CAMERA_COMP {
 typedef struct SKY_COMP {
     // A .y_sky file (resources/loaders/sky_loader.h).
     ASSET_ID sky;
+    // How bright it is, and how much light comes from it. Can be changed in every frame, without tree->dirty.
+    f32 brightness;
 } SKY_COMP;
 ```
 
@@ -168,6 +170,27 @@ typedef struct SURROUNDINGS_COMP {
 ```
 
 "Surroundings": the light and the sky around this scene when it is opened by itself, in the editor or to play it. Only that of a scene's first entity counts, and not in a scene that is put into another one (`scene/scene_surroundings.h`).
+
+### TEXT_COMP
+
+```c
+typedef struct TEXT_COMP {
+    // UTF-8, with "\n" for a new line. Not yet from right to left, or with joined letters.
+    char text[TEXT_MODEL_TEXT_MAX];
+    // A .ttf or .ttc file. ASSET_ID_NONE: the engine's.
+    ASSET_ID font;
+    // In meters, from the top of a high letter to the bottom of a low one.
+    f32 size;
+    // In meters: longer lines go on in the next one. 0: only where the text says so.
+    f32 width;
+    // Times the size, from one line to the next.
+    f32 line_height;
+    E_TEXT_ALIGNMENT alignment;
+    Color color;
+} TEXT_COMP;
+```
+
+"Text": letters in the world, such as on a sign (`resources/text_model.h`). They look along the entity's +Z axis, and the middle of all lines is where the entity is. No light falls on them.
 
 ### PICTURE_EFFECT_COMP
 
@@ -280,6 +303,19 @@ typedef struct TRIGGER_AREA_COMP {
 ```
 
 "TriggerArea": tells which bodies come in and go out: [`scene_physics_area_events`](physics.md#scene_physics_area_events). Its shape are Colliders, as for a RigidBody, but nothing bumps into them. It goes where its Transform goes. It doesn't notice other areas.
+
+### AREA_SWITCH_COMP
+
+```c
+typedef struct AREA_SWITCH_COMP {
+    // On while somebody is inside, and off otherwise. If several have the same one, it is on while somebody is in any of them.
+    ENTITY_HANDLE on_inside;
+    // The other way round. If an entity is both for different ones, it is off if any of them says so.
+    ENTITY_HANDLE off_inside;
+} AREA_SWITCH_COMP;
+```
+
+"AreaSwitch": switches entities on and off when somebody with a CharacterController comes into the TriggerArea of the same entity (`scene/scene_switch.h`). It is with an entity and everything below it: what is off isn't drawn, gives no light, changes no picture and plays no animation. Bodies and sounds go on. While nobody in the scene has a CharacterController, everything is on.
 
 ### E_CHARACTER_MOTION
 
@@ -420,6 +456,18 @@ What the components have when they are added without a value, and what files lea
 
 ```c
 #define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})
+```
+
+### SKY_COMP_DEFAULT
+
+```c
+#define SKY_COMP_DEFAULT ((SKY_COMP){.brightness = 1.0f})
+```
+
+### TEXT_COMP_DEFAULT
+
+```c
+#define TEXT_COMP_DEFAULT ((TEXT_COMP){.size = 0.2f, .line_height = 1.2f, .alignment = TEXT_ALIGNMENT_CENTER, .color = {{{1, 1, 1, 1}}}})
 ```
 
 ### PICTURE_EFFECT_COMP_DEFAULT

@@ -14,6 +14,7 @@ Surroundings = { scene = @ext(1) }
 Transform = {}
 
 [entity id="2" name="floor" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [10.0, 0.2, 5.0] }
 

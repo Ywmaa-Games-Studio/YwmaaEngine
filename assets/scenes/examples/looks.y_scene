@@ -18,29 +18,36 @@ Surroundings = { scene = @ext(9) }
 Transform = {}
 
 [entity id="5eaf047e" name="looks_floor" parent="1ae4fca0"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, -0.1, -0.3], scale = [11.0, 0.2, 4.6] }
 
 [entity id="d5dafbc6" name="looks_beam" parent="1ae4fca0"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, 2.4, 1.6], scale = [11.0, 0.1, 0.2] }
 
 [entity id="92311224" name="look_pbr" parent="1ae4fca0"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
 Transform = { position = [-4.0, 0.0, 0.0] }
 
 [entity id="3aa4bbe1" name="look_toon" parent="1ae4fca0"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(5), mesh = @ext(3) }
 Transform = { position = [-2.0, 0.0, 0.0] }
 
 [entity id="7c5733c8" name="look_blinn_phong" parent="1ae4fca0"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
 Transform = {}
 
 [entity id="34404bcc" name="look_unlit" parent="1ae4fca0"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(3) }
 Transform = { position = [2.0, 0.0, 0.0] }
 
 [entity id="74a48fa5" name="look_own" parent="1ae4fca0"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(8), mesh = @ext(3) }
 Transform = { position = [4.0, 0.0, 0.0] }

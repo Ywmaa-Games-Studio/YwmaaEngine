@@ -198,6 +198,7 @@ static const char* const preset_names[EDITOR_PRESET_COUNT] = {
     "Point Light",
     "Camera",
     "Sound",
+    "Text",
 };
 
 static const char* const preset_undo_labels[EDITOR_PRESET_COUNT] = {
@@ -207,6 +208,7 @@ static const char* const preset_undo_labels[EDITOR_PRESET_COUNT] = {
     "Create Point Light",
     "Create Camera",
     "Create Sound",
+    "Create Text",
 };
 
 ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET preset, ENTITY_HANDLE parent) {
@@ -230,6 +232,9 @@ ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET pres
     DIRECTIONAL_LIGHT_COMP dir_light = DIRECTIONAL_LIGHT_COMP_DEFAULT;
     POINT_LIGHT_COMP point_light = POINT_LIGHT_COMP_DEFAULT;
     CAMERA_COMP camera = CAMERA_COMP_DEFAULT;
+    // So that there is something to see.
+    TEXT_COMP text = TEXT_COMP_DEFAULT;
+    string_ncopy(text.text, "Text", sizeof(text.text) - 1);
 
     switch (preset) {
         case EDITOR_PRESET_EMPTY: break;
@@ -238,6 +243,7 @@ ENTITY_HANDLE panel_scene_tree_spawn_preset(EDITOR* editor, E_EDITOR_PRESET pres
         case EDITOR_PRESET_POINT_LIGHT: values[count++] = (COMPONENT_VALUE){tree->point_light, &point_light}; break;
         case EDITOR_PRESET_CAMERA: values[count++] = (COMPONENT_VALUE){tree->camera, &camera}; break;
         case EDITOR_PRESET_SOUND: values[count++] = (COMPONENT_VALUE){tree->audio_source, 0}; break;
+        case EDITOR_PRESET_TEXT: values[count++] = (COMPONENT_VALUE){tree->text, &text}; break;
         default: break;
     }
 
@@ -515,6 +521,8 @@ static const char* entity_icon(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     if (yworld_has(world, entity, tree->sky)) return UI_ICON_CLOUD_SUN;
     if (yworld_has(world, entity, tree->audio_source)) return UI_ICON_VOLUME_2;
     if (yworld_has(world, entity, tree->picture_effect)) return UI_ICON_WAND_SPARKLES;
+    if (yworld_has(world, entity, tree->text)) return UI_ICON_TEXT;
+    if (yworld_has(world, entity, tree->area_switch)) return UI_ICON_TOGGLE_LEFT;
     return UI_ICON_CIRCLE_DOT;
 }
 
@@ -526,6 +534,7 @@ static void preset_menu_items_build(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE
         else if (i == EDITOR_PRESET_POINT_LIGHT) icon = UI_ICON_LIGHTBULB;
         else if (i == EDITOR_PRESET_CAMERA) icon = UI_ICON_CAMERA;
         else if (i == EDITOR_PRESET_SOUND) icon = UI_ICON_VOLUME_2;
+        else if (i == EDITOR_PRESET_TEXT) icon = UI_ICON_TEXT;
         if (ui_menu_item_ex(preset_names[i], &(UI_MENU_ITEM_CONFIG){.icon = icon})) {
             state->pending_spawn = true;
             state->pending_preset = (E_EDITOR_PRESET)i;

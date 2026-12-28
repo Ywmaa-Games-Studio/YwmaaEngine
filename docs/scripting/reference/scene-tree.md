@@ -69,6 +69,10 @@ typedef struct SCENE_TREE {
     COMPONENT_ID audio_seen;  // For scene_audio.h: a sparse tag for each AudioSource that it knows.
     COMPONENT_ID animator;
     struct SCENE_ANIMATION* animation;  // scene_animation.h. 0: there is none.
+    COMPONENT_ID text;
+    COMPONENT_ID area_switch;
+    COMPONENT_ID off;  // A sparse tag: scene_tree_off_set. What is below such an entity doesn't have it.
+    COMPONENT_ID switched_off;  // For scene_switch.h: a sparse tag for those that an AreaSwitch has switched off.
 } SCENE_TREE;
 ```
 
@@ -130,6 +134,22 @@ b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Mat
 ```
 
 Where an entity is in the world now, from its Transform and those above it. WorldTransform is where it was drawn last: that is older, and a body of the physics is drawn between two steps. False if the entity is gone.
+
+### scene_tree_off_set
+
+```c
+void scene_tree_off_set(SCENE_TREE* tree, ENTITY_HANDLE entity, b8 is_off);
+```
+
+Switches an entity and everything below it off or on: what is off isn't drawn, gives no light, changes no picture and plays no animation. It isn't saved. Bodies of the physics and sounds don't know of it.
+
+### scene_tree_is_off
+
+```c
+b8 scene_tree_is_off(const SCENE_TREE* tree, ENTITY_HANDLE entity);
+```
+
+Whether the entity, or one above it, is switched off.
 
 ### scene_tree_render_instance_get
 

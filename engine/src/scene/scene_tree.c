@@ -579,6 +579,24 @@ void scene_tree_update(SCENE_TREE* tree) {
     yworld_tag_clear(tree->world, tree->dirty);
 }
 
+void scene_tree_off_set(SCENE_TREE* tree, ENTITY_HANDLE entity, b8 is_off) {
+    YWORLD* world = tree->world;
+    if (!yworld_is_alive(world, entity) || yworld_has(world, entity, tree->off) == is_off) return;
+    if (is_off) yworld_add(world, entity, tree->off, 0);
+    else yworld_remove(world, entity, tree->off);
+    // So that all of it is looked at again.
+    for (ENTITY_HANDLE below = entity; entity_handle_is_valid(below); below = scene_tree_next(tree, entity, below)) yworld_add(world, below, tree->dirty, 0);
+}
+
+b8 scene_tree_is_off(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    while (entity_handle_is_valid(entity)) {
+        if (yworld_has(tree->world, entity, tree->off)) return true;
+        const HIERARCHY_COMP* links = yworld_get(tree->world, entity, tree->hierarchy);
+        entity = links ? links->parent : ENTITY_HANDLE_INVALID;
+    }
+    return false;
+}
+
 RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     return scene_sync_instance_get(&tree->state->sync, tree, entity);
 }
@@ -622,6 +640,8 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(audio_source, "AudioSource", AUDIO_SOURCE_COMP, .description = YHELP("A sound that comes from where the entity is, or music that is the same everywhere. It plays at the start, or when the game's code says so. The camera hears it, or an AudioListener."), .properties = builtin_properties.audio_source);
     REGISTER(audio_listener, "AudioListener", AUDIO_LISTENER_COMP, .description = YHELP("Hears in place of the camera, such as a character that the camera looks at from far away. A scene without one is fine: then the camera hears."), .properties = builtin_properties.audio_listener);
     REGISTER(animator, "Animator", ANIMATOR_COMP, .description = YHELP("Plays the animations of the entity's MeshInstance, such as those of a character from a glTF file: one at the start, and others when the game's code says so."), .properties = builtin_properties.animator);
+    REGISTER(text, "Text", TEXT_COMP, .description = YHELP("Letters in the world, such as on a sign. They look along the entity's +Z axis. It needs a Transform."), .properties = builtin_properties.text, .drop = component_changed, .changed = component_changed);
+    REGISTER(area_switch, "AreaSwitch", AREA_SWITCH_COMP, .description = YHELP("Switches entities on or off when a character comes near, such as the light in a room. It needs a TriggerArea and a Collider on the same entity. What is off isn't drawn, gives no light, changes no picture and plays no animation. In a scene without a CharacterController everything is on. In the editor too, but an effect over the whole picture only while its camera is in the area."), .properties = builtin_properties.area_switch);
     REGISTER(drawn_transform, "DrawnTransform", TRANSFORM_COMP, .drop = component_changed);
     REGISTER(physics_body, "PhysicsBody", PHYSICS_LINK_COMP);
     REGISTER(physics_collider, "PhysicsCollider", PHYSICS_LINK_COMP);
@@ -629,7 +649,9 @@ static b8 components_register(SCENE_TREE* tree) {
     tree->unseen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Unseen));
     tree->moved = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Moved));
     tree->audio_seen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(AudioSeen));
-    if (!tree->unseen || !tree->moved || !tree->audio_seen) return false;
+    tree->off = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Off));
+    tree->switched_off = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(SwitchedOff));
+    if (!tree->unseen || !tree->moved || !tree->audio_seen || !tree->off || !tree->switched_off) return false;
     return true;
 }
 

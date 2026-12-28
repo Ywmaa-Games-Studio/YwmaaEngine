@@ -11,6 +11,7 @@
 #include "resources/image_decode.h"
 #include "resources/image_mips.h"
 #include "resources/resource_types.h"
+#include "resources/text_model.h"
 #include "systems/resource_system.h"
 
 #include <stdio.h>
@@ -110,7 +111,12 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
     char path[VFS_PATH_MAX], cooked_path[VFS_PATH_MAX];
     IMAGE_RESOURCE_DATA image = {0};
     b8 result = false;
-    if (strncmp(name, cooked_mount, sizeof(cooked_mount) - 1) == 0) {
+    if (text_model_picture_name_is(name)) {
+        snprintf(path, sizeof(path), "%s", name);
+        image.has_transparency = true;
+        u8* pixels = text_model_picture_draw(name, &image.width, &image.height);
+        result = image_finish(&image, pixels, typed_params->generate_mips);
+    } else if (strncmp(name, cooked_mount, sizeof(cooked_mount) - 1) == 0) {
         result = part_load(name, typed_params, &image, path);
     } else if (!resource_source_find(self, name, extensions, 4, path, cooked_path)) {
         PRINT_ERROR("There is no picture called '%s'.", name);

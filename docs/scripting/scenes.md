@@ -136,6 +136,32 @@ Fog, pale colors or lines as in a comic: a `PictureEffect` changes everything th
 
 If there are several, those with a lower `order` come first. How to write one is at the top of `engine/src/renderer/material_shader.h`.
 
+## Write on a sign
+
+1. Press **+** in the Scene Tree and choose **Text**.
+2. In the Inspector, write your words in `text`. `size` is how high a line is, in meters. With a `width`, longer lines go on in the next one.
+3. The letters look along the blue arrow. Put them a little in front of the board, 1 cm is enough.
+
+No light falls on a Text, so it can be read in the dark. A color above 1 glows. Languages whose letters are joined or that go from right to left, such as Arabic, aren't possible yet.
+
+To change it from code, write to `text` of its component and tell the engine with `tree->dirty`, as [above](#tell-the-engine-what-you-changed).
+
+## Switch something on when somebody comes
+
+Light in a room, fog in a valley, or a whole room that nobody sees from elsewhere: an [AreaSwitch](reference/components/AreaSwitch.md) does it without code.
+
+1. Add an **Empty** with a **TriggerArea**, a **Collider** as large as the area, and an **AreaSwitch**.
+2. In `on_inside`, choose what is only on while somebody is in the area. In `off_inside`, choose what is off then.
+
+Everything below the chosen entity is switched too. What is off isn't drawn, gives no light, changes no picture and plays no animation. That also makes a large scene faster. Its bodies still stand, fall and collide, and its sounds are still heard.
+
+- **Somebody** is an entity with a CharacterController. If the scene has none, everything is on.
+- **In the editor** everything is on, so that you can work on it. Only a PictureEffect waits until the editor's camera is in its area.
+- An entity can switch itself: the TriggerArea of what is off still works.
+- From code: `scene_tree_off_set(tree, entity, true)`.
+
+For a dark room in a bright scene, switch between two skies: one with `brightness` 1 and one with 0.03, with the same pictures. The sun belongs to the bright one. If the pictures are different ones, loading them takes a moment.
+
 ## Scenes in scenes
 
 An enemy, a tree or a room is best a scene of its own. You build it once and use it often.
@@ -161,8 +187,8 @@ An enemy or a room has no sun of its own: the level has one. So that it isn't da
 | `looks` | The same duck, realistic, as a cartoon, and in a look of its own |
 | `outlines` | Lines around things |
 | `flags` | Shaders that move their vertices |
-| `picture_effects` | Fog, colors and the edge of a lens. Switch `ink` on, too |
-| `lights` | Lamps of four colors |
+| `picture_effects` | Fog, the lines of a comic (`ink`, switched off), colors and the edge of a lens, each between two gates |
+| `lights` | 64 lamps of four colors |
 | `shadows` | Posts, a corner, and things that float |
 | `sky` | What the sky does to mirrors, plastic and something white |
 | `animated_characters` | Animals and a character with an `Animator`, and steps that are heard |
@@ -170,7 +196,9 @@ An enemy or a room has no sun of its own: the level has one. So that it isn't da
 | `sound` | Three sounds that come from somewhere |
 | `character_course` | Stairs, slopes and moving platforms for a player |
 
-The last one needs code: `Player` and `Mover` in `testbed_lib/src` are components of that project, not of the engine. Build it first with `zig build -Doptimize=ReleaseFast`.
+**All of them in one walk:** `assets/scenes/fair.y_scene` is a hall with four rooms, and every example is a stand with a sign that names its file. Open it and press Play, or start it with `zig build run -- --fair`. It is made of the example scenes, so a change to one of them is also seen there. It also shows how signs, a dark room and rooms that are switched off are made.
+
+`character_course` and the fair need code: `Player` and `Mover` in `testbed_lib/src` are components of that project, not of the engine. Build it first with `zig build -Doptimize=ReleaseFast`.
 
 More: [The running scene](reference/scene-tree.md), [Entities and components](reference/world.md), [The engine's components in code](reference/components-in-code.md) and [Scene files](reference/scene-files.md).
 

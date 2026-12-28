@@ -158,6 +158,8 @@ YAPI const SKELETON* render_scene_instance_skeleton_get(const struct RENDER_SCEN
 //START Skybox
 /** @brief Shows a sky, in place of the one before. @param sky_name As resource_system_load finds it: "clouds" for res://skies/clouds.y_sky. */
 YAPI RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* sky_name);
+/** @brief How bright it is seen, and how much light comes from it. A new one has 1. False if another one is shown by now. */
+YAPI b8 render_scene_skybox_brightness_set(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle, f32 brightness);
 /** @brief False if another one is shown by now. */
 YAPI b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle);
 YAPI void render_scene_skybox_clear(struct RENDER_SCENE* scene);

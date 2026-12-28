@@ -91,7 +91,7 @@ typedef struct RENDERER_GEOMETRY_DATA {
 
 // Everything between the world and a finished picture (HDR color, depth, bloom, ambient occlusion) exists once per output:
 // one for each image of the window, and a few that the camera textures share. Outputs are told apart by their index.
-#define RENDERER_MAX_HDR_TARGETS 16
+#define RENDERER_MAX_HDR_TARGETS 20  // up to 16 images of the window, and the camera textures
 #define CAMERA_OUTPUT_COUNT 4
 #define CAMERA_OUTPUT_FIRST (RENDERER_MAX_HDR_TARGETS - CAMERA_OUTPUT_COUNT)
 #define CAMERA_OUTPUT_MAX_PASSES 4
@@ -1214,21 +1214,46 @@ static b8 tonemap_instance_create(RENDERER_SYSTEM_STATE* state_ptr, u8 index, b8
     return renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[index]);
 }
 
+// What bloom and tonemapping read and write for one output. Does nothing where it is there already.
+static b8 output_maps_create(RENDERER_SYSTEM_STATE* state_ptr, u8 index) {
+    TEXTURE* hdr = renderer_hdr_attachment_get(index);
+    if (!hdr) return false;
+    if (state_ptr->bloom_initialized) renderer_bloom_ensure_targets_for_index(state_ptr, index, hdr->width, hdr->height);
+    if (!state_ptr->hdr_map_acquired[index]) {
+        if (!post_map_create(&state_ptr->hdr_color_maps[index], hdr)) return false;
+        if (state_ptr->bloom_initialized && (!bloom_maps_create(state_ptr, index) || !bloom_instances_create(state_ptr, index))) return false;
+        if (!tonemap_instance_create(state_ptr, index, state_ptr->bloom_initialized)) return false;
+        state_ptr->hdr_map_acquired[index] = true;
+    }
+    return true;
+}
+
+static u8 window_output_count_get(RENDERER_SYSTEM_STATE* state_ptr) {
+    return YCLAMP(state_ptr->plugin.window_attachment_count_get(&state_ptr->plugin), 1, CAMERA_OUTPUT_FIRST);
+}
+
+// A new swapchain can have more images, as on phones that turn the window at the start. Each needs an output of its own, or
+// it would be shown without being drawn.
+static b8 window_outputs_grow(RENDERER_SYSTEM_STATE* state_ptr) {
+    const u8 count = window_output_count_get(state_ptr);
+    for (; state_ptr->tonemap_target_count < count; ++state_ptr->tonemap_target_count) {
+        if (!output_maps_create(state_ptr, state_ptr->tonemap_target_count)) {
+            PRINT_ERROR("The window's image %u can't be drawn to.", state_ptr->tonemap_target_count);
+            return false;
+        }
+    }
+    return true;
+}
+
 static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->tonemap_initialized) {
-        return true;
+        return window_outputs_grow(state_ptr);
     }
     if (state_ptr->tonemap_failed) {
         return false;
     }
 
-    u8 target_count = state_ptr->plugin.window_attachment_count_get(&state_ptr->plugin);
-    if (target_count == 0) {
-        target_count = 1;
-    }
-    if (target_count > CAMERA_OUTPUT_FIRST) {
-        target_count = CAMERA_OUTPUT_FIRST;
-    }
+    const u8 target_count = window_output_count_get(state_ptr);
     state_ptr->tonemap_target_count = target_count;
 
     TEXTURE* win0 = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, 0);
@@ -1250,7 +1275,7 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)w, (f32)h}}};
     pass_cfg.clear_color = (Vector4){{{0.0f, 0.0f, 0.0f, 1.0f}}};
     pass_cfg.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
-    pass_cfg.render_target_count = target_count;
+    pass_cfg.render_target_count = RENDERER_MAX_HDR_TARGETS;
     pass_cfg.target.attachment_count = 1;
     pass_cfg.target.attachments = &att_cfg;
 
@@ -1983,16 +2008,7 @@ static b8 camera_output_prepare(RENDERER_SYSTEM_STATE* state_ptr, const RENDER_C
     output->user = camera->texture;
     output->used_frame = state_ptr->plugin.frame_number;
 
-    TEXTURE* hdr = renderer_hdr_attachment_get(index);
-    if (!hdr) return false;
-    if (state_ptr->bloom_initialized) renderer_bloom_ensure_targets_for_index(state_ptr, index, hdr->width, hdr->height);
-    if (!state_ptr->hdr_map_acquired[index]) {
-        if (!post_map_create(&state_ptr->hdr_color_maps[index], hdr)) return false;
-        if (state_ptr->bloom_initialized && (!bloom_maps_create(state_ptr, index) || !bloom_instances_create(state_ptr, index))) return false;
-        if (!tonemap_instance_create(state_ptr, index, state_ptr->bloom_initialized)) return false;
-        state_ptr->hdr_map_acquired[index] = true;
-    }
-    return true;
+    return output_maps_create(state_ptr, index);
 }
 
 // The same way as the world gets to the window, but into the texture.

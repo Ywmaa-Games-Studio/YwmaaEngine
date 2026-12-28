@@ -21,6 +21,7 @@ typedef struct RENDER_VIEW_SKYBOX_INTERNAL_DATA {
     // uniform locations
     u16 projection_location;
     u16 view_location;
+    u16 options_location;
     u16 cube_map_location;
 } RENDER_VIEW_SKYBOX_INTERNAL_DATA;
 
@@ -64,6 +65,7 @@ b8 render_view_skybox_on_create(struct RENDER_VIEW* self) {
         data->shader = shader_system_get(self->custom_shader_name ? self->custom_shader_name : shader_name);
         data->projection_location = shader_system_uniform_index(data->shader, "projection");
         data->view_location = shader_system_uniform_index(data->shader, "view");
+        data->options_location = shader_system_uniform_index(data->shader, "options");
         data->cube_map_location = shader_system_uniform_index(data->shader, "cube_texture");
 
         data->world_camera = camera_system_get_default();
@@ -150,7 +152,8 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
             material_system_ibl_maps_set(
                 &skybox_data->sb->cubemap,
                 skybox_data->sb->ibl_baked ? &skybox_data->sb->irradiance_map : 0,
-                skybox_data->sb->ibl_baked ? &skybox_data->sb->prefilter_map : 0);
+                skybox_data->sb->ibl_baked ? &skybox_data->sb->prefilter_map : 0,
+                skybox_data->brightness);
             if (!shader_system_use_by_id(shader_id)) {
                 PRINT_ERROR("Failed to use skybox shader. Render frame failed.");
                 return false;
@@ -177,6 +180,11 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
                 PRINT_ERROR("Failed to apply skybox view uniform.");
                 return false;
             }
+            const Vector4 options = {{{skybox_data->brightness, 0.0f, 0.0f, 0.0f}}};
+            if (!shader_system_uniform_set_by_index(data->options_location, &options)) {
+                PRINT_ERROR("Failed to apply skybox options uniform.");
+                return false;
+            }
             shader_system_apply_global();
 
             // Instance
@@ -198,7 +206,7 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
                 renderer_geometry_draw(&render_data);
             }
         } else {
-            material_system_ibl_maps_set(0, 0, 0);
+            material_system_ibl_maps_set(0, 0, 0, 1.0f);
         }
 
         if (!renderer_renderpass_end(pass)) {

@@ -646,6 +646,17 @@ typedef struct GEOMETRY_DISTANCE {
  */
 static void quick_sort(GEOMETRY_DISTANCE arr[], i32 low_index, i32 high_index, b8 ascending);
 
+// The window can have more images than at the start, when its swapchain is made again. The GPU has nothing to do then.
+static void world_slots_grow(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
+    if (!data->objects_ready || YMIN(renderer_window_attachment_count_get(), WORLD_MAX_SLOTS) <= data->slot_count) return;
+    world_objects_destroy(data);
+    yzero_memory(data->slot_objects_revision, sizeof(data->slot_objects_revision));
+    yzero_memory(data->slot_commands_revision, sizeof(data->slot_commands_revision));
+    data->synced_list_id = 0;
+    world_objects_create(data);
+    if (data->cube_ready) world_cube_stress_destroy(data);  // made again when it is drawn
+}
+
 static b8 render_view_on_event(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
     RENDER_VIEW* self = (RENDER_VIEW*)listener_inst;
     if (!self) {
@@ -678,6 +689,7 @@ static b8 render_view_on_event(u16 code, void* sender, void* listener_inst, EVEN
         }
         case EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED:
             render_view_system_render_targets_regenerate(self);
+            world_slots_grow(data);
             // This needs to be consumed by other views, so consider it _not_ handled.
             return false;
     }
@@ -1114,17 +1126,16 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
     world_animated_shadows_mark(data, list);
 
-    b8 use_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
+    // Without a sun nothing reads the shadow map.
+    const DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+    b8 use_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0 && dir_light;
     SHADOW_CASCADE_DATA cascades;
     // The cascades to draw in this frame, and the planes of each to cull with.
     u32 drawn_cascades[SHADOW_MAP_CASCADE_COUNT];
     u32 drawn_cascade_count = 0;
     Vector4 cascade_planes[SHADOW_MAP_CASCADE_COUNT][6];
     if (use_shadows) {
-        DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
-        Vector3 light_dir = dir_light
-            ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
-            : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
+        Vector3 light_dir = {{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}};
         shadow_map_compute_cascades(light_dir, packet->shadow_position, packet->shadow_forward, &data->shadow_config, &cascades);
         u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, gfx.shadow_lag_enabled && !packet->is_exact);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {

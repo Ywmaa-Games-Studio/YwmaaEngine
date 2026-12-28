@@ -222,6 +222,11 @@ Pause the game, go back to the moment where something went wrong, and look at it
 ## Later / Backlog
 
 - **Balls, cylinders and capsules in the "+" menu,** beside the box (found with the example scenes, 2026-12-28). `ball.obj`, `cylinder.obj` and `capsule.obj` in the testbed's assets are such models; other projects don't have them. The same for a Collider that gets the shape of what it is added to.
+- **Found with the fair (2026-12-28):**
+  - **A text with several lines** in the Inspector. Its field has one line, so a line break in a `Text` can only be written into the file. A `width` breaks lines by itself.
+  - **Hide an entity only in the editor,** such as a roof that is in the way. The eye in the Scene Tree also hides it in the game.
+  - **See a dark room dark:** in the editor all of what `AreaSwitch` switches is on, so the first sun and sky light up the night room too. A button could switch as if somebody stood where the camera is.
+  - **Many signs at once:** 64 lamps close together are hidden by their own signs. They should become smaller, or one with a number.
 - **Opening a scene from the command line:** `--scene` only works together with `--run`. The editor always opens the project's entry scene.
 - **Several copies in a row or a grid** with a distance, such as for pillars and dominoes.
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).

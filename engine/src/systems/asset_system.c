@@ -255,10 +255,15 @@ static b8 path_try(const char* mount, const char* folder, const char* name, cons
 }
 
 static void identify(u32 kind_index, const char* name, IDENTITY* out) {
-    static const char by_id[] = "asset://", cooked[] = ASSET_COOKED_MOUNT "://";
+    static const char by_id[] = "asset://", cooked[] = ASSET_COOKED_MOUNT "://", made[] = "builtin.";
     static const char* const no_extension[] = {"", 0};
     const ASSET_KIND* kind = &state_ptr->kinds[kind_index];
     *out = (IDENTITY){0};
+    // Made by code, and what follows can be any text.
+    if (strncmp(name, made, sizeof(made) - 1) == 0) {
+        out->id = asset_id_from_text(ASSET_ID_NONE, name);
+        return;
+    }
     if (strncmp(name, by_id, sizeof(by_id) - 1) == 0 && asset_id_from_string(name + sizeof(by_id) - 1, &out->id)) {
         registry_get(out->id, out);
         return;

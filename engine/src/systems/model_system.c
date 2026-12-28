@@ -8,6 +8,7 @@
 #include "renderer/render_commands.h"
 #include "resources/loaders/loader_utils.h"
 #include "resources/loaders/mesh_loader.h"
+#include "resources/text_model.h"
 #include "systems/animation_system.h"
 #include "systems/asset_system.h"
 #include "systems/material_system.h"
@@ -30,7 +31,12 @@ static b8 model_load(ASSET_LOAD* load) {
         darray_push(loaded->geometries, box);
         return true;
     }
-    char path[VFS_PATH_MAX], cooked_path[VFS_PATH_MAX];
+    char path[VFS_PATH_MAX] = {0}, cooked_path[VFS_PATH_MAX];
+    if (text_model_name_is(load->name)) {
+        const b8 is_made = text_model_load(load->name, &loaded->geometries, path);
+        if (path[0]) asset_load_source_add(load, path);
+        return is_made;
+    }
     const b8 is_found = mesh_loader_file_find(load->name, path, cooked_path);
     resource_sources_add(load, is_found ? path : load->name, is_found ? cooked_path : 0);
     if (!is_found) return false;

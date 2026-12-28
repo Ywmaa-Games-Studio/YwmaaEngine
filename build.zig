@@ -2135,6 +2135,7 @@ const scene_physics_c_tests = [_][]const u8{
     "test/physics/scene_main.c",
     "test/src/scene/scene_physics_tests.c",
     "engine/src/scene/scene_physics.c",
+    "engine/src/scene/scene_switch.c",
     "engine/src/scene/collider_shapes.c",
 };
 
@@ -2168,6 +2169,7 @@ const determinism_c_base = [_][]const u8{
     "engine/src/scene/builtin_components.c",
     "engine/src/scene/scene_tree.c",
     "engine/src/scene/scene_sync.c",
+    "engine/src/resources/text_model_name.c",
     "engine/src/scene/scene_text.c",
     "engine/src/scene/scene_source.c",
     "engine/src/scene/scene_read.c",
@@ -2433,6 +2435,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/scene/builtin_components.c",
         "engine/src/scene/scene_tree.c",
         "engine/src/scene/scene_sync.c",
+        "engine/src/resources/text_model_name.c",
         "engine/src/scene/scene_text.c",
         "engine/src/scene/scene_source.c",
         "engine/src/scene/scene_read.c",
@@ -2649,6 +2652,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "scene/builtin_components.c",
         "scene/scene_tree.c",
         "scene/scene_sync.c",
+        "resources/text_model_name.c",
         "scene/scene_text.c",
         "scene/scene_source.c",
         "scene/scene_read.c",

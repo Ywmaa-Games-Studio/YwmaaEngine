@@ -1251,6 +1251,8 @@ typedef struct PICK_PACKET_DATA {
 struct Skybox;
 typedef struct SKYBOX_PACKET_DATA {
     struct Skybox* sb;
+    /** @brief 1: as in its pictures. */
+    f32 brightness;
     /** @brief As in WORLD_PACKET_DATA. */
     struct Camera* camera;
     f32 aspect;

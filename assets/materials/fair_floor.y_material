@@ -1,0 +1,6 @@
+!version = 1
+id = "d5339e42-3ed9-4320-b073-ae81928776d2"
+# For scenes/fair.y_scene: the floor.
+albedo = [0.1, 0.11, 0.13, 1.0]
+metallic = 0.0
+roughness = 0.7

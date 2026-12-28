@@ -3,6 +3,7 @@
 // one starts with the name it is registered with, which is also its name in files. What files, the Inspector and undo know
 // of them is in builtin_components.c. WorldTransform and Hierarchy aren't there: they are made while the program runs.
 
+#include "resources/text_model.h"
 #include "core/uuid.h"
 #include "core/yname.h"
 #include "core/yreflect.h"
@@ -99,6 +100,8 @@ typedef struct CAMERA_COMP {
 typedef struct SKY_COMP {
     /** @brief A .y_sky file (resources/loaders/sky_loader.h). */
     ASSET_ID sky;
+    /** @brief How bright it is, and how much light comes from it. Can be changed in every frame, without tree->dirty. */
+    f32 brightness;
 } SKY_COMP;
 
 /**
@@ -109,6 +112,25 @@ typedef struct SURROUNDINGS_COMP {
     /** @brief A scene with a DirectionalLight and a Sky, for example. Those of this scene itself count in place of them. */
     ASSET_ID scene;
 } SURROUNDINGS_COMP;
+
+/**
+ * @brief "Text": letters in the world, such as on a sign (resources/text_model.h). They look along the entity's +Z axis, and the
+ * middle of all lines is where the entity is. No light falls on them.
+ */
+typedef struct TEXT_COMP {
+    /** @brief UTF-8, with "\n" for a new line. Not yet from right to left, or with joined letters. */
+    char text[TEXT_MODEL_TEXT_MAX];
+    /** @brief A .ttf or .ttc file. ASSET_ID_NONE: the engine's. */
+    ASSET_ID font;
+    /** @brief In meters, from the top of a high letter to the bottom of a low one. */
+    f32 size;
+    /** @brief In meters: longer lines go on in the next one. 0: only where the text says so. */
+    f32 width;
+    /** @brief Times the size, from one line to the next. */
+    f32 line_height;
+    E_TEXT_ALIGNMENT alignment;
+    Color color;
+} TEXT_COMP;
 
 /** @brief "PictureEffect": changes the whole picture, such as fog, or everything in gray. The UI stays as it is. It needs no Transform. */
 typedef struct PICTURE_EFFECT_COMP {
@@ -203,6 +225,18 @@ typedef struct TRIGGER_AREA_COMP {
     /** @brief Also tells in every step who is still inside. */
     b8 reports_stay;
 } TRIGGER_AREA_COMP;
+
+/**
+ * @brief "AreaSwitch": switches entities on and off when somebody with a CharacterController comes into the TriggerArea of the same
+ * entity (scene/scene_switch.h). It is with an entity and everything below it: what is off isn't drawn, gives no light, changes no
+ * picture and plays no animation. Bodies and sounds go on. While nobody in the scene has a CharacterController, everything is on.
+ */
+typedef struct AREA_SWITCH_COMP {
+    /** @brief On while somebody is inside, and off otherwise. If several have the same one, it is on while somebody is in any of them. */
+    ENTITY_HANDLE on_inside;
+    /** @brief The other way round. If an entity is both for different ones, it is off if any of them says so. */
+    ENTITY_HANDLE off_inside;
+} AREA_SWITCH_COMP;
 
 typedef enum E_CHARACTER_MOTION {
     CHARACTER_WALKING,   // Gravity, the ground, slopes and steps.
@@ -315,6 +349,8 @@ typedef struct ANIMATOR_COMP {
 #define DIRECTIONAL_LIGHT_COMP_DEFAULT ((DIRECTIONAL_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}})
 #define POINT_LIGHT_COMP_DEFAULT ((POINT_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}, .falloff_constant = 1.0f, .falloff_linear = 0.35f, .falloff_quadratic = 0.44f})
 #define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})
+#define SKY_COMP_DEFAULT ((SKY_COMP){.brightness = 1.0f})
+#define TEXT_COMP_DEFAULT ((TEXT_COMP){.size = 0.2f, .line_height = 1.2f, .alignment = TEXT_ALIGNMENT_CENTER, .color = {{{1, 1, 1, 1}}}})
 #define PICTURE_EFFECT_COMP_DEFAULT ((PICTURE_EFFECT_COMP){.is_active = true})
 #define RIGID_BODY_COMP_DEFAULT ((RIGID_BODY_COMP){.linear_damping = 0.05f, .angular_damping = 0.05f, .gravity_factor = 1.0f})
 #define COLLIDER_COMP_DEFAULT ((COLLIDER_COMP){.size = {{{1, 1, 1}}}, .radius = 0.5f, .height = 2.0f, .density = 1000.0f, .friction = 0.5f, .layer = 1U, .mask = 0xFFFFFFFFU})

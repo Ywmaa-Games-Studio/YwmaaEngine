@@ -22,6 +22,8 @@ typedef struct BUILTIN_PROPERTIES {
     const YSTRUCT_DESC* audio_source;
     const YSTRUCT_DESC* audio_listener;
     const YSTRUCT_DESC* animator;
+    const YSTRUCT_DESC* text;
+    const YSTRUCT_DESC* area_switch;
 } BUILTIN_PROPERTIES;
 
 extern const BUILTIN_PROPERTIES builtin_properties;

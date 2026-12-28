@@ -89,6 +89,7 @@
 #include "physics/yphysics_tests.h"
 #include "physics/yphysics_character_tests.h"
 #include "resources/image_png_tests.h"
+#include "resources/text_model_tests.h"
 #include "resources/material_tests.h"
 
 #include <core/logger.h>
@@ -202,6 +203,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(animation_register_tests);
     test_manager_group(skinning_register_tests);
     test_manager_group(image_png_register_tests);
+    test_manager_group(text_model_register_tests);
     test_manager_group(material_register_tests);
 
 

@@ -1,12 +1,13 @@
 # Physics
 
-Things fall, bump into each other and roll away, without code. Three components do that. For somebody who walks there is a fourth one, with [a page of its own](characters.md). Your code pushes them, and hears who comes into an area.
+Things fall, bump into each other and roll away, without code. A Collider and a RigidBody do that. For somebody who walks there is another one, with [a page of its own](characters.md). Your code pushes them, and hears who comes into an area.
 
 | Component | What it makes of an entity |
 |---|---|
 | [Collider](reference/components/Collider.md) | Something that others bump into. On its own it stands still: a floor, a wall |
 | [RigidBody](reference/components/RigidBody.md), with a Collider | Something that falls and is pushed: a box, a ball |
 | [TriggerArea](reference/components/TriggerArea.md), with a Collider | An area that tells your code who comes in and goes out: a door, water, a goal |
+| [AreaSwitch](reference/components/AreaSwitch.md), with a TriggerArea | Switches something on or off while a character is in the area, [without code](scenes.md#switch-something-on-when-somebody-comes) |
 
 ## A box that falls, without code
 

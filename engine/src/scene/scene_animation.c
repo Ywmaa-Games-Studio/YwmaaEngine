@@ -508,7 +508,7 @@ static void item_update(SCENE_ANIMATION* animation, ANIMATED* item, const ANIMAT
 static RENDER_INSTANCE_HANDLE drawn_instance_get(const SCENE_ANIMATION* animation, const ANIMATED* item) {
     const SCENE_TREE* tree = animation->tree;
     const MESH_INSTANCE_COMP* mesh = animation->render_scene ? yworld_get(tree->world, item->entity, tree->mesh_instance) : 0;
-    return mesh && !mesh->is_hidden ? scene_tree_render_instance_get(tree, item->entity) : RENDER_INSTANCE_HANDLE_INVALID;
+    return mesh && !mesh->is_hidden && !scene_tree_is_off(tree, item->entity) ? scene_tree_render_instance_get(tree, item->entity) : RENDER_INSTANCE_HANDLE_INVALID;
 }
 
 static void new_ones_find(SCENE_ANIMATION* animation) {
@@ -533,7 +533,9 @@ void scene_animation_update(SCENE_ANIMATION* animation, f32 delta_time) {
             item_remove(animation, i);
             continue;
         }
-        item_update(animation, &animation->items[i++], animator, delta_time);
+        // What is switched off stands still, without events.
+        ANIMATED* item = &animation->items[i++];
+        if (!scene_tree_is_off(tree, item->entity)) item_update(animation, item, animator, delta_time);
     }
 
     // On all cores. What nobody sees gets its pose when somebody asks for it.

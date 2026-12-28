@@ -24,6 +24,7 @@ extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_look_demo_set(enabled: bool) void;
 extern fn engine_character_course_set(enabled: bool) void;
+extern fn engine_fair_set(room: u32) void;
 extern fn engine_flag_demo_set(enabled: bool) void;
 extern fn engine_outline_demo_set(enabled: bool) void;
 extern fn engine_example_set(name: [*:0]const u8) void;
@@ -56,7 +57,19 @@ pub const RendererBackend = enum(c_int) {
     _,
 };
 // Web entry point
+extern fn emscripten_run_script_string(script: [*:0]const u8) ?[*:0]const u8;
+// Only for the web, and only compiled there.
+fn web_start_read() void {
+    // As --fair and --example=lights: index.html?fair and index.html?example=lights
+    if (emscripten_run_script_string("new URLSearchParams(location.search).has('fair') ? new URLSearchParams(location.search).get('fair') || '1' : ''")) |fair| {
+        if (fair[0] != 0) engine_fair_set(std.fmt.parseInt(u32, std.mem.span(fair), 10) catch 1);
+    }
+    if (emscripten_run_script_string("new URLSearchParams(location.search).get('example') || ''")) |example| {
+        if (example[0] != 0) engine_example_set(example);
+    }
+}
 pub export fn start_web() void {
+    if (builtin.target.os.tag == .emscripten) web_start_read();
     //std.debug.print("Zig starting C engine...\n", .{});
     const backend: RendererBackend = .WEBGPU;
     _ = engine_main(backend);
@@ -117,6 +130,10 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (platform_android_get_launch_extra("example", &value_buffer, value_buffer.len)) {
         engine_example_set(@ptrCast(&value_buffer));
+    }
+    if (platform_android_get_launch_extra("fair", &value_buffer, value_buffer.len)) {
+        const value = std.mem.sliceTo(&value_buffer, 0);
+        engine_fair_set(if (std.mem.eql(u8, value, "false")) 0 else std.fmt.parseInt(u32, value, 10) catch 1);
     }
     if (android_extra_bool("character_course")) {
         engine_character_course_set(true);
@@ -365,6 +382,16 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--character-course")) {
             // Stairs, slopes and platforms, to walk through.
             engine_character_course_set(true);
+        } else if (std.mem.eql(u8, arg, "--fair")) {
+            // A walk past all example scenes: assets/scenes/fair.y_scene.
+            engine_fair_set(1);
+        } else if (std.mem.startsWith(u8, arg, "--fair=")) {
+            // Starts in one of its rooms, such as --fair=3.
+            const value = arg["--fair=".len..];
+            engine_fair_set(std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --fair value: '{s}'.\n", .{value});
+                continue;
+            });
         } else if (std.mem.startsWith(u8, arg, "--example=")) {
             // A scene of assets/scenes/examples, such as --example=lights.
             engine_example_set(arg["--example=".len..]);

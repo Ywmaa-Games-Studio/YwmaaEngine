@@ -26,65 +26,81 @@ Surroundings = { scene = @ext(1) }
 Transform = {}
 
 [entity id="2" name="floor" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 5.5] }
 
 [entity id="3" name="step" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
 Transform = { position = [0.0, 0.6, -1.0], scale = [9.0, 1.2, 1.2] }
 
 [entity id="4" name="step_high" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
 Transform = { position = [0.0, 1.2, -2.2], scale = [9.0, 2.4, 1.2] }
 
 [entity id="5" name="plastic_05" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
 Transform = { position = [-3.0, 0.5, 0.8] }
 
 [entity id="6" name="metal_05" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
 Transform = { position = [-3.0, 1.7, -1.0] }
 
 [entity id="7" name="plastic_25" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
 Transform = { position = [-1.5, 0.5, 0.8] }
 
 [entity id="8" name="metal_25" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
 Transform = { position = [-1.5, 1.7, -1.0] }
 
 [entity id="9" name="plastic_50" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
 Transform = { position = [0.0, 0.5, 0.8] }
 
 [entity id="10" name="metal_50" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
 Transform = { position = [0.0, 1.7, -1.0] }
 
 [entity id="11" name="plastic_75" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
 Transform = { position = [1.5, 0.5, 0.8] }
 
 [entity id="12" name="metal_75" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(12), mesh = @ext(5) }
 Transform = { position = [1.5, 1.7, -1.0] }
 
 [entity id="13" name="plastic_100" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(13), mesh = @ext(5) }
 Transform = { position = [3.0, 0.5, 0.8] }
 
 [entity id="14" name="metal_100" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(14), mesh = @ext(5) }
 Transform = { position = [3.0, 1.7, -1.0] }
 
 [entity id="15" name="cobblestone" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(15), mesh = @ext(5) }
 Transform = { position = [-2.2, 2.9, -2.2] }
 
 [entity id="16" name="paving" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(16), mesh = @ext(5) }
 Transform = { position = [0.0, 2.9, -2.2] }
 
 [entity id="17" name="paving2" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(17), mesh = @ext(5) }
 Transform = { position = [2.2, 2.9, -2.2] }

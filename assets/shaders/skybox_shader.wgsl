@@ -23,6 +23,7 @@ struct global_uniform_object {
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
 #endif
+    options: vec4f,  // x: how bright it is
 };
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
@@ -45,5 +46,6 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    return textureSample(cube_texture, cube_sampler, in.tex_coord);
+    let color = textureSample(cube_texture, cube_sampler, in.tex_coord);
+    return vec4f(color.rgb * global_ubo.options.x, color.a);
 }

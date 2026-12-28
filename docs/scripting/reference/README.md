@@ -23,6 +23,8 @@ New here? Start with the [guide](../README.md).
 - [AudioSource](components/AudioSource.md): A sound that comes from where the entity is, or music that is the same everywhere.
 - [AudioListener](components/AudioListener.md): Hears in place of the camera, such as a character that the camera looks at from far away.
 - [Animator](components/Animator.md): Plays the animations of the entity's MeshInstance, such as those of a character from a glTF file: one at the start, and others when the game's code says so.
+- [Text](components/Text.md): Letters in the world, such as on a sign.
+- [AreaSwitch](components/AreaSwitch.md): Switches entities on or off when a character comes near, such as the light in a room.
 
 ## Functions and types
 

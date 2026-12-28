@@ -17,7 +17,7 @@ struct MATERIAL_PICTURE_SHADER;
 
 /** @brief The window, and each of the frontend's camera outputs. */
 #define PICTURE_EFFECTS_OUTPUTS 5
-#define PICTURE_EFFECTS_MAX_TARGETS 16  // as many as the frontend's HDR targets
+#define PICTURE_EFFECTS_MAX_TARGETS 20  // as many as the frontend's HDR targets
 
 /** @brief One of a picture's effects. */
 typedef struct PICTURE_STEP {

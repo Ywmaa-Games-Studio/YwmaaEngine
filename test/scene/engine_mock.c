@@ -175,7 +175,15 @@ RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const c
     ++scene->sky_generation;
     if (scene->refuses) return RENDER_SKYBOX_HANDLE_INVALID;
     snprintf(scene->sky, sizeof(scene->sky), "%s", sky_name);
+    scene->sky_brightness = 1.0f;
     return (RENDER_SKYBOX_HANDLE){0, scene->sky_generation};
+}
+
+b8 render_scene_skybox_brightness_set(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle, f32 brightness) {
+    if (!scene->sky[0] || handle.generation != scene->sky_generation) return false;
+    scene->calls += brightness != scene->sky_brightness;
+    scene->sky_brightness = brightness;
+    return true;
 }
 
 b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle) {

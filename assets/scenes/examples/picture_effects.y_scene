@@ -1,6 +1,6 @@
 !version = 1
 id = "650e374f-b1d9-4740-91f7-85e8660f95c1"
-description = "Effects over the whole picture: fog, colors and the edge of a lens. The lines of a comic are there too, but switched off."
+description = "Effects over the whole picture, one after another: fog, the lines of a comic (switched off here), colors, and the edge of a lens. A character only has each between two gates."
 
 [ext_resource]
 1 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
@@ -22,93 +22,145 @@ Surroundings = { scene = @ext(1) }
 Transform = {}
 
 [entity id="2" name="floor" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
-Transform = { position = [0.0, -0.1, -4.0], scale = [8.0, 0.2, 14.0] }
+Transform = { position = [0.0, -0.1, -6.0], scale = [8.0, 0.2, 18.0] }
 
 [entity id="3" name="pillar_left" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
-Transform = { position = [-2.5, 1.5, 1.5], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [-2.5, 1.5, 2.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="4" name="pillar_right" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
-Transform = { position = [2.5, 1.5, 1.5], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [2.5, 1.5, 2.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="5" name="beam" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
-Transform = { position = [0.0, 3.1, 1.5], scale = [5.8, 0.2, 0.7] }
+Transform = { position = [0.0, 3.1, 2.0], scale = [5.8, 0.2, 0.7] }
 
 [entity id="6" name="pillar_left" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
-Transform = { position = [-2.5, 1.5, -1.0], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [-2.5, 1.5, -2.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="7" name="pillar_right" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
-Transform = { position = [2.5, 1.5, -1.0], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [2.5, 1.5, -2.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="8" name="beam" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
-Transform = { position = [0.0, 3.1, -1.0], scale = [5.8, 0.2, 0.7] }
+Transform = { position = [0.0, 3.1, -2.0], scale = [5.8, 0.2, 0.7] }
 
 [entity id="9" name="pillar_left" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
-Transform = { position = [-2.5, 1.5, -3.5], scale = [0.6, 3.0, 0.6] }
-
-[entity id="10" name="pillar_right" parent="1"]
-MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
-Transform = { position = [2.5, 1.5, -3.5], scale = [0.6, 3.0, 0.6] }
-
-[entity id="11" name="beam" parent="1"]
-MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
-Transform = { position = [0.0, 3.1, -3.5], scale = [5.8, 0.2, 0.7] }
-
-[entity id="12" name="pillar_left" parent="1"]
-MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
 Transform = { position = [-2.5, 1.5, -6.0], scale = [0.6, 3.0, 0.6] }
 
-[entity id="13" name="pillar_right" parent="1"]
-MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+[entity id="10" name="pillar_right" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
 Transform = { position = [2.5, 1.5, -6.0], scale = [0.6, 3.0, 0.6] }
 
-[entity id="14" name="beam" parent="1"]
+[entity id="11" name="beam" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
 Transform = { position = [0.0, 3.1, -6.0], scale = [5.8, 0.2, 0.7] }
 
+[entity id="12" name="pillar_left" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-2.5, 1.5, -10.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="13" name="pillar_right" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [2.5, 1.5, -10.0], scale = [0.6, 3.0, 0.6] }
+
+[entity id="14" name="beam" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
+Transform = { position = [0.0, 3.1, -10.0], scale = [5.8, 0.2, 0.7] }
+
 [entity id="15" name="pillar_left" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
-Transform = { position = [-2.5, 1.5, -8.5], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [-2.5, 1.5, -14.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="16" name="pillar_right" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
-Transform = { position = [2.5, 1.5, -8.5], scale = [0.6, 3.0, 0.6] }
+Transform = { position = [2.5, 1.5, -14.0], scale = [0.6, 3.0, 0.6] }
 
 [entity id="17" name="beam" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(6), mesh = @ext(3) }
-Transform = { position = [0.0, 3.1, -8.5], scale = [5.8, 0.2, 0.7] }
+Transform = { position = [0.0, 3.1, -14.0], scale = [5.8, 0.2, 0.7] }
 
 [entity id="18" name="duck" parent="1"]
+Collider = { shape = "hull" }
 MeshInstance = { mesh = @ext(9) }
-Transform = { position = [-0.8, 0.0, 0.0] }
+Transform = { position = [-1.2, 0.0, -0.5] }
 
 [entity id="19" name="duck" parent="1"]
+Collider = { shape = "hull" }
 MeshInstance = { mesh = @ext(9) }
-Transform = { position = [0.8, 0.0, -5.0] }
+Transform = { position = [1.2, 0.0, -8.5] }
 
 [entity id="20" name="duck" parent="1"]
+Collider = { shape = "hull" }
 MeshInstance = { mesh = @ext(9) }
-Transform = { position = [-0.5, 0.0, -9.0] }
+Transform = { position = [-0.8, 0.0, -12.5] }
 
 [entity id="21" name="fog" parent="1"]
+AreaSwitch = { on_inside = @entity(21) }
+Collider = { size = [8.0, 4.0, 4.0] }
 PictureEffect = { material = @ext(10) }
-Transform = {}
+Transform = { position = [0.0, 2.0, 0.0] }
+TriggerArea = {}
 
 [entity id="22" name="ink" parent="1"]
+AreaSwitch = { on_inside = @entity(22) }
+Collider = { size = [8.0, 4.0, 4.0] }
 PictureEffect = { is_active = false, material = @ext(11), order = 1 }
-Transform = {}
+Transform = { position = [0.0, 2.0, -4.0] }
+TriggerArea = {}
 
 [entity id="23" name="grade" parent="1"]
+AreaSwitch = { on_inside = @entity(23) }
+Collider = { size = [8.0, 4.0, 4.0] }
 PictureEffect = { material = @ext(12), order = 2 }
-Transform = {}
+Transform = { position = [0.0, 2.0, -8.0] }
+TriggerArea = {}
 
 [entity id="24" name="lens" parent="1"]
+AreaSwitch = { on_inside = @entity(24) }
+Collider = { size = [8.0, 4.0, 4.0] }
 PictureEffect = { material = @ext(13), order = 3 }
-Transform = {}
+Transform = { position = [0.0, 2.0, -12.0] }
+TriggerArea = {}
+
+[entity id="25" name="duck" parent="1"]
+Collider = { shape = "hull" }
+MeshInstance = { mesh = @ext(9) }
+Transform = { position = [1.0, 0.0, -4.5] }
+
+[entity id="26" name="word" parent="1"]
+Text = { color = [0.05, 0.05, 0.05, 1.0], text = "Fog" }
+Transform = { position = [0.0, 3.1, 2.36] }
+
+[entity id="27" name="word" parent="1"]
+Text = { color = [0.05, 0.05, 0.05, 1.0], text = "Comic" }
+Transform = { position = [0.0, 3.1, -1.64] }
+
+[entity id="28" name="word" parent="1"]
+Text = { color = [0.05, 0.05, 0.05, 1.0], text = "Colors" }
+Transform = { position = [0.0, 3.1, -5.64] }
+
+[entity id="29" name="word" parent="1"]
+Text = { color = [0.05, 0.05, 0.05, 1.0], text = "Lens" }
+Transform = { position = [0.0, 3.1, -9.64] }

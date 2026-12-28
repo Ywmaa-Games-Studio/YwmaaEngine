@@ -649,7 +649,8 @@ static void components_write(HELP_WRITER* index) {
     } fields[] = {{tree->transform, "transform"}, {tree->name, "name"}, {tree->mesh_instance, "mesh_instance"}, {tree->directional_light, "directional_light"},
                   {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->surroundings, "surroundings"}, {tree->picture_effect, "picture_effect"}, {tree->mesh_materials, "mesh_materials"},
                   {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"},
-                  {tree->character_controller, "character_controller"}, {tree->audio_source, "audio_source"}, {tree->audio_listener, "audio_listener"}, {tree->animator, "animator"}};
+                  {tree->character_controller, "character_controller"}, {tree->audio_source, "audio_source"}, {tree->audio_listener, "audio_listener"}, {tree->animator, "animator"},
+                  {tree->text, "text"}, {tree->area_switch, "area_switch"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {
         const COMPONENT_DESC* desc = yworld_component_desc(tree->world, (COMPONENT_ID)id);
         if (!help_component_is_shown(desc)) continue;
@@ -657,7 +658,7 @@ static void components_write(HELP_WRITER* index) {
         const char* field = 0;
         for (u32 i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) if (fields[i].component == id) field = fields[i].field;
         if (!field) PROBLEM("the component %s isn't in `fields` of docs_tool.c.", desc->name);
-        const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area;
+        const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area || id == tree->area_switch;
         const b8 is_character = id == tree->character_controller;
         const b8 is_sound = id == tree->audio_source || id == tree->audio_listener, is_animation = id == tree->animator;
         char in_code[512], anchor[96];

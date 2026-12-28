@@ -49,7 +49,7 @@ Build & Run + choosing renderer : ```zig build run -- --renderer=VULKAN/WEBGPU``
 
 Build & Run the editor : ```zig build editor``` opens this repository as a project, ```zig build editor -- <folder>``` another one. ```zig build run -Deditor=true``` builds it into the testbed (F7).
 
-Example scenes, one for each topic, are in ```assets/scenes/examples```. Open them in the editor, or show one with ```zig build run -- --example=lights```
+Example scenes, one for each topic, are in ```assets/scenes/examples```. Open them in the editor, or show one with ```zig build run -- --example=lights```. ```zig build run -- --fair``` is a walk past all of them
 
 A small, complete game made in the editor is in [games/gem_run](games/gem_run/README.md).
 
@@ -171,6 +171,7 @@ To try it without a headset, Monado has a simulated one: ```SIMULATED_ENABLE=1 m
  - Right thumbstick: turn (left/right), fly (up/down)
  - A button or right trigger: load/unload the scene
  - With ```--character-course``` (on the Quest: ```--ez character_course true```), you walk through a course instead: right thumbstick up jumps, down crouches, and the moving platforms hum from where they are. On a PC and a phone, the camera is behind the character, and C on the keyboard changes to its eyes
+ - With ```--fair``` (on Android and the Quest: ```--ez fair true```, on the web: ```index.html?fair```), you walk past all example scenes in the same way. ```--fair=3``` starts in the third room
 
 ### Known limitations
 

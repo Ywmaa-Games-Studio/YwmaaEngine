@@ -18,18 +18,22 @@ Surroundings = { scene = @ext(9) }
 Transform = {}
 
 [entity id="33d76466" name="outlines_floor" parent="5d6e3e3c"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [10.0, 0.2, 3.6] }
 
 [entity id="b8f202a2" name="outlines_wall" parent="5d6e3e3c"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, 1.5, -1.7], scale = [10.0, 3.0, 0.2] }
 
 [entity id="ba6d2a01" name="outline_toon" parent="5d6e3e3c"]
+Collider = { shape = "hull" }
 MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
 Transform = { position = [-3.9, 0.0, 0.0] }
 
 [entity id="dd75a21c" name="outline_box" parent="5d6e3e3c"]
+Collider = {}
 MeshInstance = { material_override = @ext(5), mesh = @ext(1) }
 Transform = { position = [-1.9, 0.6, 0.0], rotation = [0.0, 0.3007058, 0.0, 0.95371693], scale = [1.0, 1.2, 0.8] }
 

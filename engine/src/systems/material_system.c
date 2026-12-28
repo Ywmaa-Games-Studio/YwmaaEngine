@@ -115,6 +115,7 @@ typedef struct MATERIAL_SYSTEM_STATE {
     TEXTURE_MAP* env_cubemap;
     TEXTURE_MAP* irradiance_map;
     TEXTURE_MAP* prefilter_map;
+    f32 sky_brightness;
     TEXTURE_MAP default_env_cubemap;
     TEXTURE brdf_lut_texture;
     TEXTURE_MAP brdf_lut_map;
@@ -236,6 +237,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.irradiance_map = INVALID_ID_U16;
     state_ptr->material_locations.prefilter_map = INVALID_ID_U16;
     state_ptr->material_locations.brdf_lut = INVALID_ID_U16;
+    state_ptr->sky_brightness = 1.0f;
     state_ptr->material_locations.light_options = INVALID_ID_U16;
     for (u32 c = 0; c < 4; ++c) {
         state_ptr->shadow_light_spaces[c] = Matrice4_identity();
@@ -647,13 +649,14 @@ void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector
     state_ptr->shadow_map = shadow_map;
 }
 
-void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradiance_map, TEXTURE_MAP* prefilter_map) {
+void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradiance_map, TEXTURE_MAP* prefilter_map, f32 brightness) {
     if (!state_ptr) {
         return;
     }
     state_ptr->env_cubemap = env_cubemap;
     state_ptr->irradiance_map = irradiance_map;
     state_ptr->prefilter_map = prefilter_map;
+    state_ptr->sky_brightness = brightness;
 }
 
 b8 material_system_apply_global(u32 shader_id,\
@@ -695,7 +698,7 @@ b8 material_system_apply_global(u32 shader_id,\
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.prefilter_map, pref_map));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.brdf_lut, &state_ptr->brdf_lut_map));
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        Vector4 light_options = {{{gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f, 0.0f}}};
+        Vector4 light_options = {{{gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity * state_ptr->sky_brightness, gfx.debug_shadow_cascades ? 1.0f : 0.0f, 0.0f}}};
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_options, &light_options));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, eyes->positions));
@@ -828,7 +831,7 @@ void material_system_world_globals_get(
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
     out_globals->light_options = (Vector4){{{
         gfx.ibl_enabled ? 1.0f : 0.0f,
-        gfx.ibl_intensity,
+        gfx.ibl_intensity * state_ptr->sky_brightness,
         gfx.debug_shadow_cascades ? 1.0f : 0.0f,
         0.0f}}};
 

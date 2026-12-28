@@ -75,6 +75,10 @@ typedef struct SCENE_TREE {
     COMPONENT_ID audio_seen;  // For scene_audio.h: a sparse tag for each AudioSource that it knows.
     COMPONENT_ID animator;
     struct SCENE_ANIMATION* animation;  // scene_animation.h. 0: there is none.
+    COMPONENT_ID text;
+    COMPONENT_ID area_switch;
+    COMPONENT_ID off;  // A sparse tag: scene_tree_off_set. What is below such an entity doesn't have it.
+    COMPONENT_ID switched_off;  // For scene_switch.h: a sparse tag for those that an AreaSwitch has switched off.
 } SCENE_TREE;
 
 /** @brief 0 if there is no memory. */
@@ -117,6 +121,14 @@ YAPI ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, E
  * that is older, and a body of the physics is drawn between two steps. False if the entity is gone.
  */
 YAPI b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Matrice4* out_matrix);
+
+/**
+ * @brief Switches an entity and everything below it off or on: what is off isn't drawn, gives no light, changes no picture and plays
+ * no animation. It isn't saved. Bodies of the physics and sounds don't know of it.
+ */
+YAPI void scene_tree_off_set(SCENE_TREE* tree, ENTITY_HANDLE entity, b8 is_off);
+/** @brief Whether the entity, or one above it, is switched off. */
+YAPI b8 scene_tree_is_off(const SCENE_TREE* tree, ENTITY_HANDLE entity);
 
 /** @brief The instance that shows the entity's MeshInstance. An Animator (scene_animation.h) plays its animations. Invalid before the next update, and if nothing is drawn. */
 YAPI RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);

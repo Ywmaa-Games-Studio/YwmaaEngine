@@ -1,0 +1,559 @@
+!version = 1
+id = "350ff821-c644-4372-b57e-b774b44bcac6"
+description = "A walk past all example scenes, in four rooms. Only the room where somebody is, and the light that belongs to it, is on. Played by the testbed's Player."
+
+[ext_resource]
+1 = { id = "27cbfb84-0628-4c63-9047-95b6ed955835", path = "res://skies/skybox.y_sky" }
+2 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+3 = { id = "f53b87f8-80d6-4f3b-a8cb-6f24b985db25", path = "res://scenes/examples/night.y_scene" }
+4 = { id = "d5339e42-3ed9-4320-b073-ae81928776d2", path = "res://materials/fair_floor.y_material" }
+5 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+6 = { id = "bb43cf23-a7d8-465a-8d83-4659a02c14b3", path = "res://materials/color_white.y_material" }
+7 = { id = "4b8d23c3-720f-4cea-90f0-b3f9b0b3b395", path = "res://materials/fair_sign.y_material" }
+8 = { id = "1dcaffa6-10ab-4e94-a956-136b489f6a14", path = "res://materials/color_yellow.y_material" }
+9 = { id = "405f72fa-9299-4ea1-8056-379f7658b0fa", path = "res://materials/color_blue.y_material" }
+10 = { id = "e7b00cf0-94a9-42c1-94f3-3d0b6df039e1", path = "res://materials/glow_red.y_material" }
+11 = { id = "ff2095f9-bb6b-49fb-aed0-366624d08e14", path = "res://materials/color_green.y_material" }
+12 = { id = "0d2c6d32-8562-45bc-87d6-b988aec7b2a8", path = "res://scenes/examples/metal_roughness.y_scene" }
+13 = { id = "ed2926a0-75ce-4264-ab8c-f63a907e192d", path = "res://scenes/fair_sign.y_scene" }
+14 = { id = "5628ed5a-27f6-4573-a583-117b0d91ab34", path = "res://scenes/examples/outlines.y_scene" }
+15 = { id = "08089e13-fc86-4ae0-9e12-cdd8221e44a9", path = "res://scenes/examples/looks.y_scene" }
+16 = { id = "e77c81fa-cf02-4b98-9094-ac242b7e2105", path = "res://scenes/examples/sky.y_scene" }
+17 = { id = "f9045ecd-b33e-4425-a441-7c37ef5709a0", path = "res://scenes/examples/physics.y_scene" }
+18 = { id = "c5d378fb-067d-47e9-9069-90c837cf0353", path = "res://scenes/examples/shadows.y_scene" }
+19 = { id = "967c8219-50c2-42b6-a420-6dc573ee47cf", path = "res://scenes/examples/flags.y_scene" }
+20 = { id = "8d815a41-4c34-440f-ba3d-b14e9995d7cb", path = "res://scenes/examples/animated_characters.y_scene" }
+21 = { id = "8a00ace4-7976-41af-8040-8021f9fc8e94", path = "res://scenes/examples/cutout_glow.y_scene" }
+22 = { id = "00bca783-2d6d-4a11-9f28-67eaab018217", path = "res://scenes/examples/lights.y_scene" }
+23 = { id = "44fe42ee-7f61-4b9a-899f-cf0f24520fe7", path = "res://scenes/examples/sound.y_scene" }
+24 = { id = "650e374f-b1d9-4740-91f7-85e8660f95c1", path = "res://scenes/examples/picture_effects.y_scene" }
+25 = { id = "464f13ec-3765-4710-8a78-16f4471c7235", path = "res://sounds/jump.wav" }
+26 = { id = "f408c893-927c-4788-be3a-d5ccaf1e949e", path = "res://models/Rogue.glb" }
+
+[entity id="1" name="fair"]
+Transform = {}
+
+[entity id="2" instance=@ext(2) name="day" parent="1"]
+
+[entity id="3" instance=@ext(3) name="night" parent="1"]
+Sky = { brightness = 0.03, sky = @ext(1) }
+
+[entity id="3/2" removed=true]
+
+[entity id="4" name="hall" parent="1"]
+Transform = {}
+
+[entity id="5" name="floor" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(4), mesh = @ext(5) }
+Transform = { position = [0.0, -0.5, 0.0], scale = [52.6, 1.0, 40.6] }
+
+[entity id="6" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [0.0, 2.0, -20.0], scale = [52.3, 4.0, 0.3] }
+
+[entity id="7" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [0.0, 2.0, 20.0], scale = [52.3, 4.0, 0.3] }
+
+[entity id="8" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-26.0, 2.0, 0.0], scale = [0.3, 4.0, 40.0] }
+
+[entity id="9" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [26.0, 2.0, 0.0], scale = [0.3, 4.0, 40.0] }
+
+[entity id="10" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-15.3, 2.0, 1.5], scale = [21.4, 4.0, 0.3] }
+
+[entity id="11" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.675, 2.0, 1.5], scale = [0.65, 4.0, 0.3] }
+
+[entity id="12" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-3.3, 3.35, 1.5], scale = [2.6, 1.3, 0.3] }
+
+[entity id="13" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-20.65, 2.0, -1.5], scale = [10.7, 4.0, 0.3] }
+
+[entity id="14" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-7.025, 2.0, -1.5], scale = [11.35, 4.0, 0.3] }
+
+[entity id="15" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-14.0, 3.35, -1.5], scale = [2.6, 1.3, 0.3] }
+
+[entity id="16" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 2.0, -12.65], scale = [0.3, 4.0, 14.7] }
+
+[entity id="17" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 2.0, -2.1], scale = [0.3, 4.0, 1.2] }
+
+[entity id="18" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 3.35, -4.0], scale = [0.3, 1.3, 2.6] }
+
+[entity id="19" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 2.0, -17.9], scale = [0.3, 4.0, 4.2] }
+
+[entity id="20" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 2.0, -7.35], scale = [0.3, 4.0, 11.7] }
+
+[entity id="21" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 3.35, -14.5], scale = [0.3, 1.3, 2.6] }
+
+[entity id="22" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [6.275, 2.0, -1.5], scale = [9.85, 4.0, 0.3] }
+
+[entity id="23" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [19.9, 2.0, -1.5], scale = [12.2, 4.0, 0.3] }
+
+[entity id="24" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [12.5, 3.35, -1.5], scale = [2.6, 1.3, 0.3] }
+
+[entity id="25" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [11.275, 2.0, 1.5], scale = [19.85, 4.0, 0.3] }
+
+[entity id="26" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [24.9, 2.0, 1.5], scale = [2.2, 4.0, 0.3] }
+
+[entity id="27" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [22.5, 3.35, 1.5], scale = [2.6, 1.3, 0.3] }
+
+[entity id="28" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 2.0, 2.6], scale = [0.3, 4.0, 2.2] }
+
+[entity id="29" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 2.0, 13.15], scale = [0.3, 4.0, 13.7] }
+
+[entity id="30" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [1.5, 3.35, 5.0], scale = [0.3, 1.3, 2.6] }
+
+[entity id="31" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 2.0, 8.25], scale = [0.3, 4.0, 13.5] }
+
+[entity id="32" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 2.0, 18.8], scale = [0.3, 4.0, 2.4] }
+
+[entity id="33" name="wall" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [-1.5, 3.35, 16.3], scale = [0.3, 1.3, 2.6] }
+
+[entity id="34" name="roof" parent="4"]
+Collider = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(5) }
+Transform = { position = [12.25, 4.1, -9.25], scale = [28.1, 0.2, 22.1] }
+
+[entity id="35" name="board" parent="4"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [-3.3, 2.0, -1.35], scale = [2.9, 0.6, 0.03] }
+
+[entity id="36" name="way" parent="4"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], size = 0.36, text = "← 2 MOVEMENT" }
+Transform = { position = [-3.3, 2.0, -1.33] }
+
+[entity id="37" name="board" parent="4"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [1.35, 2.0, -4.0], rotation = [0.0, -0.7071068, 0.0, 0.7071068], scale = [2.9, 0.6, 0.03] }
+
+[entity id="38" name="way" parent="4"]
+Text = { color = [1.0, 0.4, 0.35, 1.0], size = 0.36, text = "← 3 NIGHT" }
+Transform = { position = [1.33, 2.0, -4.0], rotation = [0.0, -0.7071068, 0.0, 0.7071068] }
+
+[entity id="39" name="board" parent="4"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [12.5, 2.0, 1.35], rotation = [0.0, 1.0, 0.0, 0.0], scale = [2.9, 0.6, 0.03] }
+
+[entity id="40" name="way" parent="4"]
+Text = { color = [0.4, 0.9, 0.5, 1.0], size = 0.36, text = "← 4 EFFECTS" }
+Transform = { position = [12.5, 2.0, 1.33], rotation = [0.0, 1.0, 0.0, 0.0] }
+
+[entity id="41" name="board" parent="4"]
+MeshInstance = { material_override = @ext(7), mesh = @ext(5) }
+Transform = { position = [-1.35, 2.0, 5.0], rotation = [0.0, 0.7071068, 0.0, 0.7071068], scale = [2.9, 0.6, 0.03] }
+
+[entity id="42" name="way" parent="4"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], size = 0.36, text = "← 1 SURFACES" }
+Transform = { position = [-1.33, 2.0, 5.0], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+
+[entity id="43" name="room_1" parent="1"]
+Transform = {}
+
+[entity id="44" name="band" parent="43"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-25.84, 3.88, 10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="45" name="band" parent="43"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-1.66, 3.88, 10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="46" name="band" parent="43"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-13.75, 3.88, 1.66], scale = [24.2, 0.16, 0.04] }
+
+[entity id="47" name="band" parent="43"]
+MeshInstance = { material_override = @ext(8), mesh = @ext(5) }
+Transform = { position = [-13.75, 3.88, 19.84], scale = [24.2, 0.16, 0.04] }
+
+[entity id="68" instance=@ext(12) name="metal_roughness" parent="43"]
+Transform = { position = [-21.0, 0.1, 4.6] }
+
+[entity id="69" instance=@ext(13) name="sign" parent="43"]
+Transform = { position = [-24.0, 0.0, 7.9], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="69/5"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], text = "Metal and roughness" }
+
+[entity id="69/6"]
+Text = { text = "Plastic in front, metal behind it, stones on top. From smooth on the left to rough on the right." }
+
+[entity id="69/7"]
+Text = { text = "assets/scenes/examples/metal_roughness.y_scene" }
+
+[entity id="70" instance=@ext(14) name="outlines" parent="43"]
+Transform = { position = [-10.4, 0.1, 3.8] }
+
+[entity id="71" instance=@ext(13) name="sign" parent="43"]
+Transform = { position = [-13.9, 0.0, 6.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="71/5"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], text = "Outlines" }
+
+[entity id="71/6"]
+Text = { text = "Lines around things, with every look, on moving cloth and around holes." }
+
+[entity id="71/7"]
+Text = { text = "assets/scenes/examples/outlines.y_scene" }
+
+[entity id="72" instance=@ext(15) name="looks" parent="43"]
+Transform = { position = [-14.6, 0.1, 11.6] }
+
+[entity id="73" instance=@ext(13) name="sign" parent="43"]
+Transform = { position = [-18.6, 0.0, 14.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="73/5"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], text = "Looks" }
+
+[entity id="73/6"]
+Text = { text = "The same duck five times: realistic, a cartoon, shiny, without light, and in a look of its own." }
+
+[entity id="73/7"]
+Text = { text = "assets/scenes/examples/looks.y_scene" }
+
+[entity id="74" instance=@ext(16) name="sky" parent="43"]
+Transform = { position = [-23.6, 0.1, 14.2], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+
+[entity id="75" instance=@ext(13) name="sign" parent="43"]
+Transform = { position = [-21.05, 0.0, 17.2], rotation = [0.0, 0.809017, 0.0, 0.5877853] }
+
+[entity id="75/5"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], text = "Sky" }
+
+[entity id="75/6"]
+Text = { text = "What the sky does to a mirror, rough metal, plastic and something white." }
+
+[entity id="75/7"]
+Text = { text = "assets/scenes/examples/sky.y_scene" }
+
+[entity id="76" instance=@ext(13) name="sign" parent="43"]
+Transform = { position = [-8.4, 0.0, 13.0], rotation = [0.0, -0.2419219, 0.0, 0.9702957] }
+
+[entity id="76/5"]
+Text = { color = [1.0, 0.75, 0.2, 1.0], text = "Welcome" }
+
+[entity id="76/6"]
+Text = { text = "Walk once around, through four rooms. Each sign says what is shown, and which file to open in the editor." }
+
+[entity id="76/7"]
+Text = { text = "assets/scenes/fair.y_scene" }
+
+[entity id="48" name="room_2" parent="1"]
+Transform = {}
+
+[entity id="49" name="band" parent="48"]
+MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
+Transform = { position = [-25.84, 3.88, -10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="50" name="band" parent="48"]
+MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
+Transform = { position = [-1.66, 3.88, -10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="51" name="band" parent="48"]
+MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
+Transform = { position = [-13.75, 3.88, -19.84], scale = [24.2, 0.16, 0.04] }
+
+[entity id="52" name="band" parent="48"]
+MeshInstance = { material_override = @ext(9), mesh = @ext(5) }
+Transform = { position = [-13.75, 3.88, -1.66], scale = [24.2, 0.16, 0.04] }
+
+[entity id="77" instance=@ext(17) name="physics" parent="48"]
+Transform = { position = [-19.9, 0.1, -16.7] }
+
+[entity id="78" instance=@ext(13) name="sign" parent="48"]
+Transform = { position = [-23.9, 0.0, -13.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="78/5"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], text = "Physics" }
+
+[entity id="78/6"]
+Text = { text = "A ball, dominoes, things that bounce, and a tower. Walk into them." }
+
+[entity id="78/7"]
+Text = { text = "assets/scenes/examples/physics.y_scene" }
+
+[entity id="79" instance=@ext(18) name="shadows" parent="48"]
+Transform = { position = [-8.0, 0.1, -16.7] }
+
+[entity id="80" instance=@ext(13) name="sign" parent="48"]
+Transform = { position = [-11.5, 0.0, -13.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="80/5"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], text = "Shadows" }
+
+[entity id="80/6"]
+Text = { text = "Thin and thick posts, a corner with boxes, and balls that float." }
+
+[entity id="80/7"]
+Text = { text = "assets/scenes/examples/shadows.y_scene" }
+
+[entity id="81" instance=@ext(19) name="flags" parent="48"]
+Transform = { position = [-23.9, 0.1, -7.0], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+
+[entity id="82" instance=@ext(13) name="sign" parent="48"]
+Transform = { position = [-21.55, 0.0, -4.0], rotation = [0.0, 0.809017, 0.0, 0.5877853] }
+
+[entity id="82/5"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], text = "Flags" }
+
+[entity id="82/6"]
+Text = { text = "The shader moves the cloth. Nothing else does." }
+
+[entity id="82/7"]
+Text = { text = "assets/scenes/examples/flags.y_scene" }
+
+[entity id="83" instance=@ext(20) name="animated_characters" parent="48"]
+Transform = { position = [-11.0, 0.1, -8.2] }
+
+[entity id="84" instance=@ext(13) name="sign" parent="48"]
+Transform = { position = [-14.5, 0.0, -5.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="84/5"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], text = "Characters" }
+
+[entity id="84/6"]
+Text = { text = "Animals and a hero with an Animator each. Come closer to hear the steps." }
+
+[entity id="84/7"]
+Text = { text = "assets/scenes/examples/animated_characters.y_scene" }
+
+[entity id="53" name="room_3" parent="1"]
+Transform = {}
+
+[entity id="54" name="band" parent="53"]
+MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
+Transform = { position = [1.66, 3.88, -10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="55" name="band" parent="53"]
+MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
+Transform = { position = [25.84, 3.88, -10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="56" name="band" parent="53"]
+MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
+Transform = { position = [13.75, 3.88, -19.84], scale = [24.2, 0.16, 0.04] }
+
+[entity id="57" name="band" parent="53"]
+MeshInstance = { material_override = @ext(10), mesh = @ext(5) }
+Transform = { position = [13.75, 3.88, -1.66], scale = [24.2, 0.16, 0.04] }
+
+[entity id="85" instance=@ext(21) name="cutout_glow" parent="53"]
+Transform = { position = [8.4, 0.1, -17.2] }
+
+[entity id="86" instance=@ext(13) name="sign" parent="53"]
+Transform = { position = [5.4, 0.0, -14.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="86/5"]
+Text = { color = [1.0, 0.4, 0.35, 1.0], text = "Holes and glow" }
+
+[entity id="86/6"]
+Text = { text = "A fence with holes, and things that shine by themselves." }
+
+[entity id="86/7"]
+Text = { text = "assets/scenes/examples/cutout_glow.y_scene" }
+
+[entity id="87" instance=@ext(22) name="lights" parent="53"]
+Transform = { position = [19.2, 0.1, -16.7] }
+
+[entity id="88" instance=@ext(13) name="sign" parent="53"]
+Transform = { position = [14.7, 0.0, -13.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="88/5"]
+Text = { color = [1.0, 0.4, 0.35, 1.0], text = "Lights" }
+
+[entity id="88/6"]
+Text = { text = "64 lamps. Each one only lights up what is near it." }
+
+[entity id="88/7"]
+Text = { text = "assets/scenes/examples/lights.y_scene" }
+
+[entity id="89" instance=@ext(23) name="sound" parent="53"]
+Transform = { position = [20.2, 0.1, -4.5], rotation = [0.0, 1.0, 0.0, 0.0] }
+
+[entity id="90" instance=@ext(13) name="sign" parent="53"]
+Transform = { position = [24.2, 0.0, -7.55], rotation = [0.0, 0.9876883, 0.0, -0.1564345] }
+
+[entity id="90/5"]
+Text = { color = [1.0, 0.4, 0.35, 1.0], text = "Sound" }
+
+[entity id="90/6"]
+Text = { text = "Three sounds that come from somewhere. Walk from one to the next, or close your eyes." }
+
+[entity id="90/7"]
+Text = { text = "assets/scenes/examples/sound.y_scene" }
+
+[entity id="58" name="room_4" parent="1"]
+Transform = {}
+
+[entity id="59" name="band" parent="58"]
+MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
+Transform = { position = [1.66, 3.88, 10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="60" name="band" parent="58"]
+MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
+Transform = { position = [25.84, 3.88, 10.75], scale = [0.04, 0.16, 18.2] }
+
+[entity id="61" name="band" parent="58"]
+MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
+Transform = { position = [13.75, 3.88, 1.66], scale = [24.2, 0.16, 0.04] }
+
+[entity id="62" name="band" parent="58"]
+MeshInstance = { material_override = @ext(11), mesh = @ext(5) }
+Transform = { position = [13.75, 3.88, 19.84], scale = [24.2, 0.16, 0.04] }
+
+[entity id="91" instance=@ext(13) name="sign" parent="58"]
+Transform = { position = [20.6, 0.0, 6.4], rotation = [0.0, 0.976296, 0.0, 0.2164396] }
+
+[entity id="91/5"]
+Text = { color = [0.4, 0.9, 0.5, 1.0], text = "Effects" }
+
+[entity id="91/6"]
+Text = { text = "Each one is only on between two gates. Walk through." }
+
+[entity id="91/7"]
+Text = { text = "assets/scenes/examples/picture_effects.y_scene" }
+
+[entity id="92" instance=@ext(24) name="picture_effects" parent="58"]
+Transform = { position = [20.5, 0.1, 11.0], rotation = [0.0, 0.7071068, 0.0, 0.7071068] }
+
+[entity id="92/22"]
+PictureEffect = { is_active = true }
+
+[entity id="93" instance=@ext(13) name="sign" parent="58"]
+Transform = { position = [6.0, 0.0, 18.6], rotation = [0.0, 1.0, 0.0, 0.0] }
+
+[entity id="93/5"]
+Text = { color = [0.4, 0.9, 0.5, 1.0], text = "One more" }
+
+[entity id="93/6"]
+Text = { text = "Stairs, slopes and moving platforms need more room than there is here." }
+
+[entity id="93/7"]
+Text = { text = "assets/scenes/examples/character_course.y_scene" }
+
+[entity id="63" name="area_1" parent="1"]
+AreaSwitch = { on_inside = @entity(43) }
+Collider = { size = [27.5, 6.0, 21.5] }
+Transform = { position = [-12.25, 2.8, 9.25] }
+TriggerArea = {}
+
+[entity id="64" name="area_2" parent="1"]
+AreaSwitch = { on_inside = @entity(48) }
+Collider = { size = [27.5, 6.0, 21.5] }
+Transform = { position = [-12.25, 2.8, -9.25] }
+TriggerArea = {}
+
+[entity id="65" name="area_3" parent="1"]
+AreaSwitch = { on_inside = @entity(53) }
+Collider = { size = [27.5, 6.0, 21.5] }
+Transform = { position = [12.25, 2.8, -9.25] }
+TriggerArea = {}
+
+[entity id="66" name="area_4" parent="1"]
+AreaSwitch = { on_inside = @entity(58) }
+Collider = { size = [27.5, 6.0, 21.5] }
+Transform = { position = [12.25, 2.8, 9.25] }
+TriggerArea = {}
+
+[entity id="67" name="area_night" parent="1"]
+AreaSwitch = { off_inside = @entity(2), on_inside = @entity(3) }
+Collider = { size = [26.0, 6.0, 20.0] }
+Transform = { position = [13.0, 2.8, -10.0] }
+TriggerArea = {}
+
+[entity id="94" name="hero" parent="1"]
+CharacterController = {}
+Player = { figure = @entity(95), jump_sound = @ext(25) }
+Transform = { position = [-12.6, 0.01, 15.4] }
+
+[entity id="95" name="figure" parent="94"]
+Animator = { clip = "Idle" }
+AudioSource = { min_distance = 4.0, volume = 0.7 }
+MeshInstance = { mesh = @ext(26) }
+Transform = { rotation = [0.0, 1.0, 0.0, 0.0], scale = [0.8, 0.8, 0.8] }
+
+[entity id="96" name="start_2" parent="1"]
+Transform = { position = [-14.0, 0.01, -2.6] }
+
+[entity id="97" name="start_3" parent="1"]
+Transform = { position = [2.6, 0.01, -14.5], rotation = [0.0, -0.70710677, 0.0, 0.70710677] }
+
+[entity id="98" name="start_4" parent="1"]
+Transform = { position = [20.5, 0.11, 11.0], rotation = [0.0, 0.70710677, 0.0, 0.70710677] }

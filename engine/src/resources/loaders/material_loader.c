@@ -10,6 +10,7 @@
 #include "math/ymath.h"
 #include "renderer/material_shader.h"
 #include "loader_utils.h"
+#include "resources/text_model.h"
 
 #include "io/filesystem.h"
 #include "io/vfs.h"
@@ -310,6 +311,15 @@ b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
 static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
+    }
+
+    if (text_model_material_name_is(name)) {
+        MATERIAL_CONFIG* config = yallocate_aligned(sizeof(MATERIAL_CONFIG), 8, MEMORY_TAG_MATERIAL_INSTANCE);
+        *config = material_config_default();
+        snprintf(config->name, sizeof(config->name), "%s", name);
+        text_model_material_make(name, config);
+        *out_resource = (RESOURCE){.loader_id = out_resource->loader_id, .name = name, .full_path = string_duplicate(name), .data = config, .data_size = sizeof(MATERIAL_CONFIG)};
+        return true;
     }
 
     char path[VFS_PATH_MAX];

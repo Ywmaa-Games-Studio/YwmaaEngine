@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/plugin_schedule.h"
 #include "scene/scene_file.h"
+#include "scene/scene_switch.h"
 #include "scene/scene_tree.h"
 
 #include <stdio.h>
@@ -93,6 +94,7 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     scene_physics_update(game->physics, game->is_paused ? 0.0f : delta_time);
     game->delta_time = delta_time;
     stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
+    scene_switches_update(game->tree, game->physics);
     scene_tree_update(game->tree);
     scene_animation_update(game->animation, game->is_paused ? 0.0f : delta_time);
     scene_surroundings_update(&run->surroundings, game->tree, game->scene, game->render_scene);
@@ -118,6 +120,7 @@ void game_run_step(GAME_RUN* run) {
     GAME* game = &run->game;
     if (!game->tree) return;
     scene_physics_step(game->physics);
+    scene_switches_update(game->tree, game->physics);
     scene_animation_update(game->animation, scene_physics_step_time(game->physics));
     game->time += (f64)scene_physics_step_time(game->physics);
 }

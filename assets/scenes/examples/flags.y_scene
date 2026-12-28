@@ -15,18 +15,22 @@ Surroundings = { scene = @ext(6) }
 Transform = {}
 
 [entity id="5bf8d92e" name="flags_floor" parent="714ed219"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 3.6] }
 
 [entity id="5b99e363" name="flags_wall" parent="714ed219"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.0, 1.7, -1.7], scale = [9.0, 3.4, 0.2] }
 
 [entity id="fd22dcad" name="flags_pole" parent="714ed219"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [-3.43, 1.6, 0.0], scale = [0.06, 3.2, 0.06] }
 
 [entity id="fe4509f8" name="flags_pole" parent="714ed219"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
 Transform = { position = [0.56999993, 1.6, 0.0], scale = [0.06, 3.2, 0.06] }
 

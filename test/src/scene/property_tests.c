@@ -44,9 +44,11 @@ static u8 builtin_tables(void) {
         {tree->directional_light, &sun, "DirectionalLight", {"color"}},
         {tree->point_light, &light, "PointLight", {"color", "range", "falloff_constant", "falloff_linear", "falloff_quadratic"}},
         {tree->camera, &camera, "Camera", {"fov_degrees", "near_clip", "far_clip", "is_active"}},
-        {tree->sky, &(SKY_COMP){0}, "Sky", {"sky"}},
+        {tree->sky, &SKY_COMP_DEFAULT, "Sky", {"sky", "brightness"}},
         {tree->surroundings, &(SURROUNDINGS_COMP){0}, "Surroundings", {"scene"}},
         {tree->picture_effect, &PICTURE_EFFECT_COMP_DEFAULT, "PictureEffect", {"material", "order", "is_active"}},
+        {tree->text, &TEXT_COMP_DEFAULT, "Text", {"text", "font", "size", "width", "line_height", "alignment", "color"}},
+        {tree->area_switch, &(AREA_SWITCH_COMP){0}, "AreaSwitch", {"on_inside", "off_inside"}},
         {tree->mesh_materials, &materials, "MeshMaterials", {"slots"}},
         {tree->rigid_body, &RIGID_BODY_COMP_DEFAULT, "RigidBody", {"type", "mass", "linear_damping", "angular_damping", "gravity_factor", "linear_velocity", "angular_velocity", "constant_force", "is_continuous", "never_sleeps", "reports_contacts", "reports_stay"}},
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
@@ -80,7 +82,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(17, with_properties);
+    expect_should_be(19, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

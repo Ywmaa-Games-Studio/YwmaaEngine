@@ -1,0 +1,6 @@
+!version = 1
+id = "4b8d23c3-720f-4cea-90f0-b3f9b0b3b395"
+# For scenes/fair_sign.y_scene: the board.
+albedo = [0.03, 0.035, 0.045, 1.0]
+metallic = 0.0
+roughness = 0.8

@@ -20,54 +20,66 @@ Surroundings = { scene = @ext(1) }
 Transform = {}
 
 [entity id="2" name="floor" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
 Transform = { position = [0.0, -0.1, 0.0], scale = [9.0, 0.2, 5.0] }
 
 [entity id="3" name="fence" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
 Transform = { position = [-3.2, 0.75, 0.4], scale = [1.5, 1.5, 0.02] }
 
 [entity id="4" name="fence" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
 Transform = { position = [-1.7, 0.75, 0.4], scale = [1.5, 1.5, 0.02] }
 
 [entity id="5" name="fence" parent="1"]
+Collider = {}
 MeshInstance = { material_override = @ext(4), mesh = @ext(3) }
 Transform = { position = [-0.2, 0.75, 0.4], scale = [1.5, 1.5, 0.02] }
 
 [entity id="6" name="before_the_fence" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(5), mesh = @ext(6) }
 PointLight = { color = [3.0, 1.9, 0.4, 1.0], range = 4.0 }
 Transform = { position = [-1.7, 0.2, 1.5], scale = [0.4, 0.4, 0.4] }
 
 [entity id="7" name="behind_the_fence" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(5), mesh = @ext(6) }
 PointLight = { color = [3.0, 1.9, 0.4, 1.0], range = 5.0 }
 Transform = { position = [-1.7, 0.5, -1.0], scale = [0.6, 0.6, 0.6] }
 
 [entity id="8" name="pillar" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(8) }
 Transform = { position = [1.0, 0.5, -0.4], scale = [0.5, 1.0, 0.5] }
 
 [entity id="9" name="glow_red" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(9), mesh = @ext(6) }
 PointLight = { color = [3.0, 0.4, 0.2, 1.0], range = 4.0 }
 Transform = { position = [1.0, 1.3, -0.4], scale = [0.5, 0.5, 0.5] }
 
 [entity id="10" name="pillar" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(8) }
 Transform = { position = [2.4, 0.5, -0.4], scale = [0.5, 1.0, 0.5] }
 
 [entity id="11" name="glow_green" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(10), mesh = @ext(6) }
 PointLight = { color = [0.4, 3.0, 0.6, 1.0], range = 4.0 }
 Transform = { position = [2.4, 1.3, -0.4], scale = [0.5, 0.5, 0.5] }
 
 [entity id="12" name="pillar" parent="1"]
+Collider = { height = 1.0, shape = "cylinder" }
 MeshInstance = { material_override = @ext(7), mesh = @ext(8) }
 Transform = { position = [3.8, 0.5, -0.4], scale = [0.5, 1.0, 0.5] }
 
 [entity id="13" name="glow_blue" parent="1"]
+Collider = { shape = "sphere" }
 MeshInstance = { material_override = @ext(11), mesh = @ext(6) }
 PointLight = { color = [0.4, 1.0, 3.5, 1.0], range = 4.0 }
 Transform = { position = [3.8, 1.3, -0.4], scale = [0.5, 0.5, 0.5] }

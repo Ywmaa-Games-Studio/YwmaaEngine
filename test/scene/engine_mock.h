@@ -50,6 +50,7 @@ typedef struct RENDER_SCENE {
     Vector4 sun_direction;
     char sky[32];  // "": none.
     u32 sky_generation;
+    f32 sky_brightness;
     char effects[128];  // "fur;gray;"
     u32 effects_generation;
 } MOCK_RENDER_SCENE;

@@ -7,6 +7,7 @@
 #include <core/plugin_loader.h>
 #include <math/ymath.h>
 #include <scene/scene_physics.h>
+#include <scene/scene_switch.h>
 #include <scene/scene_undo.h>
 #include <scene/yworld_internal.h>
 #include <systems/job_system.h>
@@ -1334,6 +1335,88 @@ static u8 the_same_with_and_without_jobs(void) {
 
 //END The same every time
 
+//START Switches
+
+static void switches_steps_run(const STAGE* stage, u32 count) {
+    steps_run(stage, count);
+    scene_switches_update(stage->tree, stage->physics);
+}
+
+static u8 areas_switch_entities(void) {
+    STAGE stage = stage_begin(0);
+    const SCENE_TREE* tree = stage.tree;
+    YWORLD* world = tree->world;
+    floor_spawn(&stage);
+    const ENTITY_HANDLE lamp = yworld_spawn(world, 0, 0), sun = yworld_spawn(world, 0, 0), own = yworld_spawn(world, 0, 0);
+    // Two areas have the same lamp, side by side with a gap. The first one has the sun too.
+    const ENTITY_HANDLE left = area_spawn(&stage, at(0, 1, 0), 4, false), right = area_spawn(&stage, at(10, 1, 0), 4, false);
+    yworld_add(world, left, tree->area_switch, &(AREA_SWITCH_COMP){.on_inside = lamp, .off_inside = sun});
+    yworld_add(world, right, tree->area_switch, &(AREA_SWITCH_COMP){.on_inside = lamp});
+    scene_tree_off_set(stage.tree, own, true);
+    // Before the first step, and while nobody can walk.
+    scene_switches_update(stage.tree, stage.physics);
+    box_spawn(&stage, 0, 1, 0);
+    switches_steps_run(&stage, 2);
+    expect_to_be_false(scene_tree_is_off(tree, lamp) || scene_tree_is_off(tree, sun));
+
+    const ENTITY_HANDLE hero = character_spawn(&stage, at(5, 1, 0), &CHARACTER_CONTROLLER_COMP_DEFAULT);
+    switches_steps_run(&stage, 2);
+    expect_to_be_true(scene_tree_is_off(tree, lamp) && !scene_tree_is_off(tree, sun));
+    const struct {
+        f32 x;
+        b8 lamp_is_off, sun_is_off;
+    } places[] = {{0.5f, false, true}, {10, false, false}, {5, true, false}, {0.5f, false, true}};
+    for (u32 i = 0; i < 4; ++i) {
+        place_of(&stage, hero)->position.x = places[i].x;
+        yworld_add(world, hero, tree->dirty, 0);
+        switches_steps_run(&stage, 3);
+        expect_should_be(places[i].lamp_is_off, scene_tree_is_off(tree, lamp));
+        expect_should_be(places[i].sun_is_off, scene_tree_is_off(tree, sun));
+    }
+    // Without its switch, and without anybody to switch it, all is on again. What the code switched off stays off.
+    yworld_remove(world, left, tree->area_switch);
+    switches_steps_run(&stage, 1);
+    expect_to_be_true(!scene_tree_is_off(tree, sun) && scene_tree_is_off(tree, lamp));
+    yworld_despawn(world, hero);
+    switches_steps_run(&stage, 1);
+    expect_to_be_true(!scene_tree_is_off(tree, lamp) && scene_tree_is_off(tree, own));
+    // One that is gone does no harm.
+    yworld_despawn(world, lamp);
+    character_spawn(&stage, at(5, 1, 0), &CHARACTER_CONTROLLER_COMP_DEFAULT);
+    switches_steps_run(&stage, 2);
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+// Only effects, by the camera, also without a character and before the physics runs.
+static u8 an_editor_switches_effects(void) {
+    STAGE stage = stage_begin(0);
+    const SCENE_TREE* tree = stage.tree;
+    TRANSFORM_COMP place = at(10, 0, 0);
+    place.rotation = Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, 0.5f * Y_PI, true);
+    COLLIDER_COMP collider = COLLIDER_COMP_DEFAULT;
+    collider.size = (Vector3){{{2, 2, 8}}};
+    const ENTITY_HANDLE fog = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, &place}, {tree->collider, &collider}, {tree->trigger_area, 0}, {tree->picture_effect, 0}}, 4);
+    const ENTITY_HANDLE lamp = yworld_spawn(tree->world, 0, 0);
+    yworld_add(tree->world, fog, tree->area_switch, &(AREA_SWITCH_COMP){.on_inside = fog, .off_inside = lamp});
+    scene_tree_update(stage.tree);
+    const struct {
+        Vector3 eye;
+        b8 is_off;
+    } views[] = {{{{{0, 0, 0}}}, true}, {{{{13.5f, 0, 0}}}, false}, {{{{10, 0, 3.5f}}}, true}, {{{{6.5f, 0.5f, 0.5f}}}, false}};
+    for (u32 i = 0; i < 4; ++i) {
+        scene_switches_effects_update(stage.tree, views[i].eye);
+        expect_should_be(views[i].is_off, scene_tree_is_off(tree, fog));
+        expect_to_be_false(scene_tree_is_off(tree, lamp));
+    }
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+//END Switches
+
 #endif
 
 void scene_physics_register_tests(void) {
@@ -1361,6 +1444,8 @@ void scene_physics_register_tests(void) {
     test_manager_register_test(a_character_is_drawn_smoothly, "Scene physics: characters go equally far and are smooth at any frame rate");
     test_manager_register_test(a_character_rides, "Scene physics: characters ride on platforms, also as their children");
     test_manager_register_test(areas_and_children_of_characters, "Scene physics: areas notice characters, and what those carry");
+    test_manager_register_test(areas_switch_entities, "Scene physics: areas switch entities on and off for characters");
+    test_manager_register_test(an_editor_switches_effects, "Scene physics: an editor only switches effects, by its camera");
     test_manager_register_test(the_same_with_and_without_jobs, "Scene physics: the same with any number of threads");
 #endif
 }

@@ -1,0 +1,36 @@
+!version = 1
+id = "ed2926a0-75ce-4264-ab8c-f63a907e192d"
+description = "A sign for the fair: what is shown, some words about it, and which file to open."
+
+[ext_resource]
+1 = { id = "4b8d23c3-720f-4cea-90f0-b3f9b0b3b395", path = "res://materials/fair_sign.y_material" }
+2 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+3 = { id = "481cafe7-1a97-4a29-81f4-44476e144720", path = "res://models/cylinder.obj" }
+
+[entity id="1" name="sign"]
+Transform = {}
+
+[entity id="2" name="board" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(1), mesh = @ext(2) }
+Transform = { position = [0.0, 1.15, 0.0], scale = [2.8, 1.3, 0.06] }
+
+[entity id="3" name="post" parent="1"]
+MeshInstance = { material_override = @ext(1), mesh = @ext(3) }
+Transform = { position = [-1.1, 0.25, 0.0], scale = [0.05, 0.5, 0.05] }
+
+[entity id="4" name="post" parent="1"]
+MeshInstance = { material_override = @ext(1), mesh = @ext(3) }
+Transform = { position = [1.1, 0.25, 0.0], scale = [0.05, 0.5, 0.05] }
+
+[entity id="5" name="title" parent="1"]
+Text = { alignment = "left", text = "Title", width = 2.6 }
+Transform = { position = [0.0, 1.62, 0.035] }
+
+[entity id="6" name="words" parent="1"]
+Text = { alignment = "left", size = 0.105, text = "Words", width = 2.6 }
+Transform = { position = [0.0, 1.2, 0.035] }
+
+[entity id="7" name="file" parent="1"]
+Text = { alignment = "left", color = [0.6, 0.65, 0.7, 1.0], size = 0.085, text = "File", width = 2.6 }
+Transform = { position = [0.0, 0.65, 0.035] }

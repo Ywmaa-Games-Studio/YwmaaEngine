@@ -16,6 +16,7 @@
 #include <platform/platform_shell.h>
 #include <renderer/render_scene.h>
 #include <scene/scene_file.h>
+#include <scene/scene_switch.h>
 #include <systems/job_system.h>
 #include <systems/performance_overlay.h>
 #include <systems/resource_system.h>
@@ -158,6 +159,8 @@ void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, ch
     else if (yworld_has(tree->world, entity, tree->sky)) fallback = "Sky";
     else if (yworld_has(tree->world, entity, tree->audio_source)) fallback = "Sound";
     else if (yworld_has(tree->world, entity, tree->picture_effect)) fallback = "Picture Effect";
+    else if (yworld_has(tree->world, entity, tree->text)) fallback = "Text";
+    else if (yworld_has(tree->world, entity, tree->area_switch)) fallback = "Area Switch";
     if (fallback) {
         string_ncopy(out_buf, fallback, capacity - 1u);
         out_buf[capacity - 1u] = 0;
@@ -1042,6 +1045,7 @@ static void parts_build(EDITOR* editor) {
     }
 
     if (editor->owns_scene && editor->scene_tree) {
+        scene_switches_effects_update(editor->scene_tree, camera_position_get(&editor->viewport.camera));
         scene_tree_update(editor->scene_tree);
         scene_surroundings_update(&editor->surroundings, editor->scene_tree, editor->scene_root, editor->viewport.render_scene);
     }

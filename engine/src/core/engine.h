@@ -174,6 +174,9 @@ YAPI b8 engine_debug_lines_get(void);
 /** @brief Asks the application to load a course for walking through as a character, instead of its main scene (used by --character-course). */
 YAPI void engine_character_course_set(b8 enabled);
 YAPI b8 engine_character_course_get(void);
+/** @brief Asks the application to load the fair, a walk past all example scenes, instead of its main scene (used by --fair). @param room Where to start, from 1. 0: no fair. */
+YAPI void engine_fair_set(u32 room);
+YAPI u32 engine_fair_get(void);
 /** @brief Asks the application to add an object for each look of materials to its main scene (used by --look-demo). */
 YAPI void engine_look_demo_set(b8 enabled);
 YAPI b8 engine_look_demo_get(void);

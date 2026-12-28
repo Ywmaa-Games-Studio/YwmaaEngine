@@ -43,11 +43,22 @@ YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
     YPROPERTY_F32(CAMERA_COMP, far_clip, YPROP_ALL, .min = 0.001, .max = INFINITY, .tooltip = YHELP("What is farther away than this isn't drawn, in meters")),
     YPROPERTY_BOOL(CAMERA_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Whether the game looks through it")));
 
-YPROPERTY_STRUCT(SKY_COMP, ((SKY_COMP){0}),
-    YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY, .tooltip = YHELP("A .y_sky file")));
+YPROPERTY_STRUCT(SKY_COMP, SKY_COMP_DEFAULT,
+    YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY, .tooltip = YHELP("A .y_sky file")),
+    YPROPERTY_F32(SKY_COMP, brightness, YPROP_ALL, .max = 16.0, .step = 0.05, .tooltip = YHELP("1: as in its pictures. Lower: darker, and less light comes from it")));
 
 YPROPERTY_STRUCT(SURROUNDINGS_COMP, ((SURROUNDINGS_COMP){0}),
     YPROPERTY_ASSET_ID(SURROUNDINGS_COMP, scene, YPROP_ALL, .asset_type = ASSET_TYPE_SCENE, .tooltip = YHELP("A scene with a sun and a sky, for example. If this scene has its own, those count")));
+
+static const YENUM_VALUE text_alignments[] = {YENUM("left", TEXT_ALIGNMENT_LEFT, .label = "Left"), YENUM("center", TEXT_ALIGNMENT_CENTER, .label = "Center"), YENUM("right", TEXT_ALIGNMENT_RIGHT, .label = "Right")};
+YPROPERTY_STRUCT(TEXT_COMP, TEXT_COMP_DEFAULT,
+    YPROPERTY_STRING(TEXT_COMP, text, YPROP_ALL, .tooltip = YHELP("What it says")),
+    YPROPERTY_ASSET_ID(TEXT_COMP, font, YPROP_ALL, .asset_type = ASSET_TYPE_FONT, .tooltip = YHELP("A .ttf or .ttc file. Empty: the engine's own")),
+    YPROPERTY_F32(TEXT_COMP, size, YPROP_ALL, .min = 0.001, .max = INFINITY, .step = 0.01, .tooltip = YHELP("How high a line is, in meters")),
+    YPROPERTY_F32(TEXT_COMP, width, YPROP_ALL, .max = INFINITY, .step = 0.1, .tooltip = YHELP("In meters. Longer lines go on in the next one. 0: they are as long as they are")),
+    YPROPERTY_F32(TEXT_COMP, line_height, YPROP_ALL, .max = 10.0, .step = 0.05, .tooltip = YHELP("From one line to the next, times the size")),
+    YPROPERTY_ENUM(TEXT_COMP, alignment, text_alignments, YPROP_ALL, .tooltip = YHELP("Where shorter lines are")),
+    YPROPERTY_COLOR(TEXT_COMP, color, YPROP_ALL, .tooltip = YHELP("Values above 1 let it glow")));
 
 YPROPERTY_STRUCT(PICTURE_EFFECT_COMP, PICTURE_EFFECT_COMP_DEFAULT,
     YPROPERTY_ASSET_ID(PICTURE_EFFECT_COMP, material, YPROP_ALL, .asset_type = ASSET_TYPE_MATERIAL, .tooltip = YHELP("One with a .y_picture.wgsl shader")),
@@ -93,6 +104,10 @@ YPROPERTY_STRUCT(TRIGGER_AREA_COMP, TRIGGER_AREA_COMP_DEFAULT,
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Switched off, everything in it goes out")),
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, detects_static, YPROP_ALL, .tooltip = YHELP("Also what stands still, such as walls. Costs more")),
     YPROPERTY_BOOL(TRIGGER_AREA_COMP, reports_stay, YPROP_ALL, .tooltip = YHELP("Also tells in every step who is still inside")));
+
+YPROPERTY_STRUCT(AREA_SWITCH_COMP, ((AREA_SWITCH_COMP){0}),
+    YPROPERTY_ENTITY_HANDLE(AREA_SWITCH_COMP, on_inside, YPROP_ALL, .tooltip = YHELP("Only seen while a character is in the area, with everything below it")),
+    YPROPERTY_ENTITY_HANDLE(AREA_SWITCH_COMP, off_inside, YPROP_ALL, .tooltip = YHELP("Only seen while no character is in the area, with everything below it")));
 
 static const YENUM_VALUE character_motions[] = {YENUM("walking", CHARACTER_WALKING, .label = "Walking"), YENUM("floating", CHARACTER_FLOATING, .label = "Floating")};
 YPROPERTY_STRUCT(CHARACTER_CONTROLLER_COMP, CHARACTER_CONTROLLER_COMP_DEFAULT,
@@ -156,4 +171,6 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .audio_source = YSTRUCT_OF(AUDIO_SOURCE_COMP),
     .audio_listener = YSTRUCT_OF(AUDIO_LISTENER_COMP),
     .animator = YSTRUCT_OF(ANIMATOR_COMP),
+    .text = YSTRUCT_OF(TEXT_COMP),
+    .area_switch = YSTRUCT_OF(AREA_SWITCH_COMP),
 };

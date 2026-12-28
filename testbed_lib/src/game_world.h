@@ -42,6 +42,8 @@ b8 game_world_load_boxes(struct TESTBED_GAME_STATE* state, u32 count);
 b8 game_world_load_characters(struct TESTBED_GAME_STATE* state, u32 count);
 /** @brief A scene of assets/scenes/examples by itself. @param name Without its folder and ending. */
 b8 game_world_load_example(struct TESTBED_GAME_STATE* state, const char* name);
+/** @brief assets/scenes/fair.y_scene: a walk past all of them. @param room Where to start, 1 to 4. */
+b8 game_world_load_fair(struct TESTBED_GAME_STATE* state, u32 room);
 /** @brief Stairs, slopes and platforms, to walk through. */
 b8 game_world_load_course(struct TESTBED_GAME_STATE* state);
 /** @brief Unloads in one of the next frames, when loading is finished. */

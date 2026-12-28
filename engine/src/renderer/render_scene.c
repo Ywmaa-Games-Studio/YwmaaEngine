@@ -20,6 +20,7 @@
 #include "renderer/skinning.h"
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
+#include "resources/text_model.h"
 
 #include <stdint.h>
 #include "ui/ui_host.h"
@@ -93,7 +94,7 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
     b8 is_box;  // Its model is still loading, and a box of the same size stands there.
     u32 unique_id;
     char name[RENDER_SCENE_NAME_MAX_LENGTH];
-    char resource_name[RENDER_SCENE_NAME_MAX_LENGTH];
+    char resource_name[TEXT_MODEL_NAME_MAX];
     char parent_name[RENDER_SCENE_NAME_MAX_LENGTH];
     char material_override[MATERIAL_NAME_MAX_LENGTH];
     Transform transform;
@@ -119,6 +120,7 @@ typedef struct RENDER_SCENE_SKYBOX_SLOT {
     b8 active;
     char name[RENDER_SCENE_NAME_MAX_LENGTH];
     SKY_HANDLE sky;
+    f32 brightness;
 } RENDER_SCENE_SKYBOX_SLOT;
 
 typedef struct RENDER_SCENE_DIR_LIGHT_SLOT {
@@ -633,7 +635,7 @@ RENDER_INSTANCE_HANDLE render_scene_instance_add(
     slot->visible = true;
     slot->unique_id = identifier_aquire_new_id(slot);
     string_ncopy(slot->name, name, RENDER_SCENE_NAME_MAX_LENGTH);
-    string_ncopy(slot->resource_name, resource_name, RENDER_SCENE_NAME_MAX_LENGTH);
+    string_ncopy(slot->resource_name, resource_name, TEXT_MODEL_NAME_MAX);
     if (parent_name && parent_name[0] != 0) {
         string_ncopy(slot->parent_name, parent_name, RENDER_SCENE_NAME_MAX_LENGTH);
     } else {
@@ -1039,6 +1041,7 @@ RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const c
     scene->skybox.sky = scene->attach_gpu ? sky_acquire(sky_name) : (SKY_HANDLE){0};
     sky_release(old);
     scene->skybox.active = true;
+    scene->skybox.brightness = 1.0f;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
     string_ncopy(scene->skybox.name, name ? name : "skybox", RENDER_SCENE_NAME_MAX_LENGTH);
 
@@ -1055,6 +1058,13 @@ void render_scene_skybox_clear(struct RENDER_SCENE* scene) {
     scene->skybox.active = false;
     scene->skybox.name[0] = 0;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
+}
+
+b8 render_scene_skybox_brightness_set(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle, f32 brightness) {
+    if (!scene || !scene->skybox.active || scene->skybox.generation != handle.generation) return false;
+    if (scene->skybox.brightness != brightness) ++scene->picture_revision;
+    scene->skybox.brightness = brightness;
+    return true;
 }
 
 b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle) {
@@ -1542,7 +1552,7 @@ u32 render_scene_box_hit_by_ray(const struct RENDER_SCENE* scene, Vector3 origin
 static b8 sky_packet_build(RENDER_SCENE* scene, struct Camera* camera, f32 aspect, FRAME_DATA* frame_data, RENDER_VIEW_PACKET* out_packet) {
     Skybox* sky = scene_sky_get(scene);
     if (!sky) return true;
-    SKYBOX_PACKET_DATA data = {.sb = sky, .camera = camera, .aspect = aspect};
+    SKYBOX_PACKET_DATA data = {.sb = sky, .brightness = scene->skybox.brightness, .camera = camera, .aspect = aspect};
     if (render_view_system_packet_build(out_packet->view, frame_data->frame_allocator, &data, out_packet)) return true;
     PRINT_ERROR("Failed to build the packet for view 'skybox'.");
     return false;

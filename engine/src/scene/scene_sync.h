@@ -8,6 +8,7 @@ typedef struct SCENE_SYNC {
     struct Camera* camera;
     // What entities have in the RENDER_SCENE, as components so that it goes when they go. Not for files.
     COMPONENT_ID render_mesh_instance;
+    COMPONENT_ID render_text;
     COMPONENT_ID render_point_light;
     COMPONENT_ID render_materials;  // A tag: its MeshMaterials were seen. Sparse, so that it is in no file.
     ENTITY_HANDLE sun;

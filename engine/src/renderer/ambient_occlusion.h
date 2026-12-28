@@ -9,7 +9,7 @@ struct SHADER;
 // one pass looks for what is in the way of the light (GTAO), another one smooths its noise. Tonemapping multiplies the
 // picture by the result. Nothing is created before it is first used.
 
-#define AMBIENT_OCCLUSION_MAX_TARGETS 16  // as many as the frontend's HDR targets
+#define AMBIENT_OCCLUSION_MAX_TARGETS 20  // as many as the frontend's HDR targets
 
 typedef enum E_AMBIENT_OCCLUSION_PASS {
     AMBIENT_OCCLUSION_PASS_CALCULATE = 0,

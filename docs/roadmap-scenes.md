@@ -143,32 +143,27 @@ One group is one Ctrl+Z. It begins with `edit_started` and ends with `edit_commi
 
 The first steps are finished: [scenes-history.md](scenes-history.md). What is built on them is in [roadmap-editor.md](roadmap-editor.md) and [roadmap-assets.md](roadmap-assets.md).
 
-One is left (owner, 2026-12-27): a fair that shows what the engine can do. The [example scenes](scenes-history.md#example-scenes-2026-12-28) that it is made of are finished.
+No step is left. The last one was [the fair](scenes-history.md#the-fair-2026-12-28), a walk past all [example scenes](scenes-history.md#example-scenes-2026-12-28).
 
-**A new feature that can be seen or heard comes with its example scene** in `assets/scenes/examples/`: its origin is on the floor in the middle, it is a few meters wide, and it has no camera and no sun of its own, but `Surroundings`. A test loads all scenes. Test scenes are in `assets/scenes/tests/`; the picture tests and all measured speeds depend on them.
+**A new feature that can be seen or heard comes with its example scene** in `assets/scenes/examples/`: its origin is on the floor in the middle, it is a few meters wide, and it has no camera and no sun of its own, but `Surroundings`. **It also gets a stand with a sign in `assets/scenes/fair.y_scene`:** the example as a scene in a scene, 0.1 m above the floor, below the entity of its room. What can be walked into has a Collider. A test loads all scenes. Test scenes are in `assets/scenes/tests/`; the picture tests and all measured speeds depend on them.
 
-### B. The fair
+### What the scenes couldn't do without code
 
-- **Goal:** `assets/scenes/fair.y_scene`, a hall with a path and a stand for each feature, to walk through on the PC, the phone, the web and in VR.
-- **Made of the examples,** as scenes in a scene, so that nothing is built twice. A better example is also a better stand.
-- **Stands for rendering first:** metal and roughness, the four looks and an own one, cutout and glowing, flags, outlines, 256 lights, shadows and ambient occlusion, animated characters. Then physics and sound.
-- **Effects over the whole picture get rooms:** a `TriggerArea` switches the `PictureEffect` on while someone is inside. In the example `picture_effects` they are always on, so putting it into the fair as it is would change everything. The example `sky` has a sky of its own, the same as in `daylight`.
-- **To decide first:** how the signs are written. Text in the 3D world doesn't exist yet, so it is panels of the UI or pictures. Also which models are added, with licenses that allow it.
-- **Watch out:** phones and the Quest can't draw all stands at full cost at once. Many lights and effects are only on near their stand, and walls between them let Hi-Z culling hide the rest.
-- **Done when:** one can walk past every stand on the PC, the phone and the Quest, each sign says what is shown and which file to open, a flag of the testbed starts it, and its speed on all three is in the history.
+Found while making the examples and the fair. What the editor lacks is in the [editor's backlog](roadmap-editor.md#later--backlog).
 
-### What the example scenes couldn't do without code
-
-Found while making them. What the editor lacks is in the [editor's backlog](roadmap-editor.md#later--backlog).
-
-- **Things that move by themselves,** such as lifts, doors and turning discs. `Mover` in `testbed_lib` does it for the course; a component of the engine would be there for every project.
-- **Switching something when somebody comes near,** such as an effect in a room: a `TriggerArea` only tells code.
+- **Things that move by themselves,** such as lifts, doors and turning discs. `Mover` in `testbed_lib` does it for the course. It stays there for now (owner, 2026-12-28).
+- **A physics scene that waits.** `AreaSwitch` doesn't stop bodies, so in the fair the dominoes have fallen before anybody comes. The bodies below an entity that is off could sleep, if a scene asks for it, or something could be put back to how it was.
+- **Light that fades.** `AreaSwitch` is on or off, so it gets dark in one frame at the entrance of the night room, and an effect begins at once. A time for fading would need values between two states: the brightness of a sky, the color of lights, the strength of an effect.
+- **Lights that stop at walls.** Only the sun has shadows. A lamp also lights up what is behind a wall, so lamps have to be farther from the next room than their range.
+- **A roof that keeps out the light of the sky.** It shines through everything. That's why the night room has a darker sky, and why a dark house beside a bright street isn't possible yet.
+- **Texts in the player's language.** A `Text` says the same in every language.
 - **One material with other values for each entity.** The ten balls of `metal_roughness` need ten material files that differ in one number.
-- **How bright a sky is.** A dark one needs pictures of its own, so `night` has three small ones.
 - **Repeating a texture** on something large, without a shader or a model of its own.
 
 ## Decisions
 
+- **Signs are a component `Text` of the engine** (owner, 2026-12-28), made of distance fields, instead of UI panels or pictures. The first version has one font for each text and line breaks, and no joined letters.
+- **`AreaSwitch` is a component of the engine, `Mover` isn't yet** (owner, 2026-12-28). Off means not drawn, no light, no effect and no animation, while physics goes on. In the editor everything can be seen; only effects over the whole picture wait for the editor's camera, because several at once would cover the scene.
 - **Changes to another scene are `[entity]` sections with the way to the entity as ID** (owner, 2026-12-25), such as `e5/2`: the same form as everything else in the file, one place per entity in a diff, and it works over several levels. By ID and not by name, so that renaming an entity doesn't lose the changes.
 - **A changed value stays until it is reverted** (owner, 2026-12-25), also when the other scene gets the same value later.
 - **The sky is an asset of its own** (owner, 2026-12-25): one text file names its six pictures, and scenes refer to it by ID, instead of listing six pictures in every scene.

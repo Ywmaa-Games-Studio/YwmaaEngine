@@ -399,3 +399,60 @@ A scene without a sun is dark when it is opened, but one with a sun changes ever
 - `zig build test` with both UIs, the picture tests in Release and Debug, stress runs, and builds for Windows, the web, Android and Quest.
 - **Found on the way:** a test of the Animator only worked if another test had run before it. Fixed.
 - **Not tried:** the phone, which wasn't connected; running on Windows; listening to `sound` and the steps; speed on the phone and the Quest.
+
+## The fair (2026-12-28)
+
+`assets/scenes/fair.y_scene` is a hall to walk through, with a stand for each feature. How to start it is in the [guide](scripting/scenes.md#scenes-to-learn-from), and [example scenes](#example-scenes-2026-12-28) are what it is made of.
+
+- **Four rooms in a loop** (owner's choice), 52 x 40 m: first looks, outlines, materials and sky; then characters, physics, shadows and flags; then a dark room with lamps, glowing things and sounds; and a room for effects over the whole picture. The passages between them have bends, so that no room is seen from another.
+- **The stands are the example scenes,** put in as scenes. Nothing was built twice; what a stand needed was added to its example: colliders, 64 lamps instead of 8 in `lights`, and gates for the effects in `picture_effects`.
+- **`--fair=<1 to 4>`** starts in a room, on Android `--es fair 3`, on the web `?fair=3`. The places are entities called `start_2` to `start_4`, so they can be moved in the editor.
+- **The signs** are a scene of their own, `fair_sign.y_scene`, whose three texts are changed on each stand.
+
+### New in the engine
+
+**`Text`: words in the world.** The letters are distance fields in pictures that all texts of a font share, and each text is a flat model, so it is culled, picked and hidden like everything else.
+
+- Any font, several lines, left, middle or right. It works on every platform and in VR, and stays sharp from close by.
+- It can't join letters or write from right to left yet, so no Arabic. Texts aren't translated.
+- **Others:** Godot has `Label3D` and `TextMesh`, Unity has TextMeshPro, and Unreal has the Text Render component.
+
+**`AreaSwitch`: on while somebody is inside.** It stands beside a `TriggerArea`, and switches its entity and everything below it.
+
+- Off means: not drawn, no light, no effect over the picture, no animation. Physics goes on, so what rolls away keeps rolling.
+- In the editor everything stays visible, or one couldn't work on it. Only effects over the whole picture follow the editor's camera, because four at once hide the scene.
+- **Others:** Unreal streams levels in and out by volumes, and its Post Process Volume switches effects. Godot has `VisibleOnScreenEnabler3D`, which goes by the camera and not by an area. In Unity it is a short script. Here nothing is loaded or unloaded, so entering a room costs nothing, but the memory of all rooms is used all the time.
+
+**Smaller things**
+
+- **`Sky.brightness`** makes a night out of any sky, without loading it again.
+- **No shadow map without a sun.** The engine drew one with a made-up direction, which nothing read. Whenever something moved in the dark rooms this took 1.3 to 1.6 ms on the phone.
+- **Found by the owner: the phone flickered black.** An older bug, which the fair showed because its first picture comes early. When Android turns the window at the start, the swapchain is made again with 12 images instead of 11. Tonemapping had outputs for 11, drew the twelfth into the first, and the twelfth was shown empty, once in 12 frames. Now the outputs, and the world's buffers for each image, grow with the window. Before: 20 black pictures of 233 in a recording of the phone's screen. Now: none of 956 in all four rooms, although the images still went from 11 to 12 (checked in rooms 1 and 2).
+
+`Mover` stays in `testbed_lib` (owner's choice).
+
+### Speed
+
+In ms, each number is one run. Sponza ran old and new in turns. The PC (RTX 3070 Laptop) drew on a hidden screen, which allows about 36 frames per second, so only the GPU's time says something there (shadows, world and effects; its clock changes between runs, for old and new alike). The Quest waits for its display and shows 72 frames per second everywhere; it had medium foveation. Sponza shows whether the changes made anything slower.
+
+| | PC, Vulkan (GPU) | PC, WebGPU (GPU) | Phone (Mali-G610, frame p50) | Quest 3S (GPU) |
+|---|---:|---:|---:|---:|
+| Room 1: looks, materials, sky | 3.0 | 3.5 | 23.6, 23.5 | 10.3, 11.2 |
+| Room 2: characters, physics, flags | 2.2 | 2.4 | 21.5, 21.4 | 10.3, 10.2 |
+| Room 3: 64 lamps in the dark | 2.0 | 1.3 | 21.7, 21.7 | 11.4, 11.5 |
+| Room 4: effects | 3.1 | 1.5 | 25.2, 24.6 | 11.1, 11.1 |
+| Sponza before | 2.7, 2.5, 1.6 | 2.7, 2.7, 1.5 | 21.9 | 12.4, 12.3 |
+| Sponza now | 2.7, 2.9, 1.7 | 2.5, 1.5, 1.4 | 21.8, 22.3, 21.6 | 12.5, 12.5 |
+
+- **The phone gets 40 to 45 frames per second,** as in Sponza. Nearly all of it is the time for the pixels of a 2712 x 1220 picture, not for the stands: a room draws 20 to 50 times. So fewer stands would hardly help; a smaller picture probably would.
+- **The Quest has 2 to 3 ms left** of the 13.9 that a frame may take.
+
+### Checked
+
+- **All 12 stands** in screenshots from 24 places: in the testbed on Vulkan and WebGPU, where they look the same, and in the editor on both. With `ywmaa --run` on both, the start and the stands for lights, fog, ink, sound and physics.
+- **On the devices:** the start of each room on the phone and on the Quest 3S. In Brave, the third room, with walking.
+- **Walking** by script on the PC, from the second room through the passage into the night.
+- **New tests:** texts (3), texts and switching in a scene, areas that switch with physics, effects in the editor. The test that loads every scene also loads the fair.
+- `zig build test` with both UIs, the picture tests in Release and Debug, stress runs in the fair and in Sponza, and builds for Windows, the web, Android and Quest.
+- **Not tried:** walking by hand on the phone (a script moved the stick for a few seconds) and with the headset's sticks, running on Windows, and listening to the sounds.
+- **What it couldn't do** is in [roadmap-scenes.md](roadmap-scenes.md).

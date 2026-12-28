@@ -254,6 +254,8 @@ b8 application_init(APPLICATION* application_instance) {
 
     if (engine_example_get()[0]) {
         if (!game_world_load_example(state, engine_example_get())) PRINT_ERROR("The example '%s' can't be loaded.", engine_example_get());
+    } else if (engine_fair_get()) {
+        if (!game_world_load_fair(state, engine_fair_get())) PRINT_ERROR("The fair can't be loaded.");
     } else if (engine_character_course_get()) {
         if (!game_world_load_course(state)) PRINT_ERROR("The course for characters can't be loaded.");
     } else if (engine_character_stress_get() > 0) {

@@ -85,8 +85,7 @@ void editor_scene_files_update(EDITOR* editor) {
     if (editor->edit.tree) scene_file_used_visit(editor->edit.tree, file_add, io);
 }
 
-static void file_accept(EDITOR* editor, const char* path) {
-    EDITOR_SCENE_IO* io = &editor->scene_io;
+static void file_accept(EDITOR_SCENE_IO* io, const char* path) {
     for (u32 i = 0; i < io->file_count; ++i) {
         EDITOR_SCENE_FILE* file = &io->files[i];
         if (!strings_equal(file->path, path)) continue;
@@ -96,14 +95,16 @@ static void file_accept(EDITOR* editor, const char* path) {
     }
 }
 
-void editor_scene_files_look(EDITOR* editor) {
-    EDITOR_SCENE_IO* io = &editor->scene_io;
+static void io_look(EDITOR_SCENE_IO* io) {
     io->is_as_known = file_hash(io->path) == io->hash;
     for (u32 i = 0; i < io->file_count; ++i) io->files[i].is_as_known = file_hash(io->files[i].path) == io->files[i].hash;
 }
 
-void editor_scene_files_moved(EDITOR* editor, const char* from, const char* to) {
-    EDITOR_SCENE_IO* io = &editor->scene_io;
+void editor_scene_files_look(EDITOR* editor) {
+    for (u32 i = 0; i < editor_scene_tabs_count(editor); ++i) io_look(editor_scene_tab_get(editor, i).io);
+}
+
+static void io_moved(EDITOR_SCENE_IO* io, const char* from, const char* to) {
     char path[VFS_PATH_MAX];
     if (io->path[0] && editor_assets_is_inside(io->path, from) && snprintf(path, sizeof(path), "%s%s", to, io->path + strlen(from)) < (int)sizeof(path)) {
         memcpy(io->path, path, sizeof(path));
@@ -118,10 +119,20 @@ void editor_scene_files_moved(EDITOR* editor, const char* from, const char* to) 
     }
 }
 
+void editor_scene_files_moved(EDITOR* editor, const char* from, const char* to) {
+    for (u32 i = 0; i < editor_scene_tabs_count(editor); ++i) {
+        const EDITOR_SCENE_OPEN open = editor_scene_tab_get(editor, i);
+        if (open.tree) scene_file_moved(open.tree, from, to);
+        io_moved(open.io, from, to);
+    }
+}
+
 void editor_scene_file_corrected(EDITOR* editor, const char* path) {
-    EDITOR_SCENE_IO* io = &editor->scene_io;
-    if (strings_equal(io->path, path) && io->is_as_known) io->hash = file_hash(path);
-    for (u32 i = 0; i < io->file_count; ++i) if (strings_equal(io->files[i].path, path) && io->files[i].is_as_known) file_accept(editor, path);
+    for (u32 k = 0; k < editor_scene_tabs_count(editor); ++k) {
+        EDITOR_SCENE_IO* io = editor_scene_tab_get(editor, k).io;
+        if (strings_equal(io->path, path) && io->is_as_known) io->hash = file_hash(path);
+        for (u32 i = 0; i < io->file_count; ++i) if (strings_equal(io->files[i].path, path) && io->files[i].is_as_known) file_accept(io, path);
+    }
 }
 
 static void path_real(const char* path, char out[VFS_PATH_MAX]) {
@@ -395,7 +406,7 @@ b8 editor_scene_save_as(EDITOR* editor, const char* wanted_path) {
     yundo_saved_set(editor->edit.journal);
     registry_update(editor, path);
     editor_scene_files_update(editor);
-    file_accept(editor, path);
+    file_accept(io, path);
     editor_title_update(editor);
     PRINT_INFO("Saved '%s'.", path);
     return true;
@@ -485,12 +496,16 @@ b8 editor_scene_branch_save(EDITOR* editor, ENTITY_HANDLE entity, const char* wa
 
 //START Requests
 static b8 request_loses(E_EDITOR_REQUEST request) {
-    return request >= EDITOR_REQUEST_SCENE_NEW;
+    return request >= EDITOR_REQUEST_SCENE_CLOSE;
 }
 
 // Whether something comes after saving.
 static b8 request_goes_on(E_EDITOR_REQUEST request) {
-    return request >= EDITOR_REQUEST_PLAY;
+    return request >= EDITOR_REQUEST_SAVE_ALL;
+}
+
+static b8 request_only_opens(E_EDITOR_REQUEST request) {
+    return request >= EDITOR_REQUEST_SCENE_NEW && request <= EDITOR_REQUEST_SCENE_OPEN;
 }
 
 static void request_clear(EDITOR_SCENE_IO* io) {
@@ -498,6 +513,13 @@ static void request_clear(EDITOR_SCENE_IO* io) {
     io->request_path[0] = 0;
     io->request_wait = 0;
     io->is_asking = io->waits_for_dialog = false;
+}
+
+// Nothing comes of it: cancelled, failed, or done without anything after it.
+static void request_stop(EDITOR* editor) {
+    request_clear(&editor->scene_io);
+    editor->scene_tabs.back_to = editor->scene_tabs.kept = -1;
+    for (u32 i = 0; i < editor_scene_tabs_count(editor); ++i) editor->scene_tabs.items[i].is_discarded = false;
 }
 
 void editor_request(EDITOR* editor, E_EDITOR_REQUEST request, const char* path) {
@@ -523,9 +545,10 @@ static void request_do(EDITOR* editor) {
     switch (request) {
         case EDITOR_REQUEST_PLAY: editor_play_start(editor, false); break;
         case EDITOR_REQUEST_PLAY_SCENE: editor_play_start(editor, true); break;
-        case EDITOR_REQUEST_SCENE_NEW: editor_scene_new(editor); break;
-        case EDITOR_REQUEST_SCENE_INHERIT: editor_scene_inherit(editor, path); break;
-        case EDITOR_REQUEST_SCENE_OPEN: editor_scene_open(editor, path); break;
+        case EDITOR_REQUEST_SCENE_NEW: editor_scene_tab_new(editor); break;
+        case EDITOR_REQUEST_SCENE_INHERIT: editor_scene_tab_inherit(editor, path); break;
+        case EDITOR_REQUEST_SCENE_OPEN: editor_scene_tab_open(editor, path); break;
+        case EDITOR_REQUEST_SCENE_CLOSE: editor_scene_tab_close(editor); break;
         case EDITOR_REQUEST_PROJECT_OPEN: editor_project_open(editor, path); break;
         case EDITOR_REQUEST_PROJECT_NEW: editor_project_create(editor, path); break;
         case EDITOR_REQUEST_QUIT: event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0}); break;
@@ -535,20 +558,56 @@ static void request_do(EDITOR* editor) {
         ui_toast(UI_TOAST_ERROR, editor->message, 0.0f);
         editor->message[0] = 0;
     }
+    // "Close Others" goes on with the next one.
+    const i32 kept = editor->scene_tabs.kept;
+    request_stop(editor);
+    if (request == EDITOR_REQUEST_SCENE_CLOSE) editor->scene_tabs.kept = kept;
+}
+
+static void request_move(EDITOR* editor, u32 tab) {
+    const E_EDITOR_REQUEST request = editor->scene_io.request;
+    char path[VFS_PATH_MAX];
+    memcpy(path, editor->scene_io.request_path, sizeof(path));
+    request_clear(&editor->scene_io);
+    if (!editor_scene_tab_show(editor, tab)) return;
+    editor->scene_io.request = request;
+    memcpy(editor->scene_io.request_path, path, sizeof(path));
+    engine_request_redraw();
+}
+
+// The scene that is shown is ready for it. If it needs the others too, they come first, one after the other.
+static void request_continue(EDITOR* editor) {
+    EDITOR_SCENE_TABS* tabs = &editor->scene_tabs;
+    const E_EDITOR_REQUEST request = editor->scene_io.request;
+    const b8 loses = request_loses(request);
+    for (u32 i = 0; !request_only_opens(request) && request != EDITOR_REQUEST_SCENE_CLOSE && i < editor_scene_tabs_count(editor); ++i) {
+        // Without a file it can't be in the game, and "Save All" doesn't ask for names.
+        if (i == tabs->shown || !editor_scene_tab_is_unsaved(editor, i) || (loses ? tabs->items[i].is_discarded : !editor_scene_tab_get(editor, i).io->path[0])) continue;
+        if (tabs->back_to < 0) tabs->back_to = (i32)tabs->shown;
+        request_move(editor, i);
+        return;
+    }
+    if (tabs->back_to >= 0 && request != EDITOR_REQUEST_SCENE_CLOSE) {
+        const u32 back = (u32)tabs->back_to;
+        tabs->back_to = -1;
+        if (back != tabs->shown) request_move(editor, back);
+    }
+    request_do(editor);
 }
 
 // Saves, or asks for what is missing for that. True when it is done.
 static b8 save_or_ask(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     if (!editor_materials_save(editor)) {
-        request_clear(io);
+        request_stop(editor);
         return false;
     }
     // A new scene that nobody has touched needs no file.
     if (!editor->edit.is_document || (!io->path[0] && request_goes_on(io->request) && !editor_scene_is_unsaved(editor))) return true;
+    if (!io->path[0] && io->request == EDITOR_REQUEST_SAVE_ALL) return true;
     if (!io->path[0]) {
         io->waits_for_dialog = editor_dialog_open(editor, EDITOR_DIALOG_SCENE_SAVE);
-        if (!io->waits_for_dialog) request_clear(io);
+        if (!io->waits_for_dialog) request_stop(editor);
         return false;
     }
     if (editor_scene_is_unsaved(editor) && disk_is_other(io)) {
@@ -556,7 +615,7 @@ static b8 save_or_ask(EDITOR* editor) {
         return false;
     }
     if (editor_scene_save(editor)) return true;
-    request_clear(io);
+    request_stop(editor);
     return false;
 }
 
@@ -564,11 +623,11 @@ void editor_scene_save_answer(EDITOR* editor, const char* path) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     io->waits_for_dialog = false;
     if (!path || !editor_scene_save_as(editor, path)) {
-        request_clear(io);
+        request_stop(editor);
     } else if (request_goes_on(io->request)) {
-        request_do(editor);
+        request_continue(editor);
     } else {
-        request_clear(io);
+        request_stop(editor);
     }
 }
 
@@ -580,32 +639,35 @@ static void request_update(EDITOR* editor) {
         engine_request_redraw();
         return;
     }
-    if (request_loses(io->request)) {
+    if (request_only_opens(io->request)) {
+        request_do(editor);
+    } else if (request_loses(io->request)) {
         editor_edits_finish(editor);
-        if (editor_is_unsaved(editor)) io->is_asking = true;
-        else request_do(editor);
+        const b8 is_unsaved = io->request == EDITOR_REQUEST_SCENE_CLOSE ? editor_scene_is_unsaved(editor) : editor_is_unsaved(editor);
+        if (is_unsaved && !editor->scene_tabs.items[editor->scene_tabs.shown].is_discarded) io->is_asking = true;
+        else request_continue(editor);
     } else if (!editor->edit.is_document) {
         editor_materials_save(editor);
-        request_clear(io);
+        request_stop(editor);
     } else if (io->request == EDITOR_REQUEST_PLAY && !io->path[0]) {
-        if (editor_materials_save(editor)) request_do(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
+        if (editor_materials_save(editor)) request_continue(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
     } else if (request_goes_on(io->request)) {
-        if (save_or_ask(editor)) request_do(editor);
+        if (save_or_ask(editor)) request_continue(editor);
     } else if (io->request == EDITOR_REQUEST_SAVE_AS) {
         io->waits_for_dialog = editor_dialog_open(editor, EDITOR_DIALOG_SCENE_SAVE);
-        if (!io->waits_for_dialog) request_clear(io);
+        if (!io->waits_for_dialog) request_stop(editor);
     } else if (save_or_ask(editor)) {
-        request_clear(io);
+        request_stop(editor);
     }
 }
 //END Requests
 
 //START Files that others change
 void editor_scene_file_changed(EDITOR* editor, u32 watch) {
-    EDITOR_SCENE_IO* io = &editor->scene_io;
-    for (u32 i = 0; i < io->file_count; ++i) {
-        if (io->files[i].watch != watch) continue;
-        io->files[i].is_changed = io->has_file_changes = true;
+    // Another tab looks at it when it is shown.
+    for (u32 k = 0; k < editor_scene_tabs_count(editor); ++k) {
+        EDITOR_SCENE_IO* io = editor_scene_tab_get(editor, k).io;
+        for (u32 i = 0; i < io->file_count; ++i) if (io->files[i].watch == watch) io->files[i].is_changed = io->has_file_changes = true;
     }
 }
 
@@ -668,7 +730,9 @@ static void unsaved_build(EDITOR* editor) {
     b8 is_open = true;
     if (!ui_modal_begin_key("##unsaved", "Save the changes?", &is_open)) return;
     char text[VFS_PATH_MAX + 64];
-    const char* what = !editor_materials_are_unsaved(editor) ? "'%s' has changes that aren't saved. Without saving they are lost."
+    // Materials stay open when only the scene closes.
+    const b8 only_closes = io->request == EDITOR_REQUEST_SCENE_CLOSE;
+    const char* what = only_closes || !editor_materials_are_unsaved(editor) ? "'%s' has changes that aren't saved. Without saving they are lost."
                        : editor_scene_is_unsaved(editor)     ? "'%s' and its materials have changes that aren't saved. Without saving they are lost."
                                                              : "Materials have changes that aren't saved. Without saving they are lost.";
     snprintf(text, sizeof(text), what, editor_scene_name(editor));
@@ -682,12 +746,13 @@ static void unsaved_build(EDITOR* editor) {
     ui_modal_end();
     if (saves) {
         io->is_asking = false;
-        if (save_or_ask(editor)) request_do(editor);
+        if (save_or_ask(editor)) request_continue(editor);
     } else if (loses) {
-        editor_materials_forget_changes(editor);
-        request_do(editor);
+        if (!only_closes) editor_materials_forget_changes(editor);
+        editor->scene_tabs.items[editor->scene_tabs.shown].is_discarded = true;
+        request_continue(editor);
     } else if (cancels || !is_open) {
-        request_clear(io);
+        request_stop(editor);
     }
 }
 
@@ -708,20 +773,20 @@ static void disk_build(EDITOR* editor) {
     const b8 saves = io->saves_after_disk && keeps;
     io->is_asking_disk = io->saves_after_disk = false;
     if (loads) {
-        request_clear(io);
+        request_stop(editor);
         editor_scene_reload(editor, true);
         return;
     }
     if (!keeps && io->request) {
-        request_clear(io);  // closed without an answer: nothing is saved or left
+        request_stop(editor);  // closed without an answer: nothing is saved or left
         return;
     }
     io->hash = file_hash(io->path);
     io->is_touched = true;
     if (!saves) return;
-    if (!editor_scene_save(editor)) request_clear(io);
-    else if (request_goes_on(io->request)) request_do(editor);
-    else request_clear(io);
+    if (!editor_scene_save(editor)) request_stop(editor);
+    else if (request_goes_on(io->request)) request_continue(editor);
+    else request_stop(editor);
 }
 
 void editor_scene_io_build(EDITOR* editor) {

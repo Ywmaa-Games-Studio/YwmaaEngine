@@ -834,7 +834,11 @@ static void delete_question_build(EDITOR* editor) {
     } else {
         ui_paragraph("No other asset uses it. Code that loads it by its name isn't known here.");
     }
-    if (is_deleted(state, editor->scene_io.path)) ui_paragraph("The scene that is open is among them.");
+    for (u32 i = 0; i < editor_scene_tabs_count(editor); ++i) {
+        if (!is_deleted(state, editor_scene_tab_get(editor, i).io->path)) continue;
+        ui_paragraph("A scene that is open is among them.");
+        break;
+    }
     if (is_deleted(state, editor->project.entry_scene_path)) ui_paragraph("The game starts with a scene that is among them.");
     if (!has_trash) ui_paragraph("There is no trash here: it can't be brought back.");
     editor_choices_begin();

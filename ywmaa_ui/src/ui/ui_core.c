@@ -2773,7 +2773,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
     for (u32 i = 0; i < keys->count; ++i) {
         const UI_KEY_EVENT* event = &keys->events[i];
         if (event->type != UI_KEY_EVENT_KEY) continue;
-        if (event->key == UI_KEY_TAB) {
+        if (event->key == UI_KEY_TAB && !(event->modifiers & UI_MODIFIER_SHORTCUT)) {  // with Ctrl it is for tabs of the program
             // What key_queue_take left for the next frame was typed after this Tab: another focus doesn't throw it away.
             UI_KEY_QUEUE* later = key_queue_pending(context);
             const u32 later_count = later->count, later_length = later->text_length;

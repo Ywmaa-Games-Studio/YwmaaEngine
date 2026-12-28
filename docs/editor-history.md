@@ -22,7 +22,7 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 | File | What |
 |---|---|
 | `project.yproj` | what belongs to the game, in source control |
-| `.ywmaa/local.cfg` in the project | the layout; the editor inside a game has its own |
+| `.ywmaa/local.cfg` in the project | the layout, the scenes that are open, favorites and the look of the Asset Browser; the editor inside a game has its own |
 | `user://editor.cfg` | the theme, Draw Only Changes, the last project |
 
 **How it works:**
@@ -320,7 +320,10 @@ They work in the editor's own viewport, while the pointer is over it or after a 
 | **H**, **Alt+H** | Hides the selection, shows everything |
 | **Alt+G**, **Alt+R**, **Alt+S** | Position, rotation or size back to the start |
 | Numpad **1**, **3**, **7** | From the front, the right, above; with **Ctrl** from the other side |
-| Numpad **2** **4** **6** **8**, **.** | Turns the view by 15°, looks at the selection |
+| Numpad **2** **4** **6** **8**, **.** or **F** | Turns the view by 15°, looks at the selection |
+| **Shift+A** | The menu to add something, where the pointer is |
+
+Since 2026-12-28 they mean the same in other panes, for the one that the pointer is over ([below](#like-other-editors-looks-tabs-and-keys-2026-12-28)).
 
 **What had to change:**
 
@@ -527,7 +530,7 @@ Step 14 of the roadmap. The whole editor in two sizes: Compact shows more on a d
 | As the System | Light or Dark, and follows the system |
 | Light, Dark | neutral grays, so that nothing tints how colors in the Viewport are seen |
 | Ywmaa | the colors of the logo: cyan and purple on a dark violet |
-| Like Unreal, Like Blender | the dark default themes of these programs |
+| Like Unreal, Like Blender, Like Godot | the dark default themes of these programs, since [later that day](#like-other-editors-looks-tabs-and-keys-2026-12-28) also with their sizes and arrangement |
 
 Both are saved in `user://editor.cfg`. Touching the screen never changes the density: what is pressed would jump away under the finger.
 
@@ -709,3 +712,58 @@ This table is from memory, not looked up again.
 - **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks, also with the fair.
 - **Builds:** Windows, web, Android, Quest and `-Dui=none`.
 - **Not tried:** by a person, with real fingers, on Windows and macOS (also not which text editors are found there), and with a real text editor: the script had a stand-in that wrote down what it was asked to open.
+
+## Like other editors: looks, tabs and keys (2026-12-28)
+
+What the owner missed after using the editor for a while.
+
+**Scenes in tabs:**
+- Each open scene has a tab over the Viewport, with its own undo, selection, folds and camera. Opening a scene, New Scene and New Inherited Scene take a new tab, so nothing is asked before. A new scene that nobody has touched makes room.
+- **Ctrl+W** or the middle button closes a tab, **Ctrl+Tab** and **Ctrl+Shift+Tab** go through them, and they can be dragged into another order. Their menu has Close Others.
+- **Save All Scenes** is in the menu File. Play saves all that have a file. Closing the window asks about each one that isn't saved, and shows it.
+- The scenes from the last time are open again. Only the one that is shown is loaded, the others when they are chosen.
+
+**Panes** have no X in their tabs anymore. They close with the right or the middle button, and with the menu View.
+
+**Scene Tree:**
+- What is dragged goes above, below or into a row, or to the end when it is let go in the empty place. A line shows where, a frame shows into which one, and the row of the new parent is tinted.
+- Dragging over the eyes hides or shows all of them, as one step to undo.
+- An entity that comes from another scene has a button that opens it.
+
+**Asset Browser:**
+- The path is a text: to read, to copy, or to type another one. Back, forward and up are beside it.
+- The folders have the same menu as the files, with everything that can be made, moved, opened in a file manager or a terminal, and what uses an asset. Names can be edited there too.
+- Favorites, six orders, a size for the grid, and a tree above the list in narrow panes. All of it is kept per project.
+
+**Keys:**
+- **Shift+A**, **G**, **Shift+D**, **X**, **A**, **Alt+A**, **H**, **Alt+H** and **F** work in the pane that the pointer is over: the Viewport, the Scene Tree, and the Asset Browser, where **G** moves files to another folder. Any node graph can have them too (`ui_graph_keys`).
+- **The arrows** go through the Scene Tree, the folders and the files, with Page Up, Page Down, Home and End. Left and right fold and unfold, **Shift** selects several, and **Enter** edits an entity's name or opens an asset. They are for the list that the pointer is over or that was clicked last. In the Viewport they still move the selection.
+
+**Looks:** Like Unreal, Like Blender and the new Like Godot also have the sizes, distances, tabs and Inspector of these programs, in Compact and Touch.
+
+**Smaller things:** renaming selects the whole name, the color window closes with a click elsewhere, and the ball of a material stays while its values are scrolled.
+
+**How it works:**
+- [editor_scene_tabs.{h,c}](../editor_lib/src/editor_scene_tabs.h): `EDITOR` always has the scene that is shown, so no pane knows of tabs. The others are put away with everything that belongs to them. They stay in the `RENDER_SCENE`, but switched off (`scene_tree_off_set`), so they cost no drawing, and changing a tab loads nothing.
+- When the game library is loaded again, each scene gets the new types, one after the other (`editor_scene_tabs_each`). Files that other programs change are looked at when the scene is shown.
+- A request such as Quit goes through the tabs that need something, and comes back to the first one.
+- `ui_list_key` in the UI gives a list the focus and its keys, and `ui_list_step` says which row is next, also in a grid.
+- [editor_keys.{h,c}](../editor_lib/src/editor_keys.h) has the keys that mean the same everywhere.
+
+**Where the looks are from:** Godot's sizes were read from the running 4.8, Blender's from its source and the running 5.3. Unreal's are from memory.
+
+**Decided** (owner): the X of panes stays hidden, and can become a setting later.
+
+**Known limits:**
+- All loaded scenes stay in memory, with their models and textures.
+- Changing a scene that others use loads those again when they are shown, and then their undo is gone.
+- The Asset Browser has no thumbnails, and folders no colors of their own as in Godot.
+- Inside a game (F7) there are no tabs, and letters belong to the game. The arrows only work there after a click into a list.
+
+**Checked:**
+- **Unit tests:** 9 new ones: several scenes in tabs with undo, closing and restoring them, dropping and hiding in the Scene Tree, its arrow keys, the Asset Browser's paths, orders and favorites, keys in node graphs, the color window, and selecting a whole name.
+- **Pictures of the editor:** new ones of the looks, tabs, dropping, menus and questions. Nearly all others changed on purpose, since the Asset Browser and the tabs are in them.
+- **By script on a virtual X11 screen,** on Vulkan and WebGPU: dropping, hiding, opening a scene in a scene, tabs (switching, order, menu, and again after a restart) and the arrows. Only on Vulkan: the color window, the ball of a material, the keys in a node graph, new scenes and closing tabs.
+- **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks, also with the fair.
+- **Builds:** Windows, web, Android, Quest and `-Dui=none`.
+- **Not tried:** by a person, with real fingers, on Windows and macOS, and opening a folder in a real file manager or terminal.

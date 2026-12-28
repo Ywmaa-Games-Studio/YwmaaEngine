@@ -13,14 +13,18 @@ typedef enum E_EDITOR_REQUEST {
     EDITOR_REQUEST_NONE = 0,
     EDITOR_REQUEST_SAVE,     // asks for a name if there is none
     EDITOR_REQUEST_SAVE_AS,  // asks for a name
-    //START Save first, without asking
+    //START Save first, without asking. All scenes that are open
+    EDITOR_REQUEST_SAVE_ALL,
     EDITOR_REQUEST_PLAY,        // the entry scene
     EDITOR_REQUEST_PLAY_SCENE,  // the open one, which gets a name if it has none
     //END Save first, without asking
-    //START Ask first if there are unsaved changes
+    //START In another tab, so nothing is lost
     EDITOR_REQUEST_SCENE_NEW,
     EDITOR_REQUEST_SCENE_INHERIT,
     EDITOR_REQUEST_SCENE_OPEN,
+    //END In another tab, so nothing is lost
+    //START Ask first if there are unsaved changes
+    EDITOR_REQUEST_SCENE_CLOSE,  // the one that is shown. The others need all scenes
     EDITOR_REQUEST_PROJECT_OPEN,
     EDITOR_REQUEST_PROJECT_NEW,
     EDITOR_REQUEST_QUIT,
@@ -64,7 +68,7 @@ b8 editor_is_unsaved(const struct EDITOR* editor);
 /** @brief "main.y_scene", or "New Scene". */
 const char* editor_scene_name(const struct EDITOR* editor);
 
-//START At once, without asking. False: nothing has changed, and scene_io.error says why.
+//START At once, without asking, in place of the one that is open (editor_scene_tab_open: beside it). False: nothing has changed, and scene_io.error says why.
 b8 editor_scene_open(struct EDITOR* editor, const char* path);
 b8 editor_scene_new(struct EDITOR* editor);
 /** @brief A new scene on top of another one, or a model. */

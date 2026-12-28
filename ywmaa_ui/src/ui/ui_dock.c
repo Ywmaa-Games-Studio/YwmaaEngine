@@ -474,7 +474,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     const u32 pane = node->tab_ids[index];
     const char* title = pane_title(r, pane);
     const u32 length = ui_label_display_length(title);
-    const b8 is_active = (i32)index == node->active_tab, can_close = r->config->can_close, can_move = r->config->can_move;
+    const b8 is_active = (i32)index == node->active_tab, can_close = r->config->can_close, can_move = r->config->can_move, has_close = can_close && !r->config->hides_close;
     const f32 font_size = ui_text_normal(theme, 0.9f);
 
     pane_id_push(r, pane);
@@ -482,7 +482,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     tab->layout.axis = UI_AXIS_X;
     tab->layout.cross_align = UI_ALIGN_CENTER;
     tab->size[UI_AXIS_X] = UI_GROW(1);
-    tab->size[UI_AXIS_X].max = tab_width(title, length, font_size, can_close);
+    tab->size[UI_AXIS_X].max = tab_width(title, length, font_size, has_close);
     tab->style.corner_radius = theme->corner_radius * 0.6f;
     tab->style.border_width = theme->border_width;
     tab->style.border_color = is_active ? theme->accent : theme->panel_border;
@@ -558,7 +558,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
         if (can_close && ui_menu_item_key("##close", ui_word("ui.close", "Close"), 0)) r->close_pane = pane;
         ui_menu_end();
     }
-    if (can_close && ui_icon_button("##close", UI_ICON_X, "x")) r->close_pane = pane;
+    if (has_close && ui_icon_button("##close", UI_ICON_X, "x")) r->close_pane = pane;
     ui_box_end();
     id_pop();
 }

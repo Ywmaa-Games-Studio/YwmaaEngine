@@ -17,6 +17,7 @@
 #include "editor_play.h"
 #include "editor_preview.h"
 #include "editor_scene_io.h"
+#include "editor_scene_tabs.h"
 #include "editor_settings.h"
 #include "editor_text_editor.h"
 #include "editor_theme.h"
@@ -48,6 +49,7 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
+#define EDITOR_DRAG_SCENE_TAB 0x53434E54u  // "SCNT": its place among the tabs
 #define EDITOR_DRAG_ASSET 0x41535354u   // "ASST": files and folders, see EDITOR_ASSETS.dragged
 
 typedef enum E_EDITOR_DIALOG {
@@ -90,6 +92,7 @@ struct EDITOR {
 
     EDIT_CONTEXT edit;  // the open scene, its own (is_document) or that of the game around it
     EDITOR_SCENE_IO scene_io;
+    EDITOR_SCENE_TABS scene_tabs;  // the other scenes that are open
     EDITOR_GAME_LIB game_lib;
     EDITOR_PLAY play;
     EDITOR_ASSETS assets;
@@ -134,7 +137,10 @@ void editor_project_create(EDITOR* editor, const char* folder);
 /** @brief Writes project.yproj if something in it changed. */
 void editor_project_save(EDITOR* editor);
 void editor_title_update(EDITOR* editor);
+/** @brief Closes the one that is shown, without another one. See editor_scene_tab_close. */
 void editor_scene_close(EDITOR* editor);
+/** @brief If the scene that is open is the entry scene: looks at it from where it was seen last. */
+void editor_entry_view_load(EDITOR* editor);
 /** @brief Asks for a file. False if there is no dialog now. */
 b8 editor_dialog_open(EDITOR* editor, E_EDITOR_DIALOG kind);
 /** @brief The project's scenes as menu items, and one that opens the dialog. @returns The path that was chosen, or 0. */

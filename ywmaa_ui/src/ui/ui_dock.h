@@ -95,6 +95,7 @@ typedef struct UI_DOCK_CONFIG {
     void* user_data;
     b8 can_move;   // drag tabs to other panes, to the sides of panes, or out into a window
     b8 can_close;
+    b8 hides_close;  // no X in the tabs: they close with their menu or the middle button
     E_UI_DOCK_TABS tabs;
     f32 gap;  // between two panes. 0: 6. What is dragged there stays at least as wide as the theme's handle_size
 } UI_DOCK_CONFIG;

@@ -198,7 +198,6 @@ const char* editor_assets_shown_get(const EDITOR* editor) {
 static void on_moved(const char* from, const char* to, void* user) {
     EDITOR* editor = user;
     char path[VFS_PATH_MAX];
-    if (editor->edit.tree) scene_file_moved(editor->edit.tree, from, to);
     editor_scene_files_moved(editor, from, to);
     editor_clipboard_moved(editor, from, to);
     panel_asset_browser_moved(editor, from, to);
@@ -254,10 +253,11 @@ b8 editor_assets_ids_renew(EDITOR* editor, const char* const* paths, u32 count) 
     }
     asset_registry_scan(registry, true, 0);
     ASSET_INFO info;
-    // The scene that is open has its ID in memory too.
+    // Scenes that are open have their ID in memory too.
     for (u32 i = 0; i < count; ++i) {
-        if (!editor->edit.is_document || strcmp(paths[i], editor->scene_io.path) != 0 || !asset_registry_find(registry, paths[i], "", &info)) continue;
-        scene_file_id_set(editor->edit.tree, editor->edit.root, info.id);
+        const i32 tab = editor_scene_tab_find(editor, paths[i]);
+        const EDITOR_SCENE_OPEN open = tab >= 0 ? editor_scene_tab_get(editor, (u32)tab) : (EDITOR_SCENE_OPEN){0};
+        if (open.tree && entity_handle_is_valid(open.root) && asset_registry_find(registry, paths[i], "", &info)) scene_file_id_set(open.tree, open.root, info.id);
     }
     if (!ok) ui_toast(UI_TOAST_ERROR, "Not all of them could get a new ID. The console says why.", 10.0f);
     engine_request_redraw();

@@ -134,6 +134,7 @@ static b8 begin(TEST_ASSETS* test) {
     panel_viewport_init(&editor->viewport, 0, 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
+    editor_scene_tabs_init(editor);
     editor_materials_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
@@ -148,7 +149,7 @@ static b8 begin(TEST_ASSETS* test) {
 
 static void end(TEST_ASSETS* test) {
     EDITOR* editor = test->editor;
-    editor_scene_close(editor);
+    editor_scene_tabs_close_all(editor);
     editor_scene_io_destroy(editor);
     editor_materials_destroy(editor);
     edit_context_destroy(&editor->edit);
@@ -159,6 +160,7 @@ static void end(TEST_ASSETS* test) {
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
+    editor_scene_tabs_destroy(editor);
     editor_clipboard_destroy(editor);
     editor_scenes_clear(editor);
     ui_context_destroy(&test->ui);
@@ -557,7 +559,7 @@ static u8 materials_are_edited(void) {
     frame(&test);
     expect_to_be_true(text_has(RED, "roughness = 0.5\n") && text_has(RED, "type = \"PBR\"") && !editor_is_unsaved(editor) && roughness_loaded(RED) == 0.5f);
     expect_to_be_true(editor_undo(editor) && editor_is_unsaved(editor) && roughness_loaded(RED) == 1.0f);
-    editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
+    editor_request(editor, EDITOR_REQUEST_QUIT, 0);
     frame(&test);
     expect_to_be_true(editor->scene_io.is_asking);
     editor->scene_io.is_asking = false;

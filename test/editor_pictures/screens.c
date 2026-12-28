@@ -154,6 +154,12 @@ static void panes_show(E_EDITOR_PANE a, E_EDITOR_PANE b, f32 ratio) {
 
 static void scene_begin(void) { edit_selection_set(&editor->edit, named("Crate")); }
 
+static void scene_tabs_begin(void) {
+    panes_show(EDITOR_PANE_VIEWPORT, EDITOR_PANE_VIEWPORT, 0.0f);
+    editor->scene_io.is_touched = true;
+    editor_scene_tab_open(editor, "res://scenes/lamp.y_scene");
+}
+
 static void scene_instance_begin(void) {
     edit_selection_set(&editor->edit, named("Lamp"));
     panes_show(EDITOR_PANE_SCENE_TREE, EDITOR_PANE_INSPECTOR, 0.4f);
@@ -262,6 +268,56 @@ static void grid_begin(void) {
     panel_asset_browser_show(editor, "res://models/crate.obj");
 }
 
+// The rows are where the pointer finds them after a few frames.
+static void crate_menu_use(u32 now, UI_INPUT* input) {
+    if (now >= 5 && now < 9) painter_point_at(input, "walk.gltf", now == 6 || now == 7 ? UI_POINTER_BUTTON_RIGHT : 0);
+}
+
+// Holds the camera over a part of the crate's row: 0 its upper edge, 1 its lower one.
+static void drop_hold(u32 now, UI_INPUT* input, f32 part) {
+    if (now < 5) return;
+    painter_point_at(input, now < 8 ? "Camera" : "Crate", now > 5 ? UI_POINTER_BUTTON_LEFT : 0);
+    if (now >= 8) input->pointers[0].position.y += (part - 0.5f) * editor_sizes()->control_height;
+}
+static void drop_between_use(u32 now, UI_INPUT* input) { drop_hold(now, input, 0.1f); }
+static void drop_into_use(u32 now, UI_INPUT* input) { drop_hold(now, input, 0.5f); }
+
+static void tree_begin(void) { panes_show(EDITOR_PANE_SCENE_TREE, EDITOR_PANE_SCENE_TREE, 0.0f); }
+
+static void files_begin(void) {
+    panes_show(EDITOR_PANE_ASSETS, EDITOR_PANE_ASSETS, 0.0f);
+    editor->asset_browser.filter = 0;
+    panel_asset_browser_folder_open(editor, "res://models");
+}
+
+static void folder_menu_begin(void) {
+    panes_show(EDITOR_PANE_ASSETS, EDITOR_PANE_ASSETS, 0.0f);
+    editor->asset_browser.filter = 0;
+    panel_asset_browser_folder_open(editor, "res://models");
+}
+static void folder_menu_use(u32 now, UI_INPUT* input) {
+    // Only in the tree: the list has what is in another folder.
+    if (now >= 5 && now < 9) painter_point_at(input, "materials", now == 6 || now == 7 ? UI_POINTER_BUTTON_RIGHT : 0);
+}
+
+static void favorites_begin(void) {
+    files_begin();
+    asset_browser_favorite_toggle(editor, "res://scenes");
+    asset_browser_favorite_toggle(editor, "res://materials/red.y_material");
+}
+
+static void folder_question_begin(void) {
+    files_begin();
+    editor_assets_select(editor, "res://models/crate.obj");
+    panel_asset_browser_move_ask(editor);
+}
+static void folder_question_use(u32 now, UI_INPUT* input) { painter_click(input, now, 5, "materials"); }
+
+static void users_begin(void) {
+    files_begin();
+    panel_asset_browser_users_show(editor, "res://models/crate.obj");
+}
+
 static void search_begin(void) {
     panes_show(EDITOR_PANE_ASSETS, EDITOR_PANE_ASSETS, 0.0f);
     snprintf(editor->asset_browser.search, sizeof(editor->asset_browser.search), "a");
@@ -333,7 +389,7 @@ static void unsaved_use(u32 now, UI_INPUT* input) {
     (void)input;
     if (now != 5) return;
     editor->scene_io.is_touched = true;
-    editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
+    editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
 }
 
 static void rename_use(u32 now, UI_INPUT* input) {
@@ -428,14 +484,22 @@ static const SCREEN screens[] = {
     {"scene-light-touch", 1366, 1024, TOUCH, scene_begin, .theme = EDITOR_THEME_LIGHT},
     {"scene-ywmaa-compact", 1280, 760, COMPACT, scene_begin, .theme = EDITOR_THEME_YWMAA},
     {"scene-unreal-compact", 1280, 760, COMPACT, scene_begin, .theme = EDITOR_THEME_UNREAL},
+    {"scene-unreal-touch", 1366, 1024, TOUCH, scene_begin, .theme = EDITOR_THEME_UNREAL},
     {"scene-blender-compact", 1280, 760, COMPACT, scene_begin, .theme = EDITOR_THEME_BLENDER},
+    {"scene-godot-compact", 1280, 760, COMPACT, scene_begin, .theme = EDITOR_THEME_GODOT},
+    {"scene-godot-touch", 1366, 1024, TOUCH, scene_begin, .theme = EDITOR_THEME_GODOT},
+    {"scene-blender-touch", 1366, 1024, TOUCH, scene_begin, .theme = EDITOR_THEME_BLENDER},
     {"scene-right-to-left-compact", 1280, 760, COMPACT, scene_begin, .is_rtl = true},
     {"scene-right-to-left-touch", 1366, 1024, TOUCH, scene_begin, .is_rtl = true},
     {"scene-150-compact", 860, 560, COMPACT, scene_begin, .scale = 1.5f},
+    {"scene-tabs-compact", 620, 200, COMPACT, scene_tabs_begin},
+    {"scene-tabs-touch", 700, 300, TOUCH, scene_tabs_begin},
     {"instance-compact", 700, 460, COMPACT, scene_instance_begin},
     {"instance-touch", 860, 760, TOUCH, scene_instance_begin},
     {"rename-compact", 1280, 500, COMPACT, scene_begin, rename_use},
     {"rename-touch", 1280, 700, TOUCH, scene_begin, rename_use},
+    {"drop-between-compact", 360, 340, COMPACT, tree_begin, drop_between_use, .theme = EDITOR_THEME_GODOT},
+    {"drop-into-compact", 360, 340, COMPACT, tree_begin, drop_into_use},
     {"inspector-compact", 380, 900, COMPACT, inspector_begin},
     {"inspector-touch", 480, 1900, TOUCH, inspector_begin},
     {"model-compact", 960, 640, COMPACT, model_begin},
@@ -450,6 +514,13 @@ static const SCREEN screens[] = {
     {"code-touch", 1000, 460, TOUCH, code_begin},
     {"grid-compact", 700, 300, COMPACT, grid_begin},
     {"grid-touch", 1000, 460, TOUCH, grid_begin},
+    {"favorites-compact", 340, 680, COMPACT, favorites_begin, .theme = EDITOR_THEME_GODOT},
+    {"favorites-touch", 480, 1100, TOUCH, favorites_begin},
+    {"menu-asset-compact", 700, 480, COMPACT, files_begin, crate_menu_use},
+    {"menu-folder-touch", 900, 900, TOUCH, folder_menu_begin, folder_menu_use},
+    {"question-folder-compact", 700, 420, COMPACT, folder_question_begin, folder_question_use},
+    {"question-folder-touch", 900, 720, TOUCH, folder_question_begin, folder_question_use},
+    {"question-users-compact", 700, 300, COMPACT, users_begin},
     {"search-compact", 700, 260, COMPACT, search_begin},
     {"search-touch", 560, 500, TOUCH, search_begin},
     {"project-console-compact", 900, 380, COMPACT, console_begin},

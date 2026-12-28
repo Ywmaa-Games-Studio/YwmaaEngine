@@ -789,6 +789,7 @@ static void camera_input_update(PANEL_VIEWPORT_STATE* state, const UI_BOX* box, 
 
 void panel_viewport_build(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    editor_scene_tabs_build(editor);
     if (!editor->edit.tree) {
         ui_paragraph("No scene is open.");
         return;

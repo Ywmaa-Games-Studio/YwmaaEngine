@@ -204,14 +204,8 @@ static b8 texts_differ(const char* a, u64 a_length, const char* b, u64 b_length)
     return a && b && (a_length != b_length || memcmp(a, b, a_length) != 0);
 }
 
-// In the scene that is open. `loaded` can be empty: then the types only stay as data.
-static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
-    EDITOR_GAME_LIB* lib = &editor->game_lib;
-    GAME_LIB_LOADED old = lib->loaded;
-    const b8 had_library = lib->is_loaded;
-    lib->loaded = *loaded;
-    lib->is_loaded = loaded->library.internal_data != 0;
-
+static void scene_exchange(EDITOR* editor, void* user) {
+    (void)user;
     SCENE_TREE* tree = editor->edit.is_document ? editor->edit.tree : 0;
     if (tree) {
         YWORLD* world = tree->world;
@@ -252,6 +246,16 @@ static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
         panel_inspector_sync(&editor->edit, &editor->inspector_panel);
         editor->inspector_panel.color_open = false;
     }
+}
+
+// In the scenes that are open. `loaded` can be empty: then the types only stay as data.
+static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
+    EDITOR_GAME_LIB* lib = &editor->game_lib;
+    GAME_LIB_LOADED old = lib->loaded;
+    const b8 had_library = lib->is_loaded;
+    lib->loaded = *loaded;
+    lib->is_loaded = loaded->library.internal_data != 0;
+    editor_scene_tabs_each(editor, scene_exchange, 0);
     panel_help_project_changed(&editor->help);
     if (had_library && old.functions.unload) old.functions.unload();
     game_lib_unload(&old);

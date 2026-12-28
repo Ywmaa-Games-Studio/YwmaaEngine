@@ -681,6 +681,10 @@ A docked tab dragged out of the main window becomes a window of the system, on L
 
 ### Docking
 - Split, tab, resize and float, with a serialisable layout. Tabs are dragged to other panes, to the sides of panes, or out into a window (`ui_dock_render_ex`). The tree of splits is data owned by the application and drawn with normal boxes.
+- **Look of a dock** (`UI_DOCK_CONFIG`): `tabs` are boxed, flat or joined with their pane, `gap` is the distance between panes, and `hides_close` leaves out the X while the menu and the middle button still close.
+- **Lists by keyboard:** `ui_list_key` gives a list the arrows, Home, End, Page Up, Page Down and Enter while it or a row in it has the focus, or already while the pointer is over it. `ui_list_step` says which row is next, also in a grid.
+- **Node graphs by keyboard:** `ui_graph_keys` has G, X, A, F, Shift+A and Shift+D as in Blender, for the graph that the pointer is over.
+- **Smaller:** `ui_text_focus_all` gives a text field the focus with everything in it selected, and a color window closes with a press outside of it.
 - **Windows of the system:** where there can be several (section 7), a tab that is let go outside of all windows gets one. It can be dragged on to any of the others, or go back with its menu ("Back to the main window"). Closing the window puts its panes back where they came from, or wherever there is room. `ui_dock_float_system` opens one from code. Nothing else changes for a program: it calls `ui_dock_render_ex` as before, and its panes are built in whichever window they are.
 - **Saved layouts** say which windows were the system's, with size and, on X11 and Windows, position. Where there can only be one window, they float inside it. Older layouts still load.
 

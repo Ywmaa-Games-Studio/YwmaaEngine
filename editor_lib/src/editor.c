@@ -70,6 +70,11 @@ static b8 is_entry_scene(const EDITOR* editor) {
     return strings_equal(path, editor->scene_io.path);
 }
 
+void editor_entry_view_load(EDITOR* editor) {
+    if (!is_entry_scene(editor) || !editor_view_load(&editor->project, editor->viewport.view_saved)) return;
+    panel_viewport_view_read(editor, editor->viewport.view_saved);
+}
+
 static void scene_open_entry(EDITOR* editor) {
     char path[VFS_PATH_MAX];
     entry_scene_find(editor, path);
@@ -79,7 +84,7 @@ static void scene_open_entry(EDITOR* editor) {
         editor_scene_new(editor);
         return;
     }
-    if (editor_view_load(&editor->project, editor->viewport.view_saved)) panel_viewport_view_read(editor, editor->viewport.view_saved);
+    editor_entry_view_load(editor);
 }
 
 void editor_scene_set(EDITOR* editor, SCENE_TREE* tree) {
@@ -260,7 +265,8 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor_save(editor);
     if (!editor->is_embedded) {
         editor_play_close(editor);
-        editor_scene_close(editor);
+        editor_scene_tabs_close_all(editor);
+        editor_scene_io_destroy(editor);
         editor_game_lib_close(editor);
     }
     editor->project = editor->project_saved = project;
@@ -276,7 +282,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     if (!editor->is_embedded) {
         editor_engine_tell(&editor->project, editor->play.program);
         editor_game_lib_open(editor);  // first, so that the scene's components have their types
-        scene_open_entry(editor);
+        if (!editor_scene_tabs_restore(editor)) scene_open_entry(editor);
     }
     layout_load(editor);
     editor_title_update(editor);
@@ -445,7 +451,7 @@ static b8 on_close(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     (void)code;
     (void)sender;
     EDITOR* editor = listener;
-    if (context.data.u32[0] != 0 || (!editor_is_unsaved(editor) && !editor_is_typing())) return false;
+    if (context.data.u32[0] != 0 || (!editor_scene_tabs_are_unsaved(editor) && !editor_is_typing())) return false;
     editor_request(editor, EDITOR_REQUEST_QUIT, 0);
     return true;
 }
@@ -533,6 +539,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
+    editor_scene_tabs_init(editor);
     editor_materials_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
@@ -555,9 +562,10 @@ void editor_destroy(EDITOR* editor) {
     settings_save_changes(editor);
     events_listen(editor, false);
     editor_play_close(editor);
-    editor_scene_close(editor);
+    editor_scene_tabs_close_all(editor);
     if (!editor->is_embedded) editor_game_lib_close(editor);
     editor_scene_io_destroy(editor);
+    editor_scene_tabs_destroy(editor);
     editor_materials_destroy(editor);
     edit_context_destroy(&editor->edit);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
@@ -581,6 +589,11 @@ void editor_code_unload(EDITOR* editor) {
     // The journal has functions of this code. What was changed stays, but can't be undone anymore.
     if (editor->edit.journal && editor->materials.undo_type) yundo_type_remove(editor->edit.journal, editor->materials.undo_type);
     editor->materials.undo_type = 0;
+    for (u32 i = 0; i < editor_scene_tabs_count(editor); ++i) {
+        EDITOR_SCENE_TAB* tab = &editor->scene_tabs.items[i];
+        if (tab->journal && tab->material_undo_type) yundo_type_remove(tab->journal, tab->material_undo_type);
+        tab->material_undo_type = 0;
+    }
     editor_console_code_unload(&editor->console);
 }
 
@@ -659,6 +672,8 @@ static void menus_build(EDITOR* editor) {
             ui_label("The game owns this scene and changes it while\nit runs. Open the project in the editor to save.")->style.text_color = ui_theme_get()->text_muted;
         } else {
             if (ui_menu_item_ex("Save Scene As...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SAVE_ALL, .shortcut = "Ctrl+Shift+S", .is_disabled = !has_scene})) editor_request(editor, EDITOR_REQUEST_SAVE_AS, 0);
+            if (ui_menu_item_ex("Save All Scenes", &(UI_MENU_ITEM_CONFIG){.is_disabled = !has_scene})) editor_request(editor, EDITOR_REQUEST_SAVE_ALL, 0);
+            if (ui_menu_item_ex("Close Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_X, .shortcut = "Ctrl+W", .is_disabled = !has_scene})) editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
             ui_separator(0);
             if (ui_menu_item_ex("New Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS})) editor_new_project_open(editor);
             if (ui_menu_item_ex("Open Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN, .shortcut = "Ctrl+Shift+O"})) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_OPEN);
@@ -799,6 +814,8 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_O) editor_dialog_open(editor, has_scene && !shift ? EDITOR_DIALOG_SCENE_OPEN : EDITOR_DIALOG_PROJECT_OPEN);
         if (editor->shortcut == KEY_N && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
         if (editor->shortcut == KEY_S && has_scene) editor_request(editor, shift ? EDITOR_REQUEST_SAVE_AS : EDITOR_REQUEST_SAVE, 0);
+        if (editor->shortcut == KEY_W && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
+        if (editor->shortcut == KEY_TAB && has_scene) editor_scene_tabs_step(editor, shift ? -1 : 1);
         if (editor->shortcut == KEY_B && has_scene) editor_game_lib_build(editor);
         if (editor->shortcut == KEY_Q) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
         if (editor_play_is_there(editor)) {
@@ -875,12 +892,7 @@ static void parts_build(EDITOR* editor) {
     if (editor->has_project || editor->edit.tree) {
         const char* titles[EDITOR_PANE_COUNT];
         memcpy(titles, pane_titles, sizeof(titles));
-        char scene_title[160];
-        if (editor->has_project && !editor->is_embedded) {
-            snprintf(scene_title, sizeof(scene_title), "%.140s%s", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "");
-            titles[EDITOR_PANE_VIEWPORT] = scene_title;
-        }
-        ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.tabs = arrangement->tabs, .gap = arrangement->pane_gap, .titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
+        ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.tabs = arrangement->tabs, .gap = arrangement->pane_gap, .titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true, .hides_close = true});
     } else if (editor->help.is_on_start_screen) {
         panel_help_build(editor);
     } else {
@@ -899,6 +911,7 @@ static void parts_build(EDITOR* editor) {
         editor_new_project_build(editor);
         editor_text_editor_question_build(editor);
         editor_scene_io_build(editor);
+        editor_scene_tabs_update(editor);
         editor_play_update(editor);
         editor_title_update(editor);
         panel_viewport_quick_cover_build(editor);

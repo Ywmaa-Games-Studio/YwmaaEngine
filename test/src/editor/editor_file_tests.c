@@ -93,6 +93,7 @@ static b8 begin(TEST_EDITOR* test) {
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
     editor_assets_init(editor);
+    editor_scene_tabs_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
     panel_viewport_init(&editor->viewport, 0, 0);
@@ -104,7 +105,7 @@ static b8 begin(TEST_EDITOR* test) {
 
 static void end(TEST_EDITOR* test) {
     EDITOR* editor = test->editor;
-    editor_scene_close(editor);
+    editor_scene_tabs_close_all(editor);
     editor_game_lib_close(editor);
     editor_scene_io_destroy(editor);
     edit_context_destroy(&editor->edit);
@@ -113,6 +114,7 @@ static void end(TEST_EDITOR* test) {
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
+    editor_scene_tabs_destroy(editor);
     panel_viewport_destroy(&editor->viewport);
     editor_gizmo_destroy(&editor->gizmo);
     ui_context_destroy(&test->ui);
@@ -132,6 +134,7 @@ static void frame(TEST_EDITOR* test) {
     ui_column_end();
     editor_inspector_popups_build(test->editor);
     editor_scene_io_build(test->editor);
+    editor_scene_tabs_update(test->editor);
     ui_end_frame();
 }
 
@@ -235,12 +238,12 @@ static u8 changes_are_asked_about(void) {
     expect_to_be_true(strcmp(io->path, MAIN) == 0);
 
     edit_rename(&editor->edit, named(editor, "Stone"), "Rock");
-    editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, LAMP);
+    editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
     frame(&test);
     expect_to_be_true(io->is_asking && strcmp(io->path, MAIN) == 0);
     // Another request waits for the answer, also a click on the window's X.
     editor_request(editor, EDITOR_REQUEST_QUIT, 0);
-    expect_to_be_true(io->request == EDITOR_REQUEST_SCENE_OPEN);
+    expect_to_be_true(io->request == EDITOR_REQUEST_SCENE_CLOSE);
     io->is_asking = false;
     io->request = EDITOR_REQUEST_NONE;
 
@@ -745,9 +748,91 @@ static u8 files_are_watched(void) {
     return true;
 }
 
+static b8 is_shown(EDITOR* editor, const char* path, u32 count) {
+    return strcmp(editor->scene_io.path, path) == 0 && editor_scene_tabs_count(editor) == count && editor->edit.tree && !editor->scene_io.is_asking;
+}
+
+static u8 scenes_have_tabs(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    const ENTITY_HANDLE stone = named(editor, "Stone");
+    edit_rename(&editor->edit, stone, "Rock");
+    edit_selection_set(&editor->edit, stone);
+    frame(&test);  // unfolds what is above it
+    panel_scene_tree_collapse(&editor->scene_tree_panel, editor->edit.root);
+    editor->viewport.has_view = true;
+    editor->viewport.distance = 3.0f;
+
+    // Another one opens beside it, without a question.
+    editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, LAMP);
+    frame(&test);
+    expect_to_be_true(is_shown(editor, LAMP, 2) && !editor_scene_is_unsaved(editor) && !editor->edit.selection.count);
+    expect_to_be_true(editor_scene_tab_is_unsaved(editor, 0) && editor_scene_tabs_are_unsaved(editor) && !entity_handle_is_valid(named(editor, "Rock")));
+    const EDITOR_SCENE_OPEN away = editor_scene_tab_get(editor, 0);
+    expect_to_be_true(away.tree && scene_tree_is_off(away.tree, away.root));
+
+    // Back, by opening it again: everything is as it was, and undo goes on.
+    editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, MAIN);
+    frame(&test);
+    expect_to_be_true(is_shown(editor, MAIN, 2) && !scene_tree_is_off(editor->edit.tree, editor->edit.root) && editor->viewport.distance == 3.0f);
+    expect_to_be_true(entity_handle_equals(editor->edit.selection.primary, stone) && editor->scene_tree_panel.collapsed_count == 1);
+    expect_to_be_true(editor_undo(editor) && entity_handle_is_valid(named(editor, "Stone")) && editor_redo(editor));
+
+    // A scene that can't be read leaves everything.
+    expect_to_be_true(text_write("res://broken.y_scene", "{{{"));
+    expect_to_be_true(!editor_scene_tab_open(editor, "res://broken.y_scene") && is_shown(editor, MAIN, 2) && entity_handle_is_valid(named(editor, "Rock")));
+
+    // Files that move are known in all of them.
+    editor_scene_tab_show(editor, 1);
+    editor_scene_files_moved(editor, MAIN, "res://moved.y_scene");
+    expect_to_be_true(editor_scene_tab_find(editor, "res://moved.y_scene") == 0);
+    editor_scene_files_moved(editor, "res://moved.y_scene", MAIN);
+
+    // Leaving asks about the one that isn't shown, and shows it.
+    editor_request(editor, EDITOR_REQUEST_QUIT, 0);
+    for (u32 i = 0; i < 3; ++i) frame(&test);
+    expect_to_be_true(editor->scene_io.is_asking && editor->scene_io.request == EDITOR_REQUEST_QUIT && strcmp(editor->scene_io.path, MAIN) == 0);
+    editor->scene_io.is_asking = false;
+    editor->scene_io.request = EDITOR_REQUEST_NONE;
+    editor->scene_tabs.back_to = -1;
+
+    // All are saved, and the same one is shown as before.
+    editor_scene_tab_show(editor, 1);
+    editor_request(editor, EDITOR_REQUEST_SAVE_ALL, 0);
+    for (u32 i = 0; i < 5; ++i) frame(&test);
+    expect_to_be_true(has_text(MAIN, "name=\"Rock\"") && is_shown(editor, LAMP, 2) && !editor_scene_tabs_are_unsaved(editor) && !editor->scene_io.request);
+
+    // The order, and the next one.
+    editor_scene_tab_move(editor, 1, 0);
+    expect_to_be_true(editor->scene_tabs.shown == 0 && editor_scene_tab_find(editor, MAIN) == 1);
+    editor_scene_tabs_step(editor, -1);
+    frame(&test);
+    expect_to_be_true(is_shown(editor, MAIN, 2));
+
+    // They are there again the next time, and only loaded when they are shown.
+    frame(&test);
+    editor_scene_tabs_close_all(editor);
+    editor_scene_io_destroy(editor);
+    expect_to_be_true(editor_scene_tabs_restore(editor) && is_shown(editor, MAIN, 2) && !editor_scene_tab_get(editor, 0).tree);
+    expect_to_be_true(editor_scene_tab_show(editor, 0) && is_shown(editor, LAMP, 2) && entity_handle_is_valid(named(editor, "Lamp")));
+
+    // Closing shows another one, and a new scene comes after the last.
+    editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
+    frame(&test);
+    expect_to_be_true(is_shown(editor, MAIN, 1));
+    editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
+    frame(&test);
+    expect_to_be_true(is_shown(editor, "", 1));
+    end(&test);
+    return true;
+}
+
 void editor_file_register_tests(void) {
     test_manager_register_test(scenes_are_saved, "Editor: scenes are opened and saved, without a change the file stays, and a failed save loses nothing");
     test_manager_register_test(changes_are_asked_about, "Editor: unsaved changes and changed files are asked about");
+    test_manager_register_test(scenes_have_tabs, "Editor: several scenes are open in tabs, each with its own undo");
     test_manager_register_test(scenes_in_scenes, "Editor: overrides, a changed base scene, branches and inherited scenes");
     test_manager_register_test(libraries_are_exchanged, "Editor: the game library is loaded again with other fields and types, and broken ones aren't");
     test_manager_register_test(reloading_keeps_memory, "Editor: loading the game library again and again doesn't need more memory");

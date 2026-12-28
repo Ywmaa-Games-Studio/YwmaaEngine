@@ -89,6 +89,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Panes for other programs** ([editor-history.md](editor-history.md#panes-for-other-programs-2026-12-28)): `edit_context.{h,c}` has what panes share (scene, selection, undo, copying, and what the program around them can do), and the Scene Tree and the Inspector take it with a config, in the editor (`editor_context.c`) and in any other program (`game_level_builder.c` in the testbed).
 - **Compact and Touch, and themes** ([editor-history.md](editor-history.md#compact-and-touch-and-themes-2026-12-28)): `editor_theme.{h,c}` has the looks, the sizes (`editor_sizes()`) and the small parts that all panes share. A new pane takes every size from there and gets a screen in `test/editor_pictures/screens.c`, which also fails if something that is pressed is too low for a finger.
 - **Code and materials** ([editor-history.md](editor-history.md#what-the-first-game-was-missing-2026-12-28)): projects with C or Zig code from templates (`editor_code.{h,c}`), a text editor that opens at a line (`editor_text_editor.{h,c}`), materials that are changed while seeing them (`editor_materials.{h,c}`), and handles for points and ways (`editor_points.{h,c}`).
+- **Scenes in tabs, keys in all panes, looks with sizes** ([editor-history.md](editor-history.md#like-other-editors-looks-tabs-and-keys-2026-12-28)): `editor_scene_tabs.{h,c}` keeps the scenes that aren't shown, and `EDITOR.edit` is always the shown one. What has to happen in all of them goes through `editor_scene_tabs_each` or `editor_scene_tab_get`. `editor_keys.{h,c}` has the keys that mean the same in every pane, `ui_list_key` the arrows for lists.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
@@ -200,14 +201,16 @@ Pause the game, go back to the moment where something went wrong, and look at it
   - **Hide an entity only in the editor,** such as a roof that is in the way. The eye in the Scene Tree also hides it in the game.
   - **See a dark room dark:** in the editor all of what `AreaSwitch` switches is on, so the first sun and sky light up the night room too. A button could switch as if somebody stood where the camera is.
   - **Many signs at once:** 64 lamps close together are hidden by their own signs. They should become smaller, or one with a number.
-- **Opening a scene from the command line:** `--scene` only works together with `--run`. The editor always opens the project's entry scene.
 - **Disable an entity without deleting it** (owner, 2026-12-28): it stays in the scene and the file but does nothing in the game. How it works in detail is still open, the owner decides that later. To decide: what stops (drawing, physics, sounds, animations, the game's systems), whether what is below it stops too, what queries find, and whether a game can switch it on. Near to it, but not the same: the eye only hides, and `scene_tree_off_set` (used by `AreaSwitch`) stops drawing, light, effects and animations, isn't saved, and leaves physics and sounds alone ([roadmap-scenes.md](roadmap-scenes.md)).
+- **Preferences of the editor in a window,** such as whether panes have an X in their tabs (owner, 2026-12-28: hidden for now).
+- **Opening a scene from the command line:** `--scene` only works together with `--run`. The editor opens the scenes from the last time, or the entry scene.
 - **Undo after a restart** (owner, 2026-12-28): the history of a scene is kept in `.ywmaa/` and is there again when the scene is opened the next time. It is only used if the file is still the same one, and steps have to be written with the lasting IDs of entities, not with handles. The recovery file of step 11 can share this.
 - **Several copies in a row or a grid** with a distance, such as for pillars and dominoes.
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
 - **Animation Timeline & Curve Editor** (now an Animator can be previewed, and a clip's events are a list in the Inspector of its model) built on the mockup curve canvas for skeletal clips and keyframed entity properties.
 - **More for materials:** Escape cancels a drag in an asset's Inspector, lists and matrices of an own shader as fields, keeping comments of a changed file, and other shapes than the ball.
 - **More for the Asset Browser:** Play a sound, and warn when an asset is over a budget.
+- **Colors for folders,** as in Godot.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **GPU times of the Viewport in parts:** the performance overlay shows only the whole in the editor, because pictures for textures aren't measured by shadows, world and effects.
@@ -217,7 +220,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 
 ## Decisions
 
-- **Themes like other programs** (owner, 2026-12-28): beside its own dark and light ones, the editor has one with the colors of the Ywmaa logo, one like Unreal and one like Blender.
+- **Themes like other programs** (owner, 2026-12-28): beside its own dark and light ones, the editor has one with the colors of the Ywmaa logo, and ones like Unreal, Blender and Godot (its new look), which also have their sizes and arrangement.
 - **Editor built exclusively on `ywmaa_ui`** (owner, 2026-12-25): true Godot-style dogfooding; no ImGui duplication in `editor_lib`.
 - **Dual host mode** (owner, 2026-12-25): standalone `editor_lib` launching child-process Play by default (crash-isolated), **plus** optional `-Deditor=true` to embed the editor in game exports (dev or release).
 - **Hot-reloadable `game_lib` inspection** (owner, 2026-12-25): Editor loads the project's `game_lib` (`.so`/`.dll`) to register custom `YPROPERTY_DESC` components in the Inspector.

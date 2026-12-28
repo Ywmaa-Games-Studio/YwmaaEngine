@@ -4,7 +4,7 @@
 #include "defines.h"
 #include "renderer/renderer_types.inl"
 
-#define RENDER_VIEW_UI_MAX_ATTACHMENTS 16
+#define RENDER_VIEW_UI_MAX_ATTACHMENTS 20  // as many as the frontend's HDR targets
 
 typedef struct RENDER_VIEW_UI_DEPTH {
     TEXTURE textures[RENDER_VIEW_UI_MAX_ATTACHMENTS];  // copies, with IDs of their own

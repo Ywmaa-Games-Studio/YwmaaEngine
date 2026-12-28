@@ -10,6 +10,7 @@
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui.h"
+#include "renderer/views/render_view_ui_depth.h"
 #include "renderer/views/render_view_ui_panels.h"
 #include "renderer/views/render_view_ui_windows.h"
 #include "renderer/views/render_view_world.h"
@@ -96,6 +97,7 @@ typedef struct RENDERER_GEOMETRY_DATA {
 #define CAMERA_OUTPUT_FIRST (RENDERER_MAX_HDR_TARGETS - CAMERA_OUTPUT_COUNT)
 #define CAMERA_OUTPUT_MAX_PASSES 4
 STATIC_ASSERT(PICTURE_EFFECTS_OUTPUTS == 1 + CAMERA_OUTPUT_COUNT && PICTURE_EFFECTS_MAX_TARGETS == RENDERER_MAX_HDR_TARGETS, "Effects over the picture have other outputs than the renderer.");
+STATIC_ASSERT(RENDER_VIEW_UI_MAX_ATTACHMENTS == RENDERER_MAX_HDR_TARGETS, "Lines and panels would be missing in some outputs, such as the editor's Viewport.");
 
 /** @brief The targets of a view's pass for a camera output. */
 typedef struct CAMERA_OUTPUT_TARGET {

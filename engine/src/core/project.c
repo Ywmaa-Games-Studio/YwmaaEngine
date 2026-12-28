@@ -205,7 +205,7 @@ b8 project_save(const PROJECT* project) {
 //END Saving
 
 //START New projects
-static b8 scene_create(const char* path, ASSET_ID* out_id) {
+b8 project_scene_create(const char* path, ASSET_ID* out_id) {
     if (filesystem_exists(path)) {
         YTEXT* scene = ytext_load(path, true);
         *out_id = scene ? ytext_get_id(ytext_root(scene), "id") : ASSET_ID_NONE;
@@ -241,7 +241,7 @@ b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
     project.id = asset_id_generate();
     char path[VFS_PATH_MAX];
     b8 result = asset_id_is_valid(project.id) && text_copy(project.name, sizeof(project.name), name);
-    result = result && project_path(&project, "assets/" NEW_SCENE_PATH, path) && scene_create(path, &project.entry_scene);
+    result = result && project_path(&project, "assets/" NEW_SCENE_PATH, path) && project_scene_create(path, &project.entry_scene);
     text_copy(project.entry_scene_path, sizeof(project.entry_scene_path), "res://" NEW_SCENE_PATH);
     if (result && project_path(&project, ".gitignore", path) && !filesystem_exists(path)) {
         static const char ignored[] = "# What the engine and the build make again, and this computer's settings\n.ywmaa/\n.zig-cache/\nzig-out/\n";

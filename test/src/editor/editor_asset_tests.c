@@ -30,6 +30,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define expect_string_to_be(wanted, actual) expect_to_be_true(strcmp(wanted, actual) == 0)
+
 #define FOLDER ".zig-cache/editor_asset_test"
 #define MAIN "res://scenes/main.y_scene"
 #define LAMP "res://scenes/lamp.y_scene"
@@ -1006,7 +1008,155 @@ static u8 files_are_copied(void) {
     return true;
 }
 
+static const ASSET_FOLDER_ROW* tree_row(const EDITOR* editor, E_ASSET_FOLDER_ROW kind, const char* path) {
+    const PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    for (u32 i = 0; i < darray_length(state->folders); ++i) if (state->folders[i].kind == kind && strcmp(state->texts + state->folders[i].path, path) == 0) return &state->folders[i];
+    return 0;
+}
+
+static u8 places_are_kept(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    ASSET_BROWSER_PLACES* places = &state->places;
+    frame(&test);
+    // What people type and paste.
+    char path[VFS_PATH_MAX], real[VFS_PATH_MAX];
+    b8 is_folder;
+    static const char* const folders[] = {"models", "/models/", "res://models", "res://models/", " res://models ", "\"models\"", "res://scenes/../models"};
+    for (u32 i = 0; i < sizeof(folders) / sizeof(folders[0]); ++i) {
+        expect_to_be_true(asset_browser_path_read(editor, folders[i], path, &is_folder) && is_folder);
+        expect_string_to_be("res://models", path);
+    }
+    expect_to_be_true(asset_browser_path_read(editor, "", path, &is_folder) && is_folder && strcmp(path, "res://") == 0);
+    expect_to_be_true(asset_browser_path_read(editor, "models/crate.obj", path, &is_folder) && !is_folder && strcmp(path, CRATE) == 0);
+    expect_to_be_true(vfs_resolve(CRATE, false, real, sizeof(real)) && asset_browser_path_read(editor, real, path, &is_folder) && strcmp(path, CRATE) == 0);
+    expect_to_be_false(asset_browser_path_read(editor, "nothing", path, &is_folder) || asset_browser_path_read(editor, "res://../../etc", path, &is_folder) || asset_browser_path_read(editor, "/etc/passwd", path, &is_folder));
+
+    // Back and forward.
+    expect_to_be_true(panel_asset_browser_path_open(editor, "models") && panel_asset_browser_path_open(editor, "scenes") && !panel_asset_browser_path_open(editor, "nothing"));
+    expect_string_to_be("res://scenes", state->folder);
+    panel_asset_browser_step(editor, -1);
+    expect_string_to_be("res://models", state->folder);
+    panel_asset_browser_step(editor, -1);
+    panel_asset_browser_step(editor, -1);
+    expect_string_to_be("res://", state->folder);
+    panel_asset_browser_step(editor, 1);
+    expect_string_to_be("res://models", state->folder);
+    panel_asset_browser_folder_open(editor, "res://materials");
+    expect_to_be_false(asset_browser_visited_can(places, 1));
+    for (u32 i = 0; i < 200; ++i) panel_asset_browser_folder_open(editor, i % 2 ? "res://models" : "res://scenes");
+    expect_to_be_true(darray_length(places->visited) <= 64 && strcmp(state->folder, "res://models") == 0);
+
+    // Favorites, also those that are moved, and the look, after the project was opened again.
+    asset_browser_favorite_toggle(editor, "res://models");
+    asset_browser_favorite_toggle(editor, CRATE);
+    asset_browser_favorite_toggle(editor, RED);
+    asset_browser_favorite_toggle(editor, RED);
+    places->sort = ASSET_SORT_NAME_DOWN;
+    places->tree_width = 20.0f;
+    state->is_grid = true;
+    frame(&test);
+    expect_to_be_true(editor_assets_move(editor, &(ASSET_MOVE){"res://models", "res://things"}, 1));
+    frame(&test);
+    expect_to_be_true(tree_row(editor, ASSET_FOLDER_ROW_FAVORITES, "favorites:") && tree_row(editor, ASSET_FOLDER_ROW_FAVORITE, "res://things"));
+    panel_asset_browser_reset(state);
+    state->is_grid = false;
+    expect_should_be(0, darray_length(places->favorites));
+    frame(&test);
+    frame(&test);
+    expect_to_be_true(places->sort == ASSET_SORT_NAME_DOWN && places->tree_width == 20.0f && state->is_grid && darray_length(places->favorites) == 2);
+    const ASSET_FOLDER_ROW* file = tree_row(editor, ASSET_FOLDER_ROW_FAVORITE, "res://things/crate.obj");
+    expect_to_be_true(file && file->is_file && !tree_row(editor, ASSET_FOLDER_ROW_FAVORITE, RED));
+    end(&test);
+    return true;
+}
+
+static u8 files_are_sorted_and_made(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    frame(&test);
+    state->places.sort = ASSET_SORT_NAME_DOWN;
+    frame(&test);
+    expect_to_be_true(row_is(editor, 0, "res://scenes") && row_is(editor, 2, "res://materials"));
+    state->filter = 0;
+    snprintf(state->search, sizeof(state->search), "r");  // crate, red, ...
+    for (u32 sort = 0; sort < ASSET_SORT_COUNT; ++sort) {
+        state->places.sort = (E_ASSET_SORT)sort;
+        frame(&test);
+        ASSET_ROW* rows = state->rows;
+        for (u32 i = 1; i < darray_length(rows); ++i) {
+            if (rows[i - 1].is_folder != rows[i].is_folder) {
+                expect_to_be_true(rows[i - 1].is_folder);
+                continue;
+            }
+            if (sort == ASSET_SORT_NEWEST) expect_to_be_true(rows[i - 1].time >= rows[i].time);
+            if (sort == ASSET_SORT_OLDEST) expect_to_be_true(rows[i - 1].time <= rows[i].time);
+            if (sort == ASSET_SORT_KIND && !rows[i].is_folder) expect_to_be_true(strcmp(asset_type_name(rows[i - 1].type), asset_type_name(rows[i].type)) <= 0);
+        }
+    }
+    state->places.sort = ASSET_SORT_NAME;
+
+    // Made in the folder that is shown, with their names ready to be typed.
+    panel_asset_browser_folder_open(editor, "res://scenes");
+    expect_to_be_true(panel_asset_browser_scene_new(editor) && filesystem_exists("res://scenes/new_scene.y_scene") && asset_id_is_valid(id_of("res://scenes/new_scene.y_scene")));
+    expect_string_to_be("new_scene", state->rename_text);
+    panel_asset_browser_rename_commit(editor, "level");
+    expect_to_be_true(filesystem_exists("res://scenes/level.y_scene") && editor_scene_open(editor, "res://scenes/level.y_scene"));
+    editor_scene_close(editor);
+
+    // A shader stays one, with both of its endings.
+    expect_to_be_true(text_write("res://materials/glow.y_shader.wgsl", "// nothing\n"));
+    asset_registry_scan(resource_system_registry(), false, 0);
+    panel_asset_browser_folder_open(editor, "res://materials");
+    editor_assets_select(editor, "res://materials/glow.y_shader.wgsl");
+    panel_asset_browser_rename_begin(editor);
+    expect_string_to_be("glow", state->rename_text);
+    panel_asset_browser_rename_commit(editor, "shine");
+    expect_to_be_true(filesystem_exists("res://materials/shine.y_shader.wgsl"));
+
+    // A folder that isn't in the list gets its name in the tree. A file is shown first.
+    panel_asset_browser_folder_open(editor, "res://models");
+    panel_asset_browser_expand_all(editor, "res://", false);
+    state->has_tree = true;
+    editor_assets_select(editor, "res://materials");
+    panel_asset_browser_rename_begin(editor);
+    expect_to_be_true(state->rename_in_tree && strcmp(state->folder, "res://models") == 0);
+    frame(&test);
+    expect_to_be_true(tree_row(editor, ASSET_FOLDER_ROW_FOLDER, "res://materials") != 0);
+    panel_asset_browser_rename_commit(editor, "paints");
+    expect_to_be_true(filesystem_exists("res://paints/red.y_material"));
+    editor_assets_select(editor, "res://paints/red.y_material");
+    panel_asset_browser_rename_begin(editor);
+    expect_to_be_true(!state->rename_in_tree && strcmp(state->folder, "res://paints") == 0);
+    state->rename_path[0] = 0;
+
+    // What uses it, and what may be moved.
+    panel_asset_browser_users_show(editor, "res://paints/red.y_material");
+    expect_to_be_true(state->is_showing_users && panel_asset_browser_is_asking(state));
+    frame(&test);
+    frame(&test);
+    state->is_showing_users = false;
+    editor_assets_select(editor, "res://");
+    panel_asset_browser_move_ask(editor);
+    expect_to_be_false(state->is_asking_folder);
+    editor_assets_select(editor, "res://paints");
+    panel_asset_browser_move_ask(editor);
+    expect_to_be_true(state->is_asking_folder && darray_length(state->going) == 1);
+    frame(&test);
+    frame(&test);
+    expect_to_be_true(state->is_asking_folder);
+    state->is_asking_folder = false;
+    end(&test);
+    return true;
+}
+
 void editor_asset_register_tests(void) {
+    test_manager_register_test(places_are_kept, "Asset Browser: typed paths, back and forward, favorites and the look are kept");
+    test_manager_register_test(files_are_sorted_and_made, "Asset Browser: the order of files, new scenes, renaming in the tree, and who uses what");
     test_manager_register_test(folders_are_shown, "Asset Browser: folders, files, search and filters, without what is ignored");
     test_manager_register_test(open_scenes_follow_files, "Asset Browser: files are renamed and moved while the open scene uses them");
     test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");

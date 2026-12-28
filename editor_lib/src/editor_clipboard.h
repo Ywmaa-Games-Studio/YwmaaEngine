@@ -40,7 +40,7 @@ b8 editor_can_copy(const struct EDITOR* editor);
 b8 editor_can_cut(const struct EDITOR* editor);
 b8 editor_can_paste(const struct EDITOR* editor);
 /** @brief Whether files were copied last, and can go into the folder that is open. */
-b8 editor_can_paste_files(const struct EDITOR* editor);
+b8 editor_can_paste_files(const struct EDITOR* editor, const char* folder);
 b8 editor_can_duplicate(const struct EDITOR* editor);
 b8 editor_copy(struct EDITOR* editor);
 b8 editor_cut(struct EDITOR* editor);

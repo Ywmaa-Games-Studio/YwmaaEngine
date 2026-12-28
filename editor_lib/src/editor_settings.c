@@ -60,7 +60,7 @@ static const char* layout_key(b8 is_embedded) {
     return is_embedded ? "layout_in_game" : "layout";
 }
 
-static b8 local_text_load(const PROJECT* project, const char* key, char* out_value, u64 capacity) {
+b8 editor_local_load(const PROJECT* project, const char* key, char* out_value, u64 capacity) {
     char path[VFS_PATH_MAX];
     YTEXT* text = project_path(project, ".ywmaa/local.cfg", path) ? file_load(path) : 0;
     if (!text) return false;
@@ -73,7 +73,7 @@ static b8 local_text_load(const PROJECT* project, const char* key, char* out_val
     return result;
 }
 
-static b8 local_text_save(const PROJECT* project, const char* key, const char* value) {
+b8 editor_local_save(const PROJECT* project, const char* key, const char* value) {
     char path[VFS_PATH_MAX];
     if (!project_path(project, ".ywmaa/local.cfg", path) || !filesystem_create_parent_folders(path)) return false;
     YTEXT* text = file_load_or_create(path);
@@ -91,24 +91,24 @@ static const char* panes_key(b8 is_embedded) {
 b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX], u32* out_pane_count) {
     char count[16];
     // Before this was written, there were six.
-    *out_pane_count = local_text_load(project, panes_key(is_embedded), count, sizeof(count)) ? (u32)strtoul(count, 0, 10) : 6;
-    return local_text_load(project, layout_key(is_embedded), out_layout, EDITOR_LAYOUT_MAX);
+    *out_pane_count = editor_local_load(project, panes_key(is_embedded), count, sizeof(count)) ? (u32)strtoul(count, 0, 10) : 6;
+    return editor_local_load(project, layout_key(is_embedded), out_layout, EDITOR_LAYOUT_MAX);
 }
 
 b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout, u32 pane_count) {
     char count[16];
     snprintf(count, sizeof(count), "%u", pane_count);
-    return local_text_save(project, layout_key(is_embedded), layout) && local_text_save(project, panes_key(is_embedded), count);
+    return editor_local_save(project, layout_key(is_embedded), layout) && editor_local_save(project, panes_key(is_embedded), count);
 }
 
 b8 editor_view_load(const PROJECT* project, char out_view[256]) {
-    return local_text_load(project, "view", out_view, 256);
+    return editor_local_load(project, "view", out_view, 256);
 }
 
 b8 editor_view_save(const PROJECT* project, const char* view) {
-    return local_text_save(project, "view", view);
+    return editor_local_save(project, "view", view);
 }
 
 b8 editor_zig_load(const PROJECT* project, char out_path[VFS_PATH_MAX]) {
-    return local_text_load(project, "zig", out_path, VFS_PATH_MAX);
+    return editor_local_load(project, "zig", out_path, VFS_PATH_MAX);
 }

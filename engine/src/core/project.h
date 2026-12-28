@@ -85,6 +85,8 @@ YAPI b8 project_save(const PROJECT* project);
  * @returns False, with an error in the log, if it has a project already or can't be written.
  */
 YAPI b8 project_create(const char* folder, const char* name, PROJECT* out_project);
+/** @brief Makes a scene file with one entity. If there is one already, it stays as it is. @param out_id Its ID. */
+YAPI b8 project_scene_create(const char* path, ASSET_ID* out_id);
 
 /** @brief Whether a folder has a project.yproj. */
 YAPI b8 project_exists(const char* folder);

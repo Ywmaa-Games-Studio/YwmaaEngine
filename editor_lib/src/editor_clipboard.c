@@ -256,12 +256,12 @@ static b8 has_entities(const EDITOR* editor) {
     return editor->edit.copied && darray_length(editor->edit.copied);
 }
 
-b8 editor_can_paste_files(const EDITOR* editor) {
-    return !has_entities(editor) && editor->copied_files && darray_length(editor->copied_files) && editor->assets.can_change && strncmp(editor->asset_browser.folder, "res://", 6) == 0;
+b8 editor_can_paste_files(const EDITOR* editor, const char* folder) {
+    return !has_entities(editor) && editor->copied_files && darray_length(editor->copied_files) && editor->assets.can_change && strncmp(folder, "res://", 6) == 0;
 }
 
 b8 editor_can_paste(const EDITOR* editor) {
-    return edit_can_paste(&editor->edit) || editor_can_paste_files(editor);
+    return edit_can_paste(&editor->edit) || editor_can_paste_files(editor, editor->asset_browser.folder);
 }
 
 b8 editor_can_duplicate(const EDITOR* editor) {

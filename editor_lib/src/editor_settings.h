@@ -58,5 +58,9 @@ b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout
 b8 editor_view_load(const PROJECT* project, char out_view[256]);
 b8 editor_view_save(const PROJECT* project, const char* view);
 
+/** @brief Other lines in [editor] of the same file. False: it isn't there, or is longer. */
+b8 editor_local_load(const PROJECT* project, const char* key, char* out_value, u64 capacity);
+b8 editor_local_save(const PROJECT* project, const char* key, const char* value);
+
 /** @brief The Zig that builds this project, on this computer: zig = "/path/to/zig" in [editor]. False: none is chosen. */
 b8 editor_zig_load(const PROJECT* project, char out_path[VFS_PATH_MAX]);

@@ -1,11 +1,13 @@
 #pragma once
-// The project's assets as folders and files. It reads the registry, never the disk, and its lists are only made again when the
-// registry, the folder, the search or the filter changed: an open pane costs the rows that can be seen, however many files there are.
+// The project's assets as folders and files. It reads the registry, never the disk (apart from the times of files, when they are sorted
+// by them), and its lists are only made again when the registry, the folder, the search, the filter or the order changed: an open pane costs the rows that can be seen, however many files there are.
 
 #include <defines.h>
 #include <assets/asset_types.h>
 #include <io/vfs.h>
+#include <math/math_types.h>
 
+#include "asset_browser_places.h"
 #include "editor_code_files.h"
 
 struct EDITOR;
@@ -15,11 +17,21 @@ typedef struct ASSET_ROW {
     E_ASSET_TYPE type;
     b8 is_folder;
     b8 is_copy;  // another file has its ID
+    i64 time;    // when it was changed, if that is the order
 } ASSET_ROW;
+
+typedef enum E_ASSET_FOLDER_ROW {
+    ASSET_FOLDER_ROW_FOLDER = 0,
+    ASSET_FOLDER_ROW_FAVORITES,  // the title above them
+    ASSET_FOLDER_ROW_FAVORITE    // a folder or a file
+} E_ASSET_FOLDER_ROW;
 
 typedef struct ASSET_FOLDER_ROW {
     u32 path;
     u32 depth;
+    u32 lines;  // editor_tree_lines_build
+    E_ASSET_FOLDER_ROW kind;
+    b8 is_file;
     b8 has_children;
     b8 is_expanded;
 } ASSET_FOLDER_ROW;
@@ -35,6 +47,7 @@ typedef struct PANEL_ASSET_BROWSER_STATE {
     char search[128];
     i32 filter;  // in the list of kinds, 0: all
     b8 is_grid;
+    ASSET_BROWSER_PLACES places;
     char** expanded;  // folders of the tree, a darray
 
     //START Lists, made again when they are old. darrays
@@ -42,6 +55,7 @@ typedef struct PANEL_ASSET_BROWSER_STATE {
     u64 revision;
     char search_seen[128];
     i32 filter_seen;
+    E_ASSET_SORT sort_seen;
     char* texts;
     ASSET_ROW* rows;
     ASSET_FOLDER_ROW* folders;  // those that can be seen in the tree
@@ -54,6 +68,13 @@ typedef struct PANEL_ASSET_BROWSER_STATE {
     char rename_path[VFS_PATH_MAX];  // "": nothing gets another name
     char rename_text[256];
     b8 rename_needs_focus;
+    b8 rename_in_tree;  // its row isn't in the list
+    b8 has_tree;        // in the last frame
+
+    char path_text[VFS_PATH_MAX];  // the field above
+    b8 path_had_focus;
+    b8 path_is_new;  // it has just got the focus
+    Vector2 menu_anchor;  // of the menus that aren't for a row
 
     // Waits for the end of the lists, or for an answer. darrays
     char** move_from;
@@ -65,6 +86,14 @@ typedef struct PANEL_ASSET_BROWSER_STATE {
     b8 is_asking_delete;
     ASSET_TWINS* twins;
     b8 is_asking_twins;
+    char** going;  // to a folder that is being chosen
+    char going_to[VFS_PATH_MAX];
+    char going_search[128];
+    b8 is_asking_folder;
+    b8 going_needs_focus;
+    char** users;  // what uses an asset
+    char used[VFS_PATH_MAX];
+    b8 is_showing_users;
 } PANEL_ASSET_BROWSER_STATE;
 
 void panel_asset_browser_init(PANEL_ASSET_BROWSER_STATE* state);
@@ -90,6 +119,10 @@ void panel_asset_browser_rename_begin(struct EDITOR* editor);
 void panel_asset_browser_rename_commit(struct EDITOR* editor, const char* name);
 /** @brief What was dragged goes into a folder. Asks first if something wouldn't find its files anymore. */
 void panel_asset_browser_move_dragged(struct EDITOR* editor, const char* folder);
+/** @brief Asks for the folder where the selected ones go. */
+void panel_asset_browser_move_ask(struct EDITOR* editor);
+/** @brief Shows what uses an asset, or anything in a folder. */
+void panel_asset_browser_users_show(struct EDITOR* editor, const char* path);
 /** @brief Asks, and says what uses the selected ones. */
 void panel_asset_browser_delete_ask(struct EDITOR* editor);
 void panel_asset_browser_twins_ask(struct EDITOR* editor);
@@ -99,6 +132,14 @@ b8 panel_asset_browser_folder_new(struct EDITOR* editor);
 b8 panel_asset_browser_code_new(struct EDITOR* editor, E_EDITOR_CODE_FILE kind);
 /** @brief A new material in the folder that is shown. */
 b8 panel_asset_browser_material_new(struct EDITOR* editor);
+/** @brief A new scene with one entity in the folder that is shown. */
+b8 panel_asset_browser_scene_new(struct EDITOR* editor);
+/** @brief Opens what someone typed into the path. Says it in a toast if it isn't there. */
+b8 panel_asset_browser_path_open(struct EDITOR* editor, const char* text);
+/** @brief Opens or closes a folder of the tree and all folders in it. */
+void panel_asset_browser_expand_all(struct EDITOR* editor, const char* folder, b8 opens);
+/** @brief The folder before or after this one. @param step -1 or 1. */
+void panel_asset_browser_step(struct EDITOR* editor, i32 step);
 /** @brief The project has got code: its folder is there, and open. */
 void panel_asset_browser_code_changed(struct EDITOR* editor);
 /** @brief Makes the lists again if they are old. */

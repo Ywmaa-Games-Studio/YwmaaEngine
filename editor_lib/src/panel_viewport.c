@@ -24,7 +24,7 @@
 #define LOOK_SPEED 0.0035f   // radians per pixel
 #define ORBIT_SPEED 0.0075f
 #define CLICK_DISTANCE 4.0f  // UI units: farther is a drag
-#define SIGN_SIZE 20.0f      // UI units
+
 #define SIGNS_MAX 256
 #define DISTANCE_MIN 0.05f
 #define DISTANCE_MAX 10000.0f
@@ -169,7 +169,7 @@ void panel_viewport_focus(EDITOR* editor) {
     if (state->game_camera && state->view.size.x > 0.0f) {
         // In the middle of what the editor's panel leaves free.
         const EDITOR_VIEW view = editor_view_create(state->game_camera, state->view.size);
-        const f32 aside = editor_view_length(&view, center, editor_game_panel_width() * 0.5f * state->ui_scale);
+        const f32 aside = editor_view_length(&view, center, editor_game_panel_width(editor) * 0.5f * state->ui_scale);
         camera_go(state, Vector3_sub(view.position, Vector3_multiply_scalar(view.right, aside)));
     }
     engine_request_redraw();
@@ -304,6 +304,9 @@ static u32 signs_find(const EDITOR* editor, SIGN_PLACE out_signs[SIGNS_MAX]) {
     return count;
 }
 
+// Of the icon of a light, a camera or a sound, in UI units.
+static f32 sign_size(void) { return editor_sizes()->icon_size * 1.25f; }
+
 // Over the picture, whose corner is at x and y in the parent.
 static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count, f32 x, f32 y) {
     static const char* const icons[SIGN_COUNT] = {"", UI_ICON_SUN, UI_ICON_LIGHTBULB, UI_ICON_VIDEO, UI_ICON_VOLUME_2};
@@ -319,6 +322,8 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
     if (!count && !gizmo->text[0]) return;
     UI_PAINT_LIST* paint = ui_paint_list_begin(count * 2 + 4);
     if (!paint) return;
+    const UI_THEME* sizes = editor_sizes();
+    const f32 sign = sign_size(), hint_height = sizes->font_size * 2.0f;
     for (u32 i = 0; i < count; ++i) {
         const f32 px = signs[i].point.x / scale, py = signs[i].point.y / scale;
         // Bright, whatever the light's strength.
@@ -326,22 +331,23 @@ static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count
         const f32 brightest = YMAX(YMAX(color.r, color.g), YMAX(color.b, 0.001f));
         color = (Color){{{0.35f + 0.65f * color.r / brightest, 0.35f + 0.65f * color.g / brightest, 0.35f + 0.65f * color.b / brightest, 1.0f}}};
         if (editor_selection_contains(editor, signs[i].entity)) color = (Color){{{selected_color.x, selected_color.y, selected_color.z, 1.0f}}};
-        ui_paint_circle(paint, px, py, SIGN_SIZE * 0.72f, (Color){{{0.05f, 0.06f, 0.08f, 0.6f}}});
-        ui_paint_text(paint, px - SIGN_SIZE * 0.5f, py - SIGN_SIZE * 0.6f, SIGN_SIZE, color, icons[signs[i].sign]);
+        ui_paint_circle(paint, px, py, sign * 0.72f, (Color){{{0.05f, 0.06f, 0.08f, 0.6f}}});
+        ui_paint_text(paint, px - sign * 0.5f, py - sign * 0.6f, sign, color, icons[signs[i].sign]);
     }
     Vector2 center;
     if (gizmo->text[0] && editor_view_project(&state->view, gizmo->pivot_now, &center)) {
         // Above the line with the keys.
-        const f32 px = center.x / scale + 18.0f, lowest = gizmo->is_quick ? state->view.size.y / scale - 52.0f : center.y / scale + 22.0f;
+        const f32 font_size = sizes->font_size + 1.0f;
+        const f32 px = center.x / scale + 18.0f, lowest = gizmo->is_quick ? state->view.size.y / scale - hint_height * 2.0f : center.y / scale + 22.0f;
         const f32 py = YMIN(center.y / scale + 22.0f, lowest);
-        ui_paint_rect(paint, px - 7.0f, py - 4.0f, (f32)string_length(gizmo->text) * 7.6f + 14.0f, 24.0f, 5.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
-        ui_paint_text(paint, px, py, 14.0f, (Color){{{1, 1, 1, 1}}}, gizmo->text);
+        ui_paint_rect(paint, px - 7.0f, py - 4.0f, (f32)string_length(gizmo->text) * font_size * 0.543f + 14.0f, font_size * 1.72f, 5.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
+        ui_paint_text(paint, px, py, font_size, (Color){{{1, 1, 1, 1}}}, gizmo->text);
     }
     if (gizmo->is_quick) {
         static const char* const hint = "Click: keep    Esc: back    X Y Z: axis    Shift+X Y Z: plane    0-9: exact    Ctrl: steps    Shift: slow";
-        const f32 top = state->view.size.y / scale - 26.0f;
-        ui_paint_rect(paint, 0.0f, top, state->view.size.x / scale, 26.0f, 0.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
-        ui_paint_text(paint, 10.0f, top + 5.0f, 13.0f, (Color){{{1, 1, 1, 1}}}, hint);
+        const f32 top = state->view.size.y / scale - hint_height;
+        ui_paint_rect(paint, 0.0f, top, state->view.size.x / scale, hint_height, 0.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
+        ui_paint_text(paint, 10.0f, top + sizes->font_size * 0.38f, sizes->font_size, (Color){{{1, 1, 1, 1}}}, hint);
     }
     box->paint = paint;
 }
@@ -364,8 +370,10 @@ static void pick_begin(EDITOR* editor, const SIGN_PLACE* signs, u32 sign_count, 
     // A new click is what the user wants now.
     state->pick_request = 0;
     const SIGN_PLACE* found = 0;
+    // As large as other things that are pressed, also if the sign looks smaller.
+    const f32 reach = YMAX(sign_size() * 0.72f, editor_sizes()->control_height * 0.5f) * state->ui_scale;
     for (u32 i = 0; i < sign_count; ++i) {
-        const f32 x = signs[i].point.x - point.x, y = signs[i].point.y - point.y, reach = SIGN_SIZE * 0.72f * state->ui_scale;
+        const f32 x = signs[i].point.x - point.x, y = signs[i].point.y - point.y;
         if (x * x + y * y <= reach * reach && (!found || signs[i].depth < found->depth)) found = &signs[i];
     }
     if (found) {
@@ -641,7 +649,7 @@ static void place_draw(const EDITOR* editor) {
 void panel_viewport_game_drop_update(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     if (!state->is_shown || !editor->scene_tree) return;
-    const f32 left = editor_game_panel_width();
+    const f32 left = editor_game_panel_width(editor);
     const UI_RECT window = ui_box_root()->rect;
     // Only its place counts.
     UI_BOX area = {0};
@@ -653,13 +661,13 @@ void panel_viewport_game_drop_update(EDITOR* editor) {
 
 //START Building
 static b8 tool_button(const char* key, const char* icon, const char* tip, b8 is_on) {
-    const b8 is_clicked = ui_button_key(key, icon);
+    const b8 is_clicked = editor_icon_button(key, icon, tip);
     UI_BOX* box = ui_last_box();
     if (box && is_on) {
         box->style.background = ui_selected_background();
         box->style.border_color = ui_theme_get()->accent;
+        box->style.text_color = ui_theme_get()->button_text;
     }
-    ui_tooltip(tip);
     return is_clicked;
 }
 
@@ -672,7 +680,7 @@ void panel_viewport_tools_build(EDITOR* editor) {
     UI_BOX* row = ui_row_begin("viewport_tools");
     if (row) {
         row->size[UI_AXIS_X] = UI_GROW(1);
-        row->layout.gap = 4.0f;
+        row->layout.gap = editor_sizes()->gap_small;
         row->layout.cross_align = UI_ALIGN_CENTER;
         row->layout.wrap = 1;
     }
@@ -681,14 +689,15 @@ void panel_viewport_tools_build(EDITOR* editor) {
         editor_gizmo_finish(editor);
         gizmo->tool = (E_EDITOR_TOOL)i;
     }
-    if (tool_button("tool_space", gizmo->is_local ? UI_ICON_BOX " Local" : UI_ICON_GLOBE " World", "Along the entity's own axes or the world's (T)", false)) gizmo->is_local = !gizmo->is_local;
+    if (ui_button_key("tool_space", gizmo->is_local ? UI_ICON_BOX " Local" : UI_ICON_GLOBE " World")) gizmo->is_local = !gizmo->is_local;
+    ui_tooltip("Along the entity's own axes or the world's (T)");
     if (tool_button("tool_snap", UI_ICON_MAGNET, "In steps (Y). Ctrl turns it around while dragging", gizmo->is_snapping)) gizmo->is_snapping = !gizmo->is_snapping;
     // The step of the tool that is chosen.
     f32* step = gizmo->tool == EDITOR_TOOL_ROTATE ? &gizmo->snap_degrees : gizmo->tool == EDITOR_TOOL_SCALE ? &gizmo->snap_scale : &gizmo->snap_move;
     static const char* const step_keys[EDITOR_TOOL_COUNT] = {"step_move", "step_move", "step_rotate", "step_scale"};
     ui_number_input(step_keys[gizmo->tool], step, 0.001f, gizmo->tool == EDITOR_TOOL_ROTATE ? 180.0f : 1000.0f, gizmo->tool == EDITOR_TOOL_ROTATE ? 1.0f : 0.05f);
     UI_BOX* field = ui_last_box();
-    if (field) field->size[UI_AXIS_X] = UI_FIXED(64.0f);
+    if (field) field->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->font_size * 6.0f);
     ui_tooltip(gizmo->tool == EDITOR_TOOL_ROTATE ? "Step in degrees" : "Step");
     if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (Shift+G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
     if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
@@ -732,8 +741,13 @@ static void camera_input_update(PANEL_VIEWPORT_STATE* state, const UI_BOX* box, 
 
 void panel_viewport_build(EDITOR* editor) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    if (!editor->scene_tree || !state->render_scene) {
+    if (!editor->scene_tree) {
         ui_paragraph("No scene is open.");
+        return;
+    }
+    if (!state->render_scene) {
+        panel_viewport_tools_build(editor);
+        ui_paragraph("There is no picture of the scene here.");
         return;
     }
     if (!state->texture) {

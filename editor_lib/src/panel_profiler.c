@@ -1,5 +1,7 @@
 #include "panel_profiler.h"
 
+#include "editor_theme.h"
+
 #include <core/metrics.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
@@ -54,12 +56,13 @@ static void draw_timeline_canvas(PANEL_PROFILER_STATE* state) {
 
 #ifdef YUI_YWMAA
     if (gui_is("ywmaa_ui")) {
-        const f32 w = 480.0f;
-        const f32 lane_h = 18.0f;
-        const f32 lane_gap = 3.0f;
-        const f32 pad = 6.0f;
-        const f32 label_w = 104.0f;
-        const f32 stats_w = 96.0f;
+        const f32 scale = editor_tool_scale();
+        const f32 w = 480.0f * scale;
+        const f32 lane_h = 18.0f * scale;
+        const f32 lane_gap = 3.0f * scale;
+        const f32 pad = 6.0f * scale;
+        const f32 label_w = 104.0f * scale;
+        const f32 stats_w = 96.0f * scale;
         const f32 chart_w = w - label_w - stats_w - pad * 2.0f;
         const f32 h = pad * 2.0f + (f32)active_count * (lane_h + lane_gap);
         u32 cmd_cap = 16U + active_count * (6U + THREAD_PROFILER_HISTORY_FRAMES);
@@ -70,6 +73,11 @@ static void draw_timeline_canvas(PANEL_PROFILER_STATE* state) {
             Color lane_bg = {{{0.13f, 0.15f, 0.20f, 1.0f}}};
             Color text_col = theme ? theme->text : (Color){{{0.92f, 0.94f, 0.98f, 1.0f}}};
             Color dim_col = {{{0.65f, 0.70f, 0.78f, 1.0f}}};
+            if (theme && theme->font_size_small > 0.0f) {
+                bg = theme->input;
+                lane_bg = theme->button;
+                dim_col = theme->text_muted;
+            }
 
             ui_paint_rect(paint, 0.0f, 0.0f, w, h, 4.0f, bg);
 
@@ -86,7 +94,7 @@ static void draw_timeline_canvas(PANEL_PROFILER_STATE* state) {
 
                 char lbl[40];
                 string_format(lbl, "%s [%s]", tr->name, core_class_tag(tr->core_class));
-                ui_paint_text(paint, pad, y + 2.0f, 11.0f, text_col, lbl);
+                ui_paint_text(paint, pad, y + 2.0f * scale, 11.0f * scale, text_col, lbl);
 
                 ui_paint_rect(paint, x_chart, y, chart_w, lane_h, 2.0f, lane_bg);
                 if (hist_n > 0U) {
@@ -113,7 +121,7 @@ static void draw_timeline_canvas(PANEL_PROFILER_STATE* state) {
 
                 char stat[40];
                 string_format(stat, "%.1f%% p:%.0f%%", tr->util_pct, tr->park_pct);
-                ui_paint_text(paint, x_chart + chart_w + 6.0f, y + 2.0f, 10.5f, dim_col, stat);
+                ui_paint_text(paint, x_chart + chart_w + 6.0f * scale, y + 2.0f * scale, 10.5f * scale, dim_col, stat);
                 row++;
             }
 
@@ -147,23 +155,14 @@ static void draw_timeline_canvas(PANEL_PROFILER_STATE* state) {
     gui_label("Thread timeline ready (see numeric breakdown below).");
 }
 
-void panel_profiler_draw_contents(PANEL_PROFILER_STATE* state) {
-    if (!state) {
-        return;
-    }
-    if (!state->paused) {
-        thread_profiler_snapshot(&state->snapshot);
-    }
-
+static void texts_update(PANEL_PROFILER_STATE* state) {
     const CPU_TOPOLOGY* topo = cpu_topology_get();
     METRICS_FRAME_STATS ms;
     metrics_frame_stats(&ms);
     RENDERER_FRAME_STATS rs;
     renderer_frame_stats_get(&rs);
-
-    char line[256];
     string_format(
-        line,
+        state->machine,
         "CPU: %u cores (%uP + %uE, %s, clusters=%u) | Frame: %u | I/O: %u | Render: %s",
         topo->total_core_count,
         topo->p_core_count,
@@ -173,23 +172,25 @@ void panel_profiler_draw_contents(PANEL_PROFILER_STATE* state) {
         job_system_worker_count(),
         job_system_io_worker_count(),
         renderer_render_thread_is_overlapped() ? "1-frame" : "0-lag");
-    gui_label(line);
+    char gpu[32] = "";
+    if (rs.gpu_timing_valid) string_format(gpu, " | GPU %.2f ms", rs.gpu_frame_ms);
+    string_format(
+        state->frames,
+        "FPS: %.1f | avg %.2f p50 %.2f p95 %.2f p99 %.2f ms%s | Idle Park %.1f%%",
+        ms.fps, ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms, gpu,
+        state->snapshot.idle_park_ratio_pct);
+}
 
-    if (rs.gpu_timing_valid) {
-        string_format(
-            line,
-            "FPS: %.1f | avg %.2f p50 %.2f p95 %.2f p99 %.2f ms | GPU %.2f ms | Idle Park %.1f%%",
-            ms.fps, ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms,
-            rs.gpu_frame_ms,
-            state->snapshot.idle_park_ratio_pct);
-    } else {
-        string_format(
-            line,
-            "FPS: %.1f | avg %.2f p50 %.2f p95 %.2f p99 %.2f ms | Idle Park %.1f%%",
-            ms.fps, ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms,
-            state->snapshot.idle_park_ratio_pct);
+void panel_profiler_draw_contents(PANEL_PROFILER_STATE* state) {
+    if (!state) {
+        return;
     }
-    gui_label(line);
+    if (!state->paused) {
+        thread_profiler_snapshot(&state->snapshot);
+        texts_update(state);
+    }
+    gui_label(state->machine);
+    gui_label(state->frames);
 
     gui_row_begin();
     if (gui_button_key("prof_pause", state->paused ? "Resume" : "Pause")) {
@@ -208,8 +209,9 @@ void panel_profiler_draw_contents(PANEL_PROFILER_STATE* state) {
     draw_timeline_canvas(state);
     gui_separator();
 
+    char line[256];
     gui_label("Threads (busy / util / park / jobs / steals):");
-    gui_scroll_begin("prof_track_list", 180.0f);
+    gui_scroll_begin("prof_track_list", 180.0f * editor_tool_scale());
     for (u32 i = 0U; i < THREAD_PROFILER_MAX_TRACKS; ++i) {
         const THREAD_TRACK_SNAPSHOT* tr = &state->snapshot.tracks[i];
         if (!tr->active) {
@@ -234,7 +236,8 @@ void panel_profiler_overlay_build(PANEL_PROFILER_STATE* state) {
     if (!state || !state->open) {
         return;
     }
-    GUI_WINDOW_CONFIG cfg = {.position = {{{500.0f, 24.0f}}}, .size = {{{520.0f, 470.0f}}}};
+    const f32 scale = editor_tool_scale();
+    GUI_WINDOW_CONFIG cfg = {.position = {{{500.0f, 24.0f}}}, .size = {{{520.0f * scale, 470.0f * scale}}}};
     if (!gui_window_begin_key("thread_profiler", "Thread Profiler##thread_profiler", &cfg, &state->open)) {
         gui_window_end();
         return;

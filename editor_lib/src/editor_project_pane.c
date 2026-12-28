@@ -50,8 +50,7 @@ static void scene_build(EDITOR* editor) {
 //END Scenes
 
 static void name_build(const char* name, const char* help) {
-    UI_BOX* label = ui_label(name);
-    label->style.text_color = ui_theme_get()->text_muted;
+    editor_muted(ui_label(name));
     if (help) ui_tooltip(help);
 }
 
@@ -79,10 +78,10 @@ void editor_project_pane_build(EDITOR* editor) {
     UI_BOX* scroll = ui_scroll_begin("project", 0.0f);
     scroll->size[UI_AXIS_X] = UI_GROW(1);
     UI_SIZE field = UI_GROW(1);
-    field.min = 120.0f;
+    field.min = editor_sizes()->font_size * 9.0f;
     const UI_SIZE columns[] = {UI_FIT(), field};
     // Beside the Scene Tree there is no room for both: each name is above its field then.
-    const b8 is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < 400.0f;
+    const b8 is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < editor_sizes()->font_size * 22.0f;
     UI_BOX* form = is_narrow ? ui_grid_begin("form", &columns[1], 1) : ui_grid_begin("form", columns, 2);
     form->size[UI_AXIS_X] = UI_GROW(1);
     form->layout.cross_align = UI_ALIGN_CENTER;

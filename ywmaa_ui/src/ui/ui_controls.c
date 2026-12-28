@@ -48,6 +48,7 @@ Color ui_quiet_background(const UI_BOX* box) {
 
 Color ui_selected_background(void) {
     const UI_THEME* theme = ui_theme_get();
+    if (theme->selected.a > 0.0f) return theme->selected;
     Color color = ui_color_lerp(theme->panel_background, theme->accent, 0.35f);
     color.a = 1.0f;
     return color;

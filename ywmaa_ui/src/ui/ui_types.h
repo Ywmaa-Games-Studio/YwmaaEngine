@@ -264,6 +264,7 @@ typedef struct UI_THEME {
     Color tooltip_bg;
     Color window_title_bg;
     Color focus_ring;
+    Color selected;            // background of what is chosen in a list, see ui_selected_background. Alpha 0: between panel_background and accent
     //START Sizes, which a density sets. 0 for one of the later ones: each widget has a size of its own
     f32 font_size;
     f32 padding;               // of panels and windows

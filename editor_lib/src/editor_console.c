@@ -1,6 +1,7 @@
 #include "editor_console.h"
 
 #ifdef YUI_YWMAA
+#include "editor_theme.h"
 
 #include <core/console.h>
 #include <core/engine.h>
@@ -11,10 +12,12 @@
 #include <ui/ui_widgets.h>
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#define LINE_HEIGHT 20.0f
+// Of the log. Its lines are only read, so they don't have to be as high as rows that are pressed.
+static f32 line_height(void) { return roundf(editor_sizes()->font_size * 1.54f); }
 
 //START Lines
 static void line_add(EDITOR_CONSOLE* console, E_LOG_LEVEL level, const char* text, u64 length) {
@@ -149,13 +152,23 @@ void editor_console_build(EDITOR_CONSOLE* console) {
     tools->layout.cross_align = UI_ALIGN_CENTER;
     tools->size[UI_AXIS_X] = UI_GROW(1);
     static const char* const levels[] = {"All", "Warnings", "Errors"};
+    // On a narrow pane the search has a row of its own.
+    const UI_THEME* sizes = editor_sizes();
+    const b8 is_narrow = tools->rect.w > 0.0f && tools->rect.w < sizes->font_size * 26.0f + sizes->control_padding.x * 6.0f + sizes->icon_button_size;
+    if (is_narrow) {
+        tools->layout.axis = UI_AXIS_Y;
+        tools->layout.cross_align = UI_ALIGN_START;
+    }
     if (ui_tabs("##level", &console->level, levels, 3)) console->is_changed = true;
-    ui_label(UI_ICON_SEARCH);
+    UI_BOX* search = ui_row_begin("search");
+    search->layout.cross_align = UI_ALIGN_CENTER;
+    search->size[UI_AXIS_X] = UI_GROW(1);
+    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
     if (ui_text_input("##search", console->search, sizeof(console->search)) & UI_TEXT_INPUT_CHANGED) console->is_changed = true;
     ui_accessible_name("Search the log");
     ui_tooltip("Show only lines with this text");
-    if (ui_button(UI_ICON_TRASH_2 "##clear")) lines_clear(console);
-    ui_tooltip("Clear");
+    if (editor_icon_button("##clear", UI_ICON_TRASH_2, "Clear")) lines_clear(console);
+    ui_row_end();
     ui_row_end();
 
     const b8 has_new = console->is_changed;
@@ -165,9 +178,10 @@ void editor_console_build(EDITOR_CONSOLE* console) {
     const UI_THEME* theme = ui_theme_get();
     // Before the list is built, so that it has the rows for where it is then. Scrolled up to read something, it stays there.
     UI_BOX* box = ui_box_from_id(ui_id_from_label("lines"));
-    const f32 end = box ? (f32)console->shown_count * LINE_HEIGHT - box->rect.h : 0.0f;
+    const f32 height = line_height();
+    const f32 end = box ? (f32)console->shown_count * height - box->rect.h : 0.0f;
     if (box && box->rect.h > 0.0f) {
-        if (!has_new && !console->is_new) console->follows = box->scroll[UI_AXIS_Y] >= end - LINE_HEIGHT;
+        if (!has_new && !console->is_new) console->follows = box->scroll[UI_AXIS_Y] >= end - height;
         else if (console->follows) ui_scroll_set(box, box->scroll[UI_AXIS_X], end > 0.0f ? end : 0.0f);
         console->is_new = false;
     } else {
@@ -175,14 +189,13 @@ void editor_console_build(EDITOR_CONSOLE* console) {
         console->follows = console->is_new = true;
         engine_request_redraw();
     }
-    const UI_VLIST_RANGE range = ui_vlist_begin("lines", console->shown_count, LINE_HEIGHT, 0.0f);
+    const UI_VLIST_RANGE range = ui_vlist_begin("lines", console->shown_count, height, 0.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + console->shown[i]) % EDITOR_CONSOLE_LINES];
         ui_push_id_u64(i);
         UI_BOX* label = ui_label(line->text);
         label->size[UI_AXIS_X] = UI_GROW(1);
-        label->size[UI_AXIS_Y] = UI_FIXED(LINE_HEIGHT);
-        label->style.font_size = 13.0f;
+        label->size[UI_AXIS_Y] = UI_FIXED(height);
         label->style.text_max_lines = 1;
         label->style.text_color = level_color(line->level, theme);
         ui_tooltip(line->text);

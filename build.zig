@@ -1254,6 +1254,7 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
             try addUiPaintTest(b, io, test_ui_step, target, ui_test_font);
             try addUiPicturesTest(b, io, language_tool, test_ui_step, target);
+            addEditorPicturesTest(b, test_step, target, optimize, &.{ editor_lib, libengine, ywmaa_ui_plugin, imgui_ui_plugin }, testbed_flags.items);
             if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
                 try addUiPaintTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), ui_test_font);
             }
@@ -1610,21 +1611,45 @@ fn addUiPicturesTest(b: *std.Build, io: std.Io, language_tool: *std.Build.Step.C
         }),
     });
     for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| pictures.root_module.addIncludePath(b.path(path));
-    pictures.root_module.addCSourceFile(.{ .file = b.path("test/ui_pictures/screens.c"), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
+    for ([_][]const u8{ "screens.c", "painter.c" }) |name| pictures.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/ui_pictures/{s}", .{name})), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
     for ([_][]const u8{ "en", "ar" }) |code| pictures.root_module.addCSourceFile(.{ .file = addLanguageSource(b, language_tool, code), .flags = &.{"-DYIMPORT"} });
     pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
     pictures.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, .ReleaseSafe, &.{"-DYEXPORT"}, null));
     const pictures_step = b.step("ui-pictures", "Compare the UI's screens with saved pictures, or save them: -- --update [names]");
-    for ([_]*std.Build.Step{ test_step, pictures_step }) |step| {
+    addPicturesRuns(b, pictures, test_step, pictures_step, "test/ui_pictures/saved", "ui-pictures", 1);
+}
+
+/// The editor's panes: `zig build editor-pictures`, painted as the UI's screens. Unlike those, with the whole engine.
+fn addEditorPicturesTest(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, libraries: []const ?*std.Build.Step.Compile, flags: []const []const u8) void {
+    const pictures = b.addExecutable(.{
+        .name = "editor_pictures",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/ui_pictures/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "editor_lib/src" }) |path| pictures.root_module.addIncludePath(b.path(path));
+    for ([_][]const u8{ "test/editor_pictures/screens.c", "test/ui_pictures/painter.c" }) |path| pictures.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
+    for (libraries) |maybe_library| if (maybe_library) |library| pictures.root_module.linkLibrary(library);
+    addPicturesRuns(b, pictures, test_step, b.step("editor-pictures", "Compare the editor's panes with saved pictures, or save them: -- --update [names]"), "test/editor_pictures/saved", "editor-pictures", 4);
+}
+
+/// `parts`: how many of them run at the same time, each with some of the screens.
+fn addPicturesRuns(b: *std.Build, pictures: *std.Build.Step.Compile, test_step: *std.Build.Step, pictures_step: *std.Build.Step, saved: []const u8, out: []const u8, parts: u32) void {
+    for ([_]*std.Build.Step{ test_step, pictures_step }) |step| for (0..parts) |part| {
         const run = b.addRunArtifact(pictures);
         run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
         run.addFileArg(b.path("assets/fonts/Lucide.ttf"));
-        run.addDirectoryArg(b.path("test/ui_pictures/saved"));
-        run.addDirectoryArg(b.graph.path(.install_prefix, "ui-pictures"));
+        run.addDirectoryArg(b.path(saved));
+        run.addDirectoryArg(b.graph.path(.install_prefix, out));
+        run.addArg(b.fmt("{d}/{d}", .{ part + 1, parts }));
         if (step == pictures_step) run.addPassthruArgs();
         run.has_side_effects = true; // the saved pictures may have changed, and it writes what differs
         step.dependOn(&run.step);
-    }
+    };
 }
 
 /// The heap in small programs of its own: `zig build test-memory` and `zig build memory-benchmark`.

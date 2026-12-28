@@ -86,12 +86,13 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Play, and the editor inside a game** ([editor-history.md](editor-history.md#play-and-the-editor-inside-a-game-2026-12-27)): `editor_play.{h,c}` starts, stops and listens to the game, `editor/src/run.{h,c}` is `ywmaa --run`, and `core/game_run.h` in the engine runs a scene with the project's code, also without a window. Plays scenes and `game_lib`; `.yscript`, visual scripts and `.wasm` join `game_run` when they exist ([roadmap-scripting.md](roadmap-scripting.md)).
 - **Help and the documentation of scripting** ([editor-history.md](editor-history.md#documentation-for-scripting-and-a-help-pane-2026-12-27)): the guide and the reference in [docs/scripting](scripting/README.md), shown by `panel_help.{h,c}` (**F1**), with the pages in `help_book.{h,c}`. New components get their page from `.description` and `.tooltip`; after changing one, or a comment in a header of the reference, run `zig build docs`.
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
+- **Compact and Touch, and themes** ([editor-history.md](editor-history.md#compact-and-touch-and-themes-2026-12-28)): `editor_theme.{h,c}` has the looks, the sizes (`editor_sizes()`) and the small parts that all panes share. A new pane takes every size from there and gets a screen in `test/editor_pictures/screens.c`, which also fails if something that is pressed is too low for a finger.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6 and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 14 to 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6, 14 (Compact and Touch) and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 10 to 12 open the editor to other programs and to plugins, and don't need 7 to 9. Step 13 needs step 7. Steps 15 and 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -155,19 +156,10 @@ Needs the connection of step 7. The game stays a program of its own, so a crash 
 - **Watch out:** a game that catches the mouse has to give it back, with a key that always works. Keys go either to the game or to the editor, never to both. If the game crashes or hangs, the editor must not wait for its picture. Games in VR and on other devices keep their own display.
 - **Done when:** Play shows the game in the pane on Linux and Windows and it can be played there, resizing works, and killing the game leaves the editor running. The added delay and the time per frame are measured against a window of its own.
 
-### 14. Compact and Touch
-Uses the density of [adaptive UI](roadmap-apps.md) (step 9 of the apps), and makes the editor better on the desktop too.
-- **Ready:** `ui_theme_density_set` and the sizes in `UI_THEME`, which all widgets, windows, docking tabs and splitters use ([UISystem.md](UISystem.md#density-compact-and-touch)). What is left are the panes' own sizes, the setting and the theme. `touch_sizes_check` in `test/ui_pictures/screens.c` can check the panes as it does the widgets.
-- **Now:** the editor has the UI's default theme, with rows as high as their text. The panes have many sizes of their own, such as 16x18 units for the arrows and 20x18 for the eye in the Scene Tree: too small for a finger, while text of 18 is large for a mouse.
-- **Scope:** all sizes in the editor's panes come from the density. Settings get Auto, Compact and Touch; Auto is Touch on phones and tablets, and Compact on PCs. A theme for the editor, apart from the default one of games.
-- **Files:** `editor_settings.{h,c}`, `editor.c`, all `panel_*.c`, picture tests of the panes.
-- **Watch out:** it doesn't change by itself when someone touches the screen, or controls would jump away under the finger.
-- **Done when:** no pane has a fixed size for something that is pressed or read, pictures of the panes in both densities are tested, and in Touch everything that is pressed is at least 44 units high.
-
 ### 15. The Editor on Small Screens and With Fingers
 After step 12, which separates the Viewport from the editor. Uses the bar and the sheets of [adaptive UI](roadmap-apps.md).
 - **Scope:**
-  - **Arrangement by width:** docked panes on wide windows, the Viewport and one side pane on tablets, and on phones the Viewport with a bar for the other panes, which open as sheets. Each has a layout of its own that is saved. The same for the editor inside a game, which now takes at least 420 units.
+  - **Arrangement by width:** docked panes on wide windows, the Viewport and one side pane on tablets, and on phones the Viewport with a bar for the other panes, which open as sheets. Each has a layout of its own that is saved. The same for the editor inside a game, which now takes at least 420 units, or 512 in Touch. Today a window of about 1300 units is the narrowest where everything in Touch can be read: below that, the numbers of vectors in the Inspector are cut off (`is_narrow` in `panel_inspector.c` already puts names above fields).
   - **Fingers in the Viewport:** one selects and turns the view, two move and zoom it, and the handles of gizmos are easier to hit. A pen works as a mouse does.
   - **Nothing only by key, hover or right click:** buttons for selecting several, snapping, moving along one axis, focus, undo and what the numpad does. Tooltips and context menus open by holding.
 - **Files:** `editor.c`, `panel_viewport.{h,c}`, `editor_gizmo.{h,c}`, the menus of the panes.
@@ -175,7 +167,7 @@ After step 12, which separates the Viewport from the editor. Uses the bar and th
 - **Done when:** on a phone, held upright and sideways, a small level is built in the testbed's editor with fingers only: add, select several, move, change values, undo.
 
 ### 16. The Whole Editor as an Android App
-As Godot has it: projects are made, edited, played and exported on the phone or tablet. Needs steps 11 (recovery file), 14 and 15; code needs YScript, and export needs step 8.
+As Godot has it: projects are made, edited, played and exported on the phone or tablet. Needs steps 11 (recovery file) and 15; code needs YScript, and export needs step 8.
 - **Scope:**
   - **Projects and files:** they are in the app's own folder, and are taken in and given out as one file through the system's dialog, which gives `picked://` addresses and no folders. Deleting asks, because Android has no trash.
   - **Play:** `platform_process` can't start programs on Android. The game runs in an activity of its own with its own process, so that a crash still leaves the editor. Output, stop and the end come through the connection of step 7.
@@ -243,6 +235,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 
 ## Decisions
 
+- **Themes like other programs** (owner, 2026-12-28): beside its own dark and light ones, the editor has one with the colors of the Ywmaa logo, one like Unreal and one like Blender.
 - **Editor built exclusively on `ywmaa_ui`** (owner, 2026-12-25): true Godot-style dogfooding; no ImGui duplication in `editor_lib`.
 - **Dual host mode** (owner, 2026-12-25): standalone `editor_lib` launching child-process Play by default (crash-isolated), **plus** optional `-Deditor=true` to embed the editor in game exports (dev or release).
 - **Hot-reloadable `game_lib` inspection** (owner, 2026-12-25): Editor loads the project's `game_lib` (`.so`/`.dll`) to register custom `YPROPERTY_DESC` components in the Inspector.

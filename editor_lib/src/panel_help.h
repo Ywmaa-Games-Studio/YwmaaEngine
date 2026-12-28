@@ -30,7 +30,7 @@ typedef struct PANEL_HELP_STATE {
     u32 history_count, history_at;
 
     f32* heights;  // darray, of the page's blocks. 0: not known yet
-    f32 width;
+    f32 width, font_size;
     HELP_PLACE target;  // where to scroll, as soon as the heights are known
     u32 target_frames;
 

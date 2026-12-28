@@ -14,8 +14,9 @@ const Allocator = std.mem.Allocator;
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels: *c_int, wanted: c_int) ?[*]u8;
 extern fn stbi_image_free(pixels: *anyopaque) void;
 
-// screens.c
-extern fn screens_start(text_font: [*]const u8, text_font_size: u64, icon_font: [*]const u8, icon_font_size: u64) void;
+// screens.c, or that of test/editor_pictures
+extern fn screens_start(text_font: [*]const u8, text_font_size: u64, icon_font: [*]const u8, icon_font_size: u64, part: u32) void;
+extern fn screens_step() [*:0]const u8; // of zig build
 extern fn screens_count() u32;
 extern fn screens_name(index: u32) [*:0]const u8;
 extern fn screens_size(index: u32, width: *u32, height: *u32) void;
@@ -48,23 +49,28 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const cwd = Io.Dir.cwd();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 5) usage();
+    if (args.len < 6) usage();
     const saved_dir = args[3];
     const out_dir = args[4];
-    const update = args.len > 5;
-    if (update and !std.mem.eql(u8, args[5], "--update")) usage();
-    const update_names = if (update) args[6..] else args[5..];
+    // "2/4" draws every fourth screen, from the second on, so that four of these can run at the same time.
+    const slash = std.mem.indexOfScalar(u8, args[5], '/') orelse usage();
+    const part = std.fmt.parseInt(u32, args[5][0..slash], 10) catch usage();
+    const parts = std.fmt.parseInt(u32, args[5][slash + 1 ..], 10) catch usage();
+    if (part < 1 or part > parts) usage();
+    const update = args.len > 6;
+    if (update and !std.mem.eql(u8, args[6], "--update")) usage();
+    const update_names = if (update) args[7..] else args[6..];
 
     const text_font = try cwd.readFileAlloc(io, args[1], arena, .unlimited);
     const icon_font = try cwd.readFileAlloc(io, args[2], arena, .unlimited);
-    screens_start(text_font.ptr, text_font.len, icon_font.ptr, icon_font.len);
+    screens_start(text_font.ptr, text_font.len, icon_font.ptr, icon_font.len, part);
 
     const count = screens_count();
     for (update_names) |wanted| {
         for (0..count) |i| {
             if (std.mem.eql(u8, wanted, std.mem.span(screens_name(@intCast(i))))) break;
         } else {
-            std.debug.print("There is no screen \"{s}\". The names are in test/ui_pictures/screens.c.\n", .{wanted});
+            std.debug.print("There is no screen \"{s}\". The names are in its screens.c.\n", .{wanted});
             std.process.exit(2);
         }
     }
@@ -72,11 +78,12 @@ pub fn main(init: std.process.Init) !void {
     var failures: u32 = 0;
     const pictures = try arena.alloc(Picture, count);
     for (pictures, 0..) |*picture, i| {
-        picture.* = try draw(arena, @intCast(i), &failures);
+        if (i % parts == part - 1) picture.* = try draw(arena, @intCast(i), &failures);
     }
     // Again, the other way round: a picture must not depend on what was drawn before.
     for (0..count) |k| {
         const i = count - 1 - k;
+        if (i % parts != part - 1) continue;
         const again = try draw(arena, @intCast(i), &failures);
         if (!std.mem.eql(u8, again.rgb, pictures[i].rgb)) {
             std.debug.print("  FAILED {s}: looks different when it is drawn again\n", .{screens_name(@intCast(i))});
@@ -84,13 +91,16 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (update and failures > 0) {
-        std.debug.print("UI PICTURES: nothing was saved.\n", .{});
+        std.debug.print("{s}: nothing was saved.\n", .{screens_step()});
         std.process.exit(1);
     }
 
     try cwd.createDirPath(io, out_dir);
     var saved_count: u32 = 0;
+    var drawn: u32 = 0;
     for (pictures, 0..) |picture, i| {
+        if (i % parts != part - 1) continue;
+        drawn += 1;
         const name = std.mem.span(screens_name(@intCast(i)));
         const saved_path = try std.fmt.allocPrint(arena, "{s}/{s}.png", .{ saved_dir, name });
         const new_path = try std.fmt.allocPrint(arena, "{s}/{s}.png", .{ out_dir, name });
@@ -131,20 +141,20 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (update) {
-        std.debug.print("UI PICTURES: {d} saved. Look at them before you commit them.\n", .{saved_count});
+        std.debug.print("{s}: {d} saved. Look at them before you commit them.\n", .{ screens_step(), saved_count });
         return;
     }
-    failures += try leftoversFind(io, saved_dir, count);
+    if (part == 1) failures += try leftoversFind(io, saved_dir, count);
     if (failures > 0) {
-        std.debug.print("UI PICTURES: {d} problems. In {s}, *-difference.png has the saved picture, the new one, and what differs in red.\n", .{ failures, out_dir });
-        std.debug.print("If the change is wanted, look at them, then save them with: zig build ui-pictures -- --update [names]\n", .{});
+        std.debug.print("{s}: {d} problems. In {s}, *-difference.png has the saved picture, the new one, and what differs in red.\n", .{ screens_step(), failures, out_dir });
+        std.debug.print("If the change is wanted, look at them, then save them with: zig build {s} -- --update [names]\n", .{screens_step()});
         std.process.exit(1);
     }
-    std.debug.print("UI pictures: {d} screens look as saved.\n", .{count});
+    std.debug.print("{s}: {d} screens look as saved.\n", .{ screens_step(), drawn });
 }
 
 fn usage() noreturn {
-    std.debug.print("Usage: ui_pictures <text font> <icon font> <saved pictures> <output folder> [--update [names]]\n", .{});
+    std.debug.print("Usage: ui_pictures <text font> <icon font> <saved pictures> <output folder> <part>/<parts> [--update [names]]\n", .{});
     std.process.exit(2);
 }
 

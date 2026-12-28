@@ -1,9 +1,10 @@
-// The screens of the UI's picture tests, painted without a GPU (ui_paint_software.h). See main.zig, which compares them.
+// The screens of the UI's picture tests, painted without a GPU (painter.h). See main.zig, which compares them.
 //
 // A screen is a function that builds it, and sometimes one that uses it: moves the pointer, clicks and types. To add one,
 // write it, add it to the list at the end, and save its picture: zig build ui-pictures -- --update <name>
 // Everything a screen changes has to be in `state`, which is new for each one: a picture must not depend on the others.
 
+#include "painter.h"
 #include "ui_standalone.h"
 
 #include "core/language.h"
@@ -42,44 +43,16 @@ typedef struct STATE {
 } STATE;
 static STATE state;
 extern const LANGUAGE language_en, language_ar;  // assets/languages, as C files
-static UI_CONTEXT context;
-static u32 problems;  // of the current screen
 
 static void log_write(E_LOG_LEVEL level, const char* line) {
     if (level > LOG_LEVEL_WARNING) return;
-    problems++;
+    painter_problems++;
     printf("  %s\n", line);
 }
 
 static const char* const items[] = {"Low", "Medium", "High"};
 static const Color white = {{{1.0f, 1.0f, 1.0f, 1.0f}}}, red = {{{0.9f, 0.2f, 0.1f, 1.0f}}}, blue = {{{0.1f, 0.3f, 0.9f, 0.6f}}}, nothing = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
 //END State
-
-//START Using a screen
-// The first box with this label or text in the last frame. Not finding it fails the test.
-static const UI_BOX* box_find(const char* name) {
-    for (u32 i = 1; i < context.box_capacity; ++i) {
-        const UI_BOX* box = &context.boxes[i];
-        if (!box->id || box->last_frame_touched != context.frame_index) continue;
-        if ((box->label && !strcmp(box->label, name)) || (box->text && box->text_length == strlen(name) && !memcmp(box->text, name, box->text_length))) return box;
-    }
-    printf("  There is no box \"%s\".\n", name);
-    problems++;
-    return 0;
-}
-
-static void point_at(UI_INPUT* input, const char* name, u32 buttons) {
-    const UI_BOX* box = box_find(name);
-    if (!box) return;
-    input->pointers[0].position = (Vector2){{{floorf(box->rect.x + box->rect.w * 0.5f), floorf(box->rect.y + box->rect.h * 0.5f)}}};
-    input->pointers[0].buttons = buttons;
-}
-
-// Points at it from `frame` on, and clicks.
-static void click(UI_INPUT* input, u32 now, u32 frame, const char* name) {
-    if (now >= frame && now < frame + 4) point_at(input, name, now == frame + 1 || now == frame + 2 ? UI_POINTER_BUTTON_LEFT : 0);
-}
-//END Using a screen
 
 //START Screens
 static Vector2 screen_size;  // of one with a density, whose panel fills it. 0: the panel has the size it asks for
@@ -146,7 +119,7 @@ static void arabic_use(u32 now, UI_INPUT* input) {
 }
 // Opens the dropdown, and changes the language half a second later: it has to stay open.
 static void switched_use(u32 now, UI_INPUT* input) {
-    click(input, now, 5, "quality");
+    painter_click(input, now, 5, "quality");
     if (now == 30) language_set("ar");
 }
 
@@ -189,10 +162,10 @@ static void states_build(void) {
     ui_panel_end();
 }
 static void hover_use(u32 now, UI_INPUT* input) {
-    if (now > 2) point_at(input, "Button", 0);
+    if (now > 2) painter_point_at(input, "Button", 0);
 }
 static void pressed_use(u32 now, UI_INPUT* input) {
-    if (now > 2) point_at(input, "Button", now > 4 ? UI_POINTER_BUTTON_LEFT : 0);
+    if (now > 2) painter_point_at(input, "Button", now > 4 ? UI_POINTER_BUTTON_LEFT : 0);
 }
 static void focus_use(u32 now, UI_INPUT* input) {
     (void)input;
@@ -208,7 +181,7 @@ static void text_build(void) {
     ui_panel_end();
 }
 static void text_use(u32 now, UI_INPUT* input) {
-    click(input, now, 3, "notes");
+    painter_click(input, now, 3, "notes");
     if (now == 10) ui_event_key(UI_KEY_HOME, UI_MODIFIER_SHORTCUT);
     if (now >= 28 && now < 40) ui_event_key(UI_KEY_RIGHT, UI_MODIFIER_SHIFT);
     if (now == 40) ui_event_key(UI_KEY_DOWN, UI_MODIFIER_SHIFT);
@@ -221,8 +194,8 @@ static void dropdown_build(void) {
     ui_panel_end();
 }
 static void dropdown_use(u32 now, UI_INPUT* input) {
-    click(input, now, 3, "quality");
-    if (now > 10) point_at(input, "High", 0);
+    painter_click(input, now, 3, "quality");
+    if (now > 10) painter_point_at(input, "High", 0);
 }
 
 static void menu_build(void) {
@@ -242,8 +215,8 @@ static void menu_build(void) {
     ui_menu_bar_end();
 }
 static void menu_use(u32 now, UI_INPUT* input) {
-    click(input, now, 3, "File");
-    if (now > 10) point_at(input, "Open", 0);
+    painter_click(input, now, 3, "File");
+    if (now > 10) painter_point_at(input, "Open", 0);
 }
 
 static void window_build(void) {
@@ -261,7 +234,7 @@ static void window_build(void) {
         ui_scroll_end();
         ui_window_end();
     }
-    if (context.frame_index == 2) for (u32 i = 0; i < 4; ++i) ui_toast((E_UI_TOAST)i, texts[i], 60.0f);
+    if (painter_context.frame_index == 2) for (u32 i = 0; i < 4; ++i) ui_toast((E_UI_TOAST)i, texts[i], 60.0f);
 }
 
 static void modal_build(void) {
@@ -436,7 +409,7 @@ static void files_build(void) {
 }
 
 static void files_at(UI_INPUT* input, const char* name) {
-    point_at(input, name, 0);
+    painter_point_at(input, name, 0);
     input->files = (UI_FILES){.is_over = true, .position = input->pointers[0].position};
     input->pointers[0].position = (Vector2){{{-10.0f, -10.0f}}};
 }
@@ -460,14 +433,14 @@ static void inspector_build(void) {
     ui_inspector_update(state.inspector, "Screen");
     ui_inspector_window(state.inspector);
 }
-static void inspector_use(u32 now, UI_INPUT* input) { click(input, now, 3, "Apply"); }
+static void inspector_use(u32 now, UI_INPUT* input) { painter_click(input, now, 3, "Apply"); }
 static void inspector_arabic_use(u32 now, UI_INPUT* input) {
     language_set("ar");
     ui_direction_set(UI_DIRECTION_RTL);
     // Its window is dragged to the other side first, away from the panel.
-    if (now >= 3 && now < 6) point_at(input, "##titlebar", now >= 4 ? UI_POINTER_BUTTON_LEFT : 0);
+    if (now >= 3 && now < 6) painter_point_at(input, "##titlebar", now >= 4 ? UI_POINTER_BUTTON_LEFT : 0);
     if (now == 6) input->pointers[0] = (UI_POINTER){.id = 1, .position = {{{185.0f, 34.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT};
-    click(input, now, 9, "تطبيق");
+    painter_click(input, now, 9, "تطبيق");
 }
 //END Screens
 
@@ -530,7 +503,7 @@ static void picker_arabic_use(u32 now, UI_INPUT* input) {
 // In a narrow place, with its question.
 static void picker_save_use(u32 now, UI_INPUT* input) {
     picker_start(now, UI_FILE_PICKER_SAVE);
-    click(input, now, 6, "##accept");
+    painter_click(input, now, 6, "##accept");
 }
 //END Files to choose from
 
@@ -609,66 +582,11 @@ static const SCREEN screens[] = {
 };
 //END The list
 
-//START Large enough for fingers
-// Everything that is pressed is at least 44 units high in Touch, except edges that are dragged and links in a text.
-static void touch_sizes_check(void) {
-    static const char* const edges[] = {"##handle", "##splitter", "##resize"};
-    for (u32 i = 1; i < context.box_capacity; ++i) {
-        const UI_BOX* box = &context.boxes[i];
-        if (!box->id || box->last_frame_touched != context.frame_index || !(box->flags & UI_BOX_FLAG_CLICKABLE) || box->role == UI_ROLE_TEXT) continue;
-        b8 is_edge = false;
-        for (u32 k = 0; k < sizeof(edges) / sizeof(edges[0]); ++k) is_edge |= box->label && !strcmp(box->label, edges[k]);
-        const f32 least = is_edge ? 0.0f : 44.0f;
-        if (box->rect.h > least - 0.01f) continue;
-        printf("  \"%s\" is only %.1f units high.\n", box->label ? box->label : "?", (double)box->rect.h);
-        problems++;
-    }
-}
-//END Large enough for fingers
-
 //START For main.zig
-#define FRAMES 60  // a second: long enough that nothing moves any more, and the caret shows
-
-static const u8* font_files[2];
-static u64 font_sizes[2];
-
-static void* font_file_load(const char* name, u64* out_size) {
-    const u32 i = !strcmp(name, "icons");
-    *out_size = font_sizes[i];
-    return (void*)font_files[i];
-}
-static void font_file_free(void* file) {
-    (void)file;
-}
-static const UI_HOST_API host = {.texture_create = ui_software_texture_create, .texture_update = ui_software_texture_update, .texture_destroy = ui_software_texture_destroy,
-                                 .font_file_load = font_file_load, .font_file_free = font_file_free};
-
-static struct UI_FONTS* fonts;
-static LINEAR_ALLOCATOR scratch;
-static f32 scale;
-
-static Vector2 measure(void* user_data, const UI_TEXT_DESC* text, f32 max_width) {
-    (void)user_data;
-    return ui_text_box_measure(fonts, text, scale, max_width, &scratch);
-}
-static void query(void* user_data, UI_TEXT_QUERY* q) {
-    (void)user_data;
-    ui_text_box_query(fonts, q, scale, &scratch);
-}
-
-static void send(void* user_data, UI_PIXEL_RECT area, const void* pixels) {
-    // The whole picture at once: there is only one area, and the buffer has room for all rows.
-    (void)user_data;
-    (void)area;
-    (void)pixels;
-}
-
-void screens_start(const u8* text_font, u64 text_font_size, const u8* icon_font, u64 icon_font_size) {
+void screens_start(const u8* text_font, u64 text_font_size, const u8* icon_font, u64 icon_font_size, u32 part) {
+    (void)part;
     ui_standalone_log_set(log_write);
-    font_files[0] = text_font;
-    font_sizes[0] = text_font_size;
-    font_files[1] = icon_font;
-    font_sizes[1] = icon_font_size;
+    painter_start(text_font, text_font_size, icon_font, icon_font_size);
     language_add(&language_en);
     language_add(&language_ar);
     for (u32 y = 0; y < 16; ++y) {
@@ -677,6 +595,16 @@ void screens_start(const u8* text_font, u64 text_font_size, const u8* icon_font,
             memcpy(&image_pixels[y * 16 + x], rgba, 4);
         }
     }
+}
+
+static PAINTER_SCREEN painter_screen(u32 index) {
+    const SCREEN* screen = &screens[index];
+    return (PAINTER_SCREEN){.width = screen->width, .height = screen->height, .scale = screen->scale, .build = screen->build, .use = screen->use, .max_boxes = 1024,
+                            .is_touch = screen->density == UI_DENSITY_TOUCH};
+}
+
+const char* screens_step(void) {
+    return "ui-pictures";
 }
 
 u32 screens_count(void) {
@@ -688,18 +616,14 @@ const char* screens_name(u32 index) {
 }
 
 void screens_size(u32 index, u32* out_width, u32* out_height) {
-    const f32 s = screens[index].scale > 0.0f ? screens[index].scale : 1.0f;
-    *out_width = (u32)((f32)screens[index].width * s);
-    *out_height = (u32)((f32)screens[index].height * s);
+    const PAINTER_SCREEN screen = painter_screen(index);
+    painter_size(&screen, out_width, out_height);
 }
 
 // rgba has room for the picture, aligned to 8 bytes. False if something went wrong, which was printed.
 b8 screens_draw(u32 index, u8* rgba) {
     const SCREEN* screen = &screens[index];
-    u32 width, height;
-    screens_size(index, &width, &height);
-    scale = screen->scale > 0.0f ? screen->scale : 1.0f;
-    problems = 0;
+    painter_problems = 0;
     state = (STATE){.volume = 0.6f, .number = 12.5f, .is_on = true, .is_open = true, .chosen = 1, .name = "Name", .notes = "Some notes that are\nlonger than one line.",
                     .position = {{{20.0f, 20.0f}}}, .size = {{{200.0f, 180.0f}}}, .table = {.sort_column = 0}, .color = {{{0.2f, 0.6f, 0.9f, 0.8f}}},
                     .nodes = {{{{20, 30}}}, {{{160, 90}}}, {{{300, 30}}}}};
@@ -713,43 +637,7 @@ b8 screens_draw(u32 index, u8* rgba) {
     ui_direction_set(UI_DIRECTION_LTR);
     ui_words_set(0);
 
-    fonts = ui_fonts_create(&host, &(UI_FONTS_CONFIG){.alpha_textures = true});
-    ui_fonts_family_add(fonts, &(UI_FONT_CONFIG){.name = "text"});
-    ui_fonts_fallback_add(fonts, &(UI_FONT_CONFIG){.name = "icons"});
-    linear_allocator_create(256 * 1024, 0, &scratch);
-    UI_SOFTWARE_PAINTER painter;
-    const UI_SOFTWARE_CONFIG config = {.width = width, .height = height, .format = &ui_pixels_rgba, .buffers = {rgba}, .buffer_size = width * height * 4, .send = send,
-                                       .background = {{{0.02f, 0.05f, 0.10f, 1.0f}}}, .command_memory = 256 * 1024, .parts = 2048};
-    if (!ui_context_create(&(UI_CONFIG){.max_boxes = 1024, .measure_text = measure, .text_query = query}, &context) || !ui_software_create(&config, &painter)) {
-        printf("  There is no memory.\n");
-        return false;
-    }
-    ui_context_set_current(&context);
-    ui_icons_enable(true);
-    for (u32 i = 0; i < FRAMES; ++i) {
-        UI_INPUT input = {.pointer_count = 1, .delta_time = 1.0f / 60.0f};
-        input.pointers[0] = (UI_POINTER){.id = 1, .position = {{{-10.0f, -10.0f}}}};
-        if (i && screen->use) screen->use(i, &input);
-        ui_input_set(&input);
-        ui_fonts_frame_begin(fonts);
-        ui_begin_frame((f32)screen->width, (f32)screen->height);
-        screen->build();
-        ui_toasts_build();
-        ui_drag_preview();
-        ui_end_frame();
-        ui_fonts_frame_end(fonts);
-    }
-    if (screen->density == UI_DENSITY_TOUCH) touch_sizes_check();
-    const UI_DRAW_CONFIG draw = {.fonts = fonts, .text_arena = &scratch, .viewport_width = (f32)width, .viewport_height = (f32)height, .scale = scale, .theme = ui_theme_get()};
-    ui_software_draw(&painter, &context, &draw);
-    if (painter.stats.send_count != 1 || painter.stats.pixel_count != width * height) {
-        printf("  The picture wasn't painted at once.\n");
-        problems++;
-    }
-    ui_software_destroy(&painter);
-    ui_context_destroy(&context);
-    linear_allocator_destroy(&scratch);
-    ui_fonts_destroy(fonts);
-    return problems == 0;
+    const PAINTER_SCREEN paints = painter_screen(index);
+    return painter_draw(&paints, rgba);
 }
 //END For main.zig

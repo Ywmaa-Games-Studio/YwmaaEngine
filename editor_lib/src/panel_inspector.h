@@ -70,6 +70,8 @@ typedef struct PANEL_INSPECTOR_STATE {
     u32 fold_count;
     u32 fold_capacity;
 
+    b8 is_narrow;  // names of properties are above their fields
+
     // Add-component popup anchor.
     Vector2 add_popup_anchor;
     char add_filter[32];

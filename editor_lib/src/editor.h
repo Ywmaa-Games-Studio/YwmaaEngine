@@ -9,7 +9,7 @@
 //     editor_destroy(editor);   // saves what isn't yet
 //
 // What belongs to this computer isn't in the project's file: the layout is in .ywmaa/local.cfg of the project, and the theme and
-// the last project in user://editor.cfg.
+// the last project in user://editor.cfg. Inside a game that file is in the game's own folder.
 
 #include <defines.h>
 #include <core/project.h>
@@ -24,8 +24,8 @@ typedef struct EDITOR_CONFIG {
     /** @brief The project to open, a folder or a .yproj file. 0 or "": the last one, or none. */
     const char* project;
     /**
-     * @brief It is a part of a running game: it covers only a side of the window, leaves res://, the theme and idle
-     * rendering to the game, and can't open another project.
+     * @brief It is a part of a running game: it covers only a side of the window, leaves res:// and idle rendering to the
+     * game, and can't open another project. It has a theme and sizes of its own, and the game's UI keeps those of the game.
      */
     b8 is_embedded;
     /**

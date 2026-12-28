@@ -17,8 +17,6 @@
 
 #include <string.h>
 
-#define TREE_ROW_HEIGHT 24.0f
-#define TREE_INDENT 16.0f
 #define TREE_INVALID_ROW 0xFFFFFFFFu
 
 //START Memory helpers
@@ -670,12 +668,13 @@ static void selection_scroll_to(EDITOR* editor) {
     const PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
     UI_BOX* list = ui_box_from_id(ui_id_from_label("scene_vlist"));
     if (!list || list->rect.h <= 0.0f) return;
+    const f32 height = editor_sizes()->control_height;
     for (u32 i = 0; i < state->row_count; ++i) {
         if (!entity_handle_equals(state->rows[i].entity, editor->selection.primary)) continue;
-        const f32 top = (f32)i * TREE_ROW_HEIGHT, scroll = list->scroll[UI_AXIS_Y];
+        const f32 top = (f32)i * height, scroll = list->scroll[UI_AXIS_Y];
         // One row more, so that one sees that the list goes on. Layout keeps it inside.
-        if (top < scroll) ui_scroll_set(list, 0.0f, top - TREE_ROW_HEIGHT);
-        else if (top + TREE_ROW_HEIGHT > scroll + list->rect.h) ui_scroll_set(list, 0.0f, top + 2.0f * TREE_ROW_HEIGHT - list->rect.h);
+        if (top < scroll) ui_scroll_set(list, 0.0f, top - height);
+        else if (top + height > scroll + list->rect.h) ui_scroll_set(list, 0.0f, top + 2.0f * height - list->rect.h);
         return;
     }
 }
@@ -684,7 +683,7 @@ void panel_scene_tree_build(EDITOR* editor) {
     PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
     SCENE_TREE* tree = editor->scene_tree;
     if (!tree) {
-        ui_label("No scene is open.")->style.text_color = ui_theme_get()->text_muted;
+        editor_muted(ui_label("No scene is open."));
         return;
     }
 
@@ -695,20 +694,20 @@ void panel_scene_tree_build(EDITOR* editor) {
 
     UI_BOX* root = ui_column_begin("scene_tree");
     root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
-    root->layout.gap = 4.0f;
+    const UI_THEME* sizes = editor_sizes();
+    root->layout.gap = sizes->gap_small;
 
     // Toolbar: '+' preset button, search box, entity count.
     UI_BOX* bar = ui_row_begin("##tree_toolbar");
     bar->size[UI_AXIS_X] = UI_GROW(1);
     bar->layout.cross_align = UI_ALIGN_CENTER;
-    bar->layout.gap = 4.0f;
-    if (ui_button(UI_ICON_PLUS "##tree_add")) {
+    bar->layout.gap = sizes->gap_small;
+    if (editor_icon_button("##tree_add", UI_ICON_PLUS, "Create Entity")) {
         UI_BOX* btn = ui_last_box();
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##tree_add_menu"));
     }
-    ui_tooltip("Create Entity");
-    ui_accessible_name("Create entity");
+
     if (ui_menu_begin("##tree_add_menu", state->add_popup_anchor)) {
         ENTITY_HANDLE parent = editor->selection.count == 1u ? editor->selection.primary : editor->scene_root;
         preset_menu_items_build(state, parent);
@@ -716,18 +715,15 @@ void panel_scene_tree_build(EDITOR* editor) {
         ui_menu_end();
     }
 
-    ui_label(UI_ICON_SEARCH)->style.text_color = ui_theme_get()->text_muted;
+    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
     ui_text_input("##scene_search", state->search, sizeof(state->search));
     ui_accessible_name("Search entities");
-    if (state->search[0]) {
-        if (ui_button(UI_ICON_X "##scene_search_clear")) state->search[0] = 0;
-        ui_tooltip("Clear search");
-    }
+    if (state->search[0] && editor_icon_button("##scene_search_clear", UI_ICON_X, "Clear search")) state->search[0] = 0;
     char count_buf[24];
     YWORLD_STATS stats;
     yworld_stats(tree->world, &stats);
     string_format(count_buf, "%u", stats.entity_count);
-    ui_label(count_buf)->style.text_color = ui_theme_get()->text_muted;
+    editor_muted(ui_label(count_buf));
     ui_row_end();
 
     // Virtualized entity list.
@@ -735,7 +731,7 @@ void panel_scene_tree_build(EDITOR* editor) {
     const Color accent = theme->accent;
     char name_buf[128];
     if (has_new_selection) selection_scroll_to(editor);
-    const UI_VLIST_RANGE range = ui_vlist_begin("scene_vlist", state->row_count, TREE_ROW_HEIGHT, 0.0f);
+    const UI_VLIST_RANGE range = ui_vlist_begin("scene_vlist", state->row_count, sizes->control_height, 0.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         const SCENE_TREE_ROW row = state->rows[i];
         const b8 is_selected = editor_selection_contains(editor, row.entity);
@@ -753,12 +749,12 @@ void panel_scene_tree_build(EDITOR* editor) {
                                   (row.has_children ? (UI_ARIA_CAN_EXPAND | (row.is_collapsed ? 0 : UI_ARIA_EXPANDED)) : 0);
             row_box->layout.axis = UI_AXIS_X;
             row_box->layout.cross_align = UI_ALIGN_CENTER;
-            row_box->layout.gap = 4.0f;
+            row_box->layout.gap = sizes->gap_small;
             row_box->size[UI_AXIS_X] = UI_GROW(1);
-            row_box->size[UI_AXIS_Y] = UI_FIXED(TREE_ROW_HEIGHT);
-            row_box->layout.padding = (UI_EDGES){6.0f + (f32)row.depth * TREE_INDENT, 0.0f, 6.0f, 0.0f};
+            row_box->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
+            row_box->layout.padding = (UI_EDGES){(f32)row.depth * sizes->indent, 0.0f, sizes->gap_small, 0.0f};
             row_box->style.background = is_selected ? ui_selected_background() : (sig.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}});
-            row_box->style.corner_radius = 3.0f;
+            row_box->style.corner_radius = theme->corner_radius;
 
             // Drop visual feedback.
             b8 drop_before = false;
@@ -774,47 +770,24 @@ void panel_scene_tree_build(EDITOR* editor) {
 
             // Expand/collapse chevron or spacer.
             b8 chevron_clicked = false;
-            if (row.has_children) {
-                UI_BOX* chev = ui_box_make("##chev", UI_BOX_FLAG_CLICKABLE);
-                if (chev) {
-                    UI_SIGNAL csig = ui_box_signal(chev);
-                    chev->role = UI_ROLE_BUTTON;
-                    chev->size[UI_AXIS_X] = UI_FIXED(16.0f);
-                    chev->size[UI_AXIS_Y] = UI_FIXED(18.0f);
-                    chev->style.font_size = 12.0f;
-                    chev->style.text_color = theme->text_muted;
-                    chev->style.text_align = UI_TEXT_ALIGN_CENTER;
-                    ui_box_text_set(chev, row.is_collapsed ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_DOWN);
-                    if (csig.clicked) {
-                        toggle_collapsed(state, row.entity);
-                        chevron_clicked = true;
-                    }
-                }
-            } else {
-                UI_BOX* spacer = ui_box_make("##chev_sp", 0);
-                if (spacer) {
-                    spacer->size[UI_AXIS_X] = UI_FIXED(16.0f);
-                    spacer->size[UI_AXIS_Y] = UI_FIXED(1.0f);
-                }
+            if (editor_row_button(row.has_children ? "##chev" : 0, row.is_collapsed ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_DOWN, is_selected ? theme->button_text : theme->text_muted)) {
+                toggle_collapsed(state, row.entity);
+                chevron_clicked = true;
             }
 
             // Entity type icon.
             // The first entity of another scene has its own.
             const b8 is_instance = editor->owns_scene && entity_handle_equals(scene_instance_root(tree, editor->scene_root, row.entity), row.entity);
-            UI_BOX* icon_box = ui_label(is_instance ? UI_ICON_PACKAGE : entity_icon(tree, row.entity));
+            editor_row_icon(is_instance ? UI_ICON_PACKAGE : entity_icon(tree, row.entity), is_selected ? theme->button_text : theme->text_muted);
             if (is_instance) ui_tooltip(scene_instance_path(tree, editor->scene_root, row.entity));
-            if (icon_box) {
-                icon_box->style.font_size = 13.0f;
-                icon_box->style.text_color = is_selected ? theme->button_text : theme->text_muted;
-            }
+
 
             // Name or inline rename field.
             if (is_renaming) {
                 const u32 res = ui_text_input("##rename", state->rename_buf, sizeof(state->rename_buf));
                 UI_BOX* input = ui_last_box();
                 if (input) {
-                    input->size[UI_AXIS_Y] = UI_FIXED(20.0f);
-                    input->style.font_size = 13.0f;
+                    input->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
                     if (state->rename_focus_pending) {
                         ui_focus_set(input->id);
                         state->rename_focus_pending = false;
@@ -836,35 +809,18 @@ void panel_scene_tree_build(EDITOR* editor) {
                     }
                 }
             } else {
-                UI_BOX* label = ui_label(name_buf);
-                if (label) {
-                    label->size[UI_AXIS_X] = UI_GROW(1);
-                    label->style.font_size = 13.0f;
-                    label->style.text_max_lines = 1;
-                    label->style.text_color = is_selected ? theme->button_text : (row.has_mesh && row.is_hidden ? theme->text_muted : theme->text);
-                }
+                editor_row_name(name_buf, is_selected ? theme->button_text : (row.has_mesh && row.is_hidden ? theme->text_muted : theme->text));
             }
 
             // Visibility eye toggle.
             b8 eye_clicked = false;
             if (row.has_mesh) {
-                UI_BOX* eye = ui_box_make("##eye", UI_BOX_FLAG_CLICKABLE);
-                if (eye) {
-                    UI_SIGNAL esig = ui_box_signal(eye);
-                    eye->role = UI_ROLE_BUTTON;
-                    eye->size[UI_AXIS_X] = UI_FIXED(20.0f);
-                    eye->size[UI_AXIS_Y] = UI_FIXED(18.0f);
-                    eye->style.font_size = 13.0f;
-                    eye->style.text_color = row.is_hidden ? theme->text_muted : (is_selected ? theme->button_text : theme->text);
-                    eye->style.text_align = UI_TEXT_ALIGN_CENTER;
-                    ui_box_text_set(eye, row.is_hidden ? UI_ICON_EYE_OFF : UI_ICON_EYE);
-                    ui_tooltip(row.is_hidden ? "Show" : "Hide");
-                    ui_accessible_name(row.is_hidden ? "Show" : "Hide");
-                    if (esig.clicked) {
-                        state->pending_toggle_vis = true;
-                        state->pending_vis_entity = row.entity;
-                        eye_clicked = true;
-                    }
+                eye_clicked = editor_row_button("##eye", row.is_hidden ? UI_ICON_EYE_OFF : UI_ICON_EYE, is_selected ? theme->button_text : row.is_hidden ? theme->text_muted : theme->text);
+                ui_tooltip(row.is_hidden ? "Show" : "Hide");
+                ui_accessible_name(row.is_hidden ? "Show" : "Hide");
+                if (eye_clicked) {
+                    state->pending_toggle_vis = true;
+                    state->pending_vis_entity = row.entity;
                 }
             }
 
@@ -957,7 +913,7 @@ void panel_scene_tree_build(EDITOR* editor) {
     UI_BOX* empty_drop = ui_box_make("##tree_root_drop", UI_BOX_FLAG_CLICKABLE);
     if (empty_drop) {
         empty_drop->size[UI_AXIS_X] = UI_GROW(1);
-        empty_drop->size[UI_AXIS_Y] = UI_FIXED(28.0f);
+        empty_drop->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
         if (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ENTITY) || (ui_drop_target_is_over(empty_drop, EDITOR_DRAG_ASSET) && editor_assets_dragged_fits_scene(editor))) {
             empty_drop->style.border_color = accent;
             empty_drop->style.border_width = 1.0f;

@@ -317,8 +317,12 @@ static void layout_reset(EDITOR* editor) {
     }
     u32 left = 0, middle = 0, right = 0;
     ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.66f, &top, &bottom);
-    ui_dock_split(dock, top, UI_AXIS_X, 0.18f, &left, &right);
-    ui_dock_split(dock, right, UI_AXIS_X, 0.62f, &middle, &right);
+    b8 is_touch = false;  // names and fields need more room then
+#ifdef YUI_YWMAA
+    is_touch = editor_density_get(editor->settings.density) == UI_DENSITY_TOUCH;
+#endif
+    ui_dock_split(dock, top, UI_AXIS_X, is_touch ? 0.24f : 0.18f, &left, &right);
+    ui_dock_split(dock, right, UI_AXIS_X, is_touch ? 0.58f : 0.62f, &middle, &right);
     ui_dock_add_tab(dock, left, EDITOR_PANE_SCENE_TREE);
     ui_dock_add_tab(dock, left, EDITOR_PANE_PROJECT);
     ui_dock_add_tab(dock, middle, EDITOR_PANE_VIEWPORT);
@@ -441,7 +445,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor->project = editor->project_saved = project;
     editor->has_project = true;
     editor->message[0] = 0;
-    string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
+    if (!editor->is_embedded) string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
     editor_scenes_find(editor);
     panel_asset_browser_reset(&editor->asset_browser);
     panel_asset_inspector_reset(&editor->asset_inspector);
@@ -614,6 +618,15 @@ static b8 on_file(u16 code, void* sender, void* listener, EVENT_CONTEXT context)
     return false;
 }
 
+static b8 on_appearance(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    (void)code;
+    (void)sender;
+    (void)listener;
+    (void)context;
+    engine_request_redraw();  // theme_update does the rest
+    return false;
+}
+
 static void events_listen(EDITOR* editor, b8 listens) {
     b8 (*change)(u16, void*, PFN_on_event) = listens ? event_register : event_unregister;
     if (!editor->is_embedded) {
@@ -622,29 +635,42 @@ static void events_listen(EDITOR* editor, b8 listens) {
         change(EVENT_CODE_FILE_CHANGED, editor, on_file);
     }
     change(EVENT_CODE_KEY_PRESSED, editor, on_key);
+    change(EVENT_CODE_APPEARANCE, editor, on_appearance);
 }
 //END Events
 
 //START Settings
-static void theme_apply(EDITOR* editor) {
-    if (editor->is_embedded) return;
-    const UI_THEME light = ui_theme_default_light(), dark = ui_theme_default_dark();
-    if (!editor->is_theme_set) ui_theme_set(&dark);  // until the system has answered
+// In a program of its own the theme is that of the whole program. A game keeps its theme: there, only what the editor builds has it.
+static void theme_update(EDITOR* editor) {
+    const E_EDITOR_THEME look = editor->settings.theme;
+    const E_EDITOR_DENSITY density = editor->settings.density;
+    // Dark until the system has answered, and where it can't.
+    const b8 is_light = look == EDITOR_THEME_SYSTEM && platform_appearance_get().colors == PLATFORM_COLORS_LIGHT;
+    if (editor->is_theme_set && editor->theme_shown == look && editor->density_shown == density && editor->is_light == is_light) return;
     editor->is_theme_set = true;
-    if (editor->settings.theme == EDITOR_THEME_SYSTEM) {
+    editor->theme_shown = look;
+    editor->density_shown = density;
+    editor->is_light = is_light;
+    const E_UI_DENSITY sizes = editor_density_get(density);
+    editor->theme = editor_theme_get(look, is_light, sizes);
+    editor->backdrop = editor_theme_backdrop(look, is_light);
+    if (editor->is_embedded) return;
+    if (look == EDITOR_THEME_SYSTEM) {
+        // Also for less motion.
+        const UI_THEME light = editor_theme_get(look, true, sizes), dark = editor_theme_get(look, false, sizes);
         ui_theme_follow_system(&light, &dark);
-        return;
+    } else {
+        ui_theme_follow_stop();
     }
-    ui_theme_follow_stop();
-    ui_theme_set(editor->settings.theme == EDITOR_THEME_LIGHT ? &light : &dark);
+    ui_theme_set(&editor->theme);
 }
 
 static void settings_save_changes(EDITOR* editor) {
     const EDITOR_SETTINGS* now = &editor->settings;
     const EDITOR_SETTINGS* saved = &editor->settings_saved;
-    if (now->theme == saved->theme && now->idle_rendering == saved->idle_rendering && strcmp(now->last_project, saved->last_project) == 0) return;
+    if (now->theme == saved->theme && now->density == saved->density && now->idle_rendering == saved->idle_rendering && strcmp(now->last_project, saved->last_project) == 0) return;
     editor->settings_saved = editor->settings;
-    if (!editor->is_embedded) editor_settings_save(SETTINGS_PATH, now);
+    editor_settings_save(SETTINGS_PATH, now);
 }
 //END Settings
 
@@ -665,14 +691,12 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     editor_assets_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
-    layout_reset(editor);
     events_listen(editor, true);
-    if (!editor->is_embedded) {
-        editor_settings_load(SETTINGS_PATH, &editor->settings);
-        editor->settings_saved = editor->settings;
-        engine_idle_rendering_set(editor->settings.idle_rendering);
-    }
-    const char* path = config->project && config->project[0] ? config->project : editor->settings.last_project;
+    editor_settings_load(SETTINGS_PATH, &editor->settings);
+    layout_reset(editor);
+    editor->settings_saved = editor->settings;
+    if (!editor->is_embedded) engine_idle_rendering_set(editor->settings.idle_rendering);
+    const char* path = config->project && config->project[0] ? config->project : editor->is_embedded ? "" : editor->settings.last_project;
     if (path[0]) editor_project_open(editor, path);
     if (!editor->has_project) editor_title_update(editor);
     return editor;
@@ -728,6 +752,26 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
     else if (pane == EDITOR_PANE_ASSETS) panel_asset_browser_build(editor);
     else if (pane == EDITOR_PANE_HELP) panel_help_build(editor);
+}
+
+static void look_menus_build(EDITOR* editor) {
+    if (ui_submenu_begin("Theme")) {
+        static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark", "Ywmaa", "Like Unreal", "Like Blender"};
+        for (u32 i = 0; i < EDITOR_THEME_COUNT; ++i) {
+            if (i == EDITOR_THEME_YWMAA) ui_separator(0);
+            if (ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.theme == i, .keeps_open = true})) editor->settings.theme = (E_EDITOR_THEME)i;
+        }
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("Density")) {
+        const char* names[EDITOR_DENSITY_COUNT] = {"Automatic (Compact)", "Compact, for a Mouse", "Touch, for Fingers"};
+        if (editor_density_get(EDITOR_DENSITY_AUTO) == UI_DENSITY_TOUCH) names[EDITOR_DENSITY_AUTO] = "Automatic (Touch)";
+        for (u32 i = 0; i < EDITOR_DENSITY_COUNT; ++i) {
+            // It closes: the item isn't under the pointer anymore.
+            if (ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.density == i})) editor->settings.density = (E_EDITOR_DENSITY)i;
+        }
+        ui_submenu_end();
+    }
 }
 
 static void menus_build(EDITOR* editor) {
@@ -803,21 +847,11 @@ static void menus_build(EDITOR* editor) {
             else ui_dock_show(&editor->dock, i);
         }
         if (ui_menu_item_ex("Reset Layout", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .is_disabled = !has_dock})) layout_reset(editor);
-        if (!editor->is_embedded) {
-            ui_separator(0);
-            if (ui_submenu_begin("Theme")) {
-                static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark"};
-                for (u32 i = 0; i < EDITOR_THEME_COUNT; ++i) {
-                    if (!ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.theme == i, .keeps_open = true})) continue;
-                    editor->settings.theme = (E_EDITOR_THEME)i;
-                    theme_apply(editor);
-                }
-                ui_submenu_end();
-            }
-            if (ui_menu_item_ex("Draw Only Changes", &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.idle_rendering, .keeps_open = true})) {
-                editor->settings.idle_rendering = !editor->settings.idle_rendering;
-                engine_idle_rendering_set(editor->settings.idle_rendering);
-            }
+        ui_separator(0);
+        look_menus_build(editor);
+        if (!editor->is_embedded && ui_menu_item_ex("Draw Only Changes", &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.idle_rendering, .keeps_open = true})) {
+            editor->settings.idle_rendering = !editor->settings.idle_rendering;
+            engine_idle_rendering_set(editor->settings.idle_rendering);
         }
         ui_submenu_end();
     }
@@ -858,7 +892,7 @@ static void start_screen_build(EDITOR* editor) {
     UI_BOX* screen = ui_column_begin("start");
     screen->size[UI_AXIS_X] = screen->size[UI_AXIS_Y] = UI_GROW(1);
     screen->layout.main_align = screen->layout.cross_align = UI_ALIGN_CENTER;
-    ui_label("Ywmaa Editor")->style.font_size = 28.0f;
+    ui_label("Ywmaa Editor")->style.font_size = editor_sizes()->font_size_heading * 1.75f;
     if (editor->message[0]) ui_label(editor->message);
     if (editor->is_embedded) {
         ui_label("Start the game with --project=<folder>.");
@@ -928,14 +962,12 @@ static void shortcuts_update(EDITOR* editor) {
     editor->shortcut_shift = false;
 }
 
-f32 editor_game_panel_width(void) {
-    const f32 width = ui_box_root()->rect.w * 0.4f;
-    return width > 420.0f ? width : 420.0f;
+f32 editor_game_panel_width(const EDITOR* editor) {
+    const f32 width = ui_box_root()->rect.w * 0.4f, least = YMAX(420.0f, editor->theme.font_size * 32.0f);
+    return YMAX(width, least);
 }
 
-void editor_build(EDITOR* editor) {
-    if (!editor || !ui_host_plugin_get("ywmaa_ui")) return;
-    if (!editor->is_theme_set) theme_apply(editor);
+static void parts_build(EDITOR* editor) {
     dialog_answer_take(editor);
     editor_selection_prune(editor);
     editor_assets_update(editor);
@@ -953,12 +985,14 @@ void editor_build(EDITOR* editor) {
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->size[UI_AXIS_Y] = UI_GROW(1);
     if (editor->is_embedded) {
-        panel->size[UI_AXIS_X] = UI_FIXED(editor_game_panel_width());
+        panel->size[UI_AXIS_X] = UI_FIXED(editor_game_panel_width(editor));
     } else {
         panel->size[UI_AXIS_X] = UI_GROW(1);
     }
     panel->style.corner_radius = panel->style.border_width = 0.0f;
-    panel->layout.padding = UI_EDGES_ALL(4);
+    panel->style.background = editor->backdrop;
+    panel->layout.padding = UI_EDGES_ALL(editor->theme.gap_small);
+    panel->layout.gap = editor->theme.gap_small;
     UI_BOX* top = ui_row_begin("top");
     top->size[UI_AXIS_X] = UI_GROW(1);
     top->layout.cross_align = UI_ALIGN_CENTER;
@@ -1009,7 +1043,16 @@ void editor_build(EDITOR* editor) {
     if (editor->has_project && !ui_wants_keyboard()) editor_project_save(editor);
     if (editor->has_project && !input_is_button_pressed(BUTTON_LEFT)) layout_save(editor);
     if (editor->has_project && editor->viewport.drag_ended) view_save(editor);
+}
+
+void editor_build(EDITOR* editor) {
+    if (!editor || !ui_host_plugin_get("ywmaa_ui")) return;
+    theme_update(editor);
+    ui_theme_push(&editor->theme);
+    parts_build(editor);
+    ui_theme_pop();
     settings_save_changes(editor);
 }
+
 //END Building
 #endif  // YUI_YWMAA

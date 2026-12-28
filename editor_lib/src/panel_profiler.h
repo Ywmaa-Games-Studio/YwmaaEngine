@@ -9,6 +9,7 @@ typedef struct PANEL_PROFILER_STATE {
     b8 open;
     b8 paused;
     THREAD_PROFILER_SNAPSHOT snapshot;
+    char machine[256], frames[256];  // the texts above the timeline. While it is paused, they stay, too
     f32 plot_scratch[THREAD_PROFILER_HISTORY_FRAMES];
 } PANEL_PROFILER_STATE;
 

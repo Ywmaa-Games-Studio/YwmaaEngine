@@ -472,24 +472,16 @@ typedef enum E_RESET {
 
 static void reset_button_build(EDITOR* editor, const PROP_PATH* path, const char* display_name, E_RESET reset) {
     const b8 is_revert = reset == RESET_REVERT;
-    if (ui_button(UI_ICON_ROTATE_CCW "##reset")) {
-        if (is_revert) revert_top_property(editor, path->comp_id, path->top_prop_name);
-        else reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
-    }
-    // Lower than a row with a checkbox, so that the rows below don't move when it appears.
-    UI_BOX* button = ui_last_box();
-    if (button) {
-        button->size[UI_AXIS_Y] = UI_FIXED(ui_theme_get()->font_size + 6.0f);
-        button->layout.padding.top = button->layout.padding.bottom = 0.0f;
-        if (is_revert) button->style.text_color = ui_theme_get()->accent;
-    }
     char text[VFS_PATH_MAX + 32] = "Reset to default";
     if (is_revert) {
         const char* from = scene_instance_path(editor->scene_tree, editor->scene_root, editor->selection.entities[0]);
         snprintf(text, sizeof(text), "Revert to %s", from ? from : "the other scene");
     }
-    ui_tooltip(text);
-    ui_accessible_name(text);
+    if (editor_icon_button("##reset", UI_ICON_ROTATE_CCW, text)) {
+        if (is_revert) revert_top_property(editor, path->comp_id, path->top_prop_name);
+        else reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
+    }
+    if (is_revert) ui_last_box()->style.text_color = ui_theme_get()->accent;
 }
 
 static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset);
@@ -645,7 +637,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             const f32 step = prop_step_f32(prop, 0.1f);
             UI_BOX* row = ui_row_begin("##vec");
             row->size[UI_AXIS_X] = UI_GROW(1);
-            row->layout.gap = 4.0f;
+            row->layout.gap = editor_sizes()->gap_small;
             row->layout.cross_align = UI_ALIGN_CENTER;
             for (u32 a = 0; a < count; ++a) {
                 b8 axis_mixed = false;
@@ -691,7 +683,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
             b8 any_changed = false;
             UI_BOX* row = ui_row_begin("##quat");
             row->size[UI_AXIS_X] = UI_GROW(1);
-            row->layout.gap = 4.0f;
+            row->layout.gap = editor_sizes()->gap_small;
             row->layout.cross_align = UI_ALIGN_CENTER;
             for (u32 a = 0; a < 3u; ++a) {
                 ui_push_id_u64(a);
@@ -730,12 +722,12 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                 UI_SIGNAL sig = ui_box_signal(swatch);
                 swatch->role = UI_ROLE_BUTTON;
                 swatch->aria_label = label;
-                swatch->size[UI_AXIS_X] = UI_FIXED(40.0f);
-                swatch->size[UI_AXIS_Y] = UI_FIXED(22.0f);
+                swatch->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->control_height * 1.75f);
+                swatch->size[UI_AXIS_Y] = UI_FIXED(editor_sizes()->control_height);
                 swatch->style.background = col;
                 swatch->style.border_color = sig.hovered ? theme->accent : theme->input_border;
                 swatch->style.border_width = sig.hovered ? 2.0f : 1.0f;
-                swatch->style.corner_radius = 4.0f;
+                swatch->style.corner_radius = theme->corner_radius;
                 if (!readonly && sig.clicked) {
                     state->color_open = true;
                     state->color_comp = path->comp_id;
@@ -847,14 +839,16 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
 
         case YPROPERTY_TYPE_FLAGS: {
             if (!prop->value_count || !prop->values) break;
-            // Many, such as 32 layers, are small numbers in rows of 8.
+            // Many, such as 32 layers, are small numbers in rows of 8, or of 4 where a finger needs more room.
+            const UI_THEME* sizes = editor_sizes();
             const b8 is_grid = prop->value_count > 12;
+            const u32 column_count = sizes->control_height > 32.0f ? 4 : 8;
             UI_SIZE columns[8];
             for (u32 i = 0; i < 8; ++i) columns[i] = UI_GROW(1);
-            UI_BOX* wrap = is_grid ? ui_grid_begin("##flags", columns, 8) : ui_row_begin("##flags");
+            UI_BOX* wrap = is_grid ? ui_grid_begin("##flags", columns, column_count) : ui_row_begin("##flags");
             wrap->size[UI_AXIS_X] = UI_GROW(1);
             wrap->layout.wrap = !is_grid;
-            wrap->layout.gap = is_grid ? 2.0f : 6.0f;
+            wrap->layout.gap = is_grid ? sizes->gap_small * 0.5f : sizes->gap;
             for (u32 i = 0; i < prop->value_count; ++i) {
                 const i64 bit = prop->values[i].value;
                 const b8 first_set = (yproperty_number_get(prop, first_val) & bit) != 0;
@@ -875,12 +869,13 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
                     val = changed ? !first_set : first_set;
                     UI_BOX* cell = ui_last_box();
                     cell->size[UI_AXIS_X] = UI_GROW(1);
-                    cell->size[UI_AXIS_Y] = UI_FIXED(24.0f);
+                    cell->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
                     cell->layout.padding = (UI_EDGES){0};
-                    cell->style.font_size = theme->font_size * 0.7f;
+                    cell->style.font_size = sizes->font_size_small;
                     if (first_set && !bit_mixed) {
                         cell->style.background = ui_selected_background();
                         cell->style.border_color = theme->accent;
+                        cell->style.text_color = theme->button_text;
                     }
                     char name[128];
                     snprintf(name, sizeof(name), "%s %s: %s", label, text, bit_mixed ? "mixed" : first_set ? "on" : "off");
@@ -914,7 +909,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
     if (is_container && prop == path->top_prop && reset != RESET_NONE && !readonly) {
         UI_BOX* whole = ui_row_begin("##container_row");
         whole->size[UI_AXIS_X] = UI_GROW(1);
-        whole->layout.gap = 6.0f;
+        whole->layout.gap = editor_sizes()->gap;
         UI_BOX* content = ui_column_begin("##container");
         content->size[UI_AXIS_X] = UI_GROW(1);
         draw_property_recursive(editor, path, prop, display_name, RESET_NONE);
@@ -995,7 +990,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 content->size[UI_AXIS_X] = UI_GROW(1);
                 draw_property_recursive(editor, &elem_path, prop->element, idx_label, RESET_NONE);
                 ui_column_end();
-                if (!readonly && ui_button(UI_ICON_X "##rm")) remove_idx = (i32)i;
+                if (!readonly && editor_icon_button("##rm", UI_ICON_X, "Remove")) remove_idx = (i32)i;
                 ui_row_end();
                 ui_pop_id();
             }
@@ -1055,21 +1050,25 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
         return;
     }
 
-    // Standard single-row property: label | editor | optional reset button.
-    UI_BOX* row = ui_row_begin("##prop_row");
+    // Standard property: label | editor | optional reset button. On a narrow pane the label is above.
+    const b8 is_above = state->is_narrow && prop->type != YPROPERTY_TYPE_BOOL;
+    UI_BOX* row = is_above ? ui_column_begin("##prop_rows") : ui_row_begin("##prop_row");
     row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.cross_align = UI_ALIGN_CENTER;
-    row->layout.gap = 6.0f;
+    row->layout.cross_align = is_above ? UI_ALIGN_START : UI_ALIGN_CENTER;
+    row->layout.gap = is_above ? 0.0f : editor_sizes()->gap;
 
-    UI_BOX* name_box = ui_label(display_name);
+    UI_BOX* name_box = is_above ? editor_row_name(display_name, theme->text) : editor_name_label(display_name);
     if (name_box) {
-        name_box->size[UI_AXIS_X] = UI_FIXED(104.0f);
-        name_box->style.font_size = 13.0f;
-        name_box->style.text_max_lines = 1;
         name_box->style.text_color = reset == RESET_REVERT ? theme->accent : readonly ? theme->text_muted : theme->text;
         if (prop->tooltip) ui_tooltip(prop->tooltip);
     }
 
+    if (is_above) {
+        UI_BOX* line = ui_row_begin("##prop_line");
+        line->size[UI_AXIS_X] = UI_GROW(1);
+        line->layout.cross_align = UI_ALIGN_CENTER;
+        line->layout.gap = editor_sizes()->gap;
+    }
     UI_BOX* editor_col = ui_column_begin("##prop_val");
     editor_col->size[UI_AXIS_X] = UI_GROW(1);
     draw_scalar_value(editor, path, prop, first_val, is_mixed, readonly);
@@ -1081,11 +1080,12 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
         // Reserve reset-button width so X/Y/Z fields align vertically across rows.
         UI_BOX* sp = ui_box_make("##reset_sp", 0);
         if (sp) {
-            sp->size[UI_AXIS_X] = UI_FIXED(theme->padding * 2.0f + theme->font_size);
+            sp->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->icon_button_size);
             sp->size[UI_AXIS_Y] = UI_FIXED(1.0f);
         }
     }
     ui_row_end();
+    if (is_above) ui_column_end();
 }
 //END Type editors
 
@@ -1118,12 +1118,9 @@ static void material_row_build(EDITOR* editor, yname slot, const char* name, b8 
     UI_BOX* row = ui_row_begin("##material_row");
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.cross_align = UI_ALIGN_CENTER;
-    row->layout.gap = 6.0f;
-    UI_BOX* label = ui_label(name);
-    label->size[UI_AXIS_X] = UI_FIXED(96.0f);
-    label->style.font_size = 13.0f;
-    label->style.text_max_lines = 1;
-    if (is_missing) label->style.text_color = ui_theme_get()->text_muted;
+    row->layout.gap = editor_sizes()->gap;
+    UI_BOX* label = editor_name_label(name);
+    if (is_missing) editor_muted(label);
     ui_tooltip(is_missing ? "The model has no material with this name anymore" : name);
     const ASSET_SLOT field = {.key = "##material", .label = name, .type = ASSET_TYPE_MATERIAL, .none = "(As in the Model)", .is_mixed = is_mixed,
                               .shown_on = selection->count == 1 ? selection->entities[0] : ENTITY_HANDLE_INVALID, .shown_slot = slot};
@@ -1178,10 +1175,8 @@ static b8 materials_build(EDITOR* editor) {
     }
     ui_column_end();
     if (override != SCENE_OVERRIDE_NONE) {
-        reverts = ui_button(UI_ICON_ROTATE_CCW "##materials_revert");
+        reverts = editor_icon_button("##materials_revert", UI_ICON_ROTATE_CCW, "Revert the materials of its parts");
         ui_last_box()->style.text_color = ui_theme_get()->accent;
-        ui_tooltip("Revert the materials of its parts");
-        ui_accessible_name("Revert the materials of its parts");
     }
     ui_row_end();
     return reverts;
@@ -1195,11 +1190,11 @@ void panel_inspector_build(EDITOR* editor) {
         return;
     }
     if (!tree) {
-        ui_label("No scene is open.")->style.text_color = ui_theme_get()->text_muted;
+        editor_muted(ui_label("No scene is open."));
         return;
     }
     if (editor->selection.count == 0u) {
-        ui_label("Select an entity or an asset.")->style.text_color = ui_theme_get()->text_muted;
+        editor_muted(ui_label("Select an entity or an asset."));
         return;
     }
 
@@ -1221,9 +1216,14 @@ void panel_inspector_build(EDITOR* editor) {
     state->text_edit_seen = false;
     YWORLD* world = tree->world;
     const UI_THEME* theme = ui_theme_get();
+    const UI_THEME* sizes = editor_sizes();
+    const f32 gap = sizes->gap_small;
 
     UI_BOX* scroll = ui_scroll_begin("inspector", 0.0f);
     scroll->size[UI_AXIS_X] = UI_GROW(1);
+    // Whether a name, three numbers such as "-12.5" and the button behind them fit beside each other.
+    const f32 numbers = 3.0f * (sizes->font_size * 2.7f + (gap + sizes->control_padding.x) * 2.0f);
+    state->is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < sizes->font_size * 8.0f + numbers + sizes->gap * 2.0f + sizes->icon_button_size + gap * 2.0f;
 
     // Selection header.
     char header[160];
@@ -1234,7 +1234,7 @@ void panel_inspector_build(EDITOR* editor) {
     } else {
         string_format(header, "%u entities selected", editor->selection.count);
     }
-    ui_label(header)->style.font_size = 15.0f;
+    ui_heading(header);
     const b8 is_one = editor->owns_scene && editor->selection.count == 1u;
     const ENTITY_HANDLE instance_root = is_one ? scene_instance_root(tree, editor->scene_root, editor->selection.entities[0]) : ENTITY_HANDLE_INVALID;
     const b8 is_instance = entity_handle_is_valid(instance_root);
@@ -1244,24 +1244,19 @@ void panel_inspector_build(EDITOR* editor) {
         UI_BOX* origin = ui_row_begin("##origin");
         origin->size[UI_AXIS_X] = UI_GROW(1);
         origin->layout.cross_align = UI_ALIGN_CENTER;
-        origin->layout.gap = 4.0f;
+        origin->layout.gap = gap;
         char text[VFS_PATH_MAX + 16];
         snprintf(text, sizeof(text), UI_ICON_PACKAGE " %s", strncmp(from, "res://", 6) == 0 ? from + 6 : from);
         UI_BOX* label = ui_label(text);
         label->size[UI_AXIS_X] = UI_GROW(1);
         label->style.text_max_lines = 1;
-        label->style.font_size = 13.0f;
         label->style.text_color = theme->text_muted;
         ui_tooltip("The scene that this entity comes from. What is different here has another color.");
         const u64 length = strlen(from), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
         if (length > ending && strcmp(from + length - ending, EDITOR_SCENE_ENDING) == 0) {
-            if (ui_button(UI_ICON_FOLDER_OPEN "##origin_open")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, from);
-            ui_tooltip("Open its scene");
-            ui_accessible_name("Open its scene");
+            if (editor_icon_button("##origin_open", UI_ICON_FOLDER_OPEN, "Open its scene")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, from);
         }
-        if (ui_button(UI_ICON_ROTATE_CCW "##origin_revert")) pending_revert_all = true;
-        ui_tooltip("Revert everything in it, also added and removed entities");
-        ui_accessible_name("Revert everything in it");
+        if (editor_icon_button("##origin_revert", UI_ICON_ROTATE_CCW, "Revert everything in it, also added and removed entities")) pending_revert_all = true;
         ui_row_end();
     }
     ui_separator(0);
@@ -1291,16 +1286,14 @@ void panel_inspector_build(EDITOR* editor) {
                 UI_BOX* gone = ui_row_begin("##comp_removed");
                 gone->size[UI_AXIS_X] = UI_GROW(1);
                 gone->layout.cross_align = UI_ALIGN_CENTER;
-                gone->layout.padding = (UI_EDGES){12.0f, 0.0f, 6.0f, 0.0f};
+                gone->layout.padding = (UI_EDGES){gap * 3.0f, 0.0f, gap, 0.0f};
                 char text[128];
                 snprintf(text, sizeof(text), "%.100s (removed here)", desc->name);
                 UI_BOX* label = ui_label(text);
                 label->size[UI_AXIS_X] = UI_GROW(1);
                 label->style.text_color = theme->accent;
-                if (ui_button(UI_ICON_ROTATE_CCW "##comp_restore")) pending_revert = cid;
+                if (editor_icon_button("##comp_restore", UI_ICON_ROTATE_CCW, "Bring the component back")) pending_revert = cid;
                 ui_last_box()->style.text_color = theme->accent;
-                ui_tooltip("Bring the component back");
-                ui_accessible_name("Bring the component back");
                 ui_row_end();
                 ui_pop_id();
             }
@@ -1312,18 +1305,18 @@ void panel_inspector_build(EDITOR* editor) {
         ui_push_id_u64(cid);
         UI_BOX* card = ui_column_begin("##comp_card");
         card->size[UI_AXIS_X] = UI_GROW(1);
-        card->layout.gap = 4.0f;
-        card->layout.padding = (UI_EDGES){6.0f, 4.0f, 6.0f, 6.0f};
-        card->style.background = theme->button;
+        card->layout.gap = gap;
+        card->layout.padding = UI_EDGES_ALL(gap);
+        card->style.background = editor_card_color();
         card->style.border_color = theme->panel_border;
-        card->style.border_width = 1.0f;
-        card->style.corner_radius = theme->corner_radius * 0.75f;
+        card->style.border_width = theme->border_width;
+        card->style.corner_radius = theme->corner_radius;
 
         b8* open = fold_open_ptr(state, hash_combine_u64(0xC0000000ULL, cid), true);
         UI_BOX* hdr = ui_row_begin("##comp_hdr");
         hdr->size[UI_AXIS_X] = UI_GROW(1);
         hdr->layout.cross_align = UI_ALIGN_CENTER;
-        hdr->layout.gap = 4.0f;
+        hdr->layout.gap = gap;
         char fold_label[128];
         snprintf(fold_label, sizeof(fold_label), "%s %.80s%s", *open ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, desc->name, override == SCENE_OVERRIDE_ADDED ? " (added here)" : "");
         if (ui_button_key("##comp_toggle", fold_label)) *open = !*open;
@@ -1331,38 +1324,33 @@ void panel_inspector_build(EDITOR* editor) {
         if (toggle_btn) {
             toggle_btn->size[UI_AXIS_X] = UI_GROW(1);
             toggle_btn->style.text_align = UI_TEXT_ALIGN_START;
+            toggle_btn->style.text_max_lines = 1;
             toggle_btn->style.border_width = 0.0f;
             toggle_btn->style.background = (Color){{{0, 0, 0, 0}}};
-            toggle_btn->style.font_size = 14.0f;
             if (override != SCENE_OVERRIDE_NONE) toggle_btn->style.text_color = theme->accent;
         }
         if (desc->description) ui_tooltip(desc->description);
         if (!is_detached) {
-            if (ui_button(UI_ICON_CIRCLE_HELP "##help_comp")) panel_help_component_open(editor, cid);
             char what[128];
             snprintf(what, sizeof(what), "Help about %.100s", desc->name);
-            ui_tooltip(what);
-            ui_accessible_name(what);
+            if (editor_icon_button("##help_comp", UI_ICON_CIRCLE_HELP, what)) panel_help_component_open(editor, cid);
+            editor_quiet_style(ui_last_box());
         }
         if (override == SCENE_OVERRIDE_CHANGED) {
-            if (ui_button(UI_ICON_ROTATE_CCW "##revert_comp")) pending_revert = cid;
+            if (editor_icon_button("##revert_comp", UI_ICON_ROTATE_CCW, "Revert the whole component")) pending_revert = cid;
             ui_last_box()->style.text_color = theme->accent;
-            ui_tooltip("Revert the whole component");
-            ui_accessible_name("Revert the whole component");
+            editor_quiet_style(ui_last_box());
         }
-        if (ui_button(UI_ICON_TRASH_2 "##rm_comp")) pending_remove = cid;
-        ui_tooltip("Remove component");
-        ui_accessible_name("Remove component");
+        if (editor_icon_button("##rm_comp", UI_ICON_TRASH_2, "Remove component")) pending_remove = cid;
+        editor_quiet_style(ui_last_box());
         ui_row_end();
 
         if (*open) {
             UI_BOX* body = ui_column_begin("##comp_body");
             body->size[UI_AXIS_X] = UI_GROW(1);
-            body->layout.gap = 4.0f;
+            body->layout.gap = gap;
             if (is_detached) {
-                UI_BOX* note = ui_paragraph("The game library doesn't have this type anymore. Its values stay until you remove it.");
-                note->style.text_color = theme->text_muted;
-                note->style.font_size = 13.0f;
+                editor_muted(ui_paragraph("The game library doesn't have this type anymore. Its values stay until you remove it."));
             }
             if (desc->size == 0) {
                 ui_label("(Tag)")->style.text_color = theme->text_muted;
@@ -1402,9 +1390,7 @@ void panel_inspector_build(EDITOR* editor) {
         if (unknown.count) {
             char text[sizeof(unknown.text) + 96];
             snprintf(text, sizeof(text), "Kept for a library that isn't loaded: %s", unknown.text);
-            UI_BOX* note = ui_paragraph(text);
-            note->style.text_color = theme->text_muted;
-            note->style.font_size = 13.0f;
+            editor_muted(ui_paragraph(text));
         }
     }
 

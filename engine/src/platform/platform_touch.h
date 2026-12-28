@@ -16,3 +16,8 @@ void platform_touch_cancelled(u32 id);
 /** @brief A pen touches the screen: fingers, or the palm, don't move the mouse until it lifts. */
 void platform_touch_mouse_take(b8 taken);
 b8 platform_touch_mouse_is_taken(void);
+/**
+ * @brief Whether people mostly use this device with their fingers: phones and tablets, browsers on them, and headsets, whose
+ * controllers point less exactly than a mouse. Not a PC that has a touch screen, too. It never changes while the program runs.
+ */
+YAPI b8 platform_touch_is_main(void);

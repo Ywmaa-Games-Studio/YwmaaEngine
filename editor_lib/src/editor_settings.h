@@ -10,13 +10,25 @@ typedef enum E_EDITOR_THEME {
     EDITOR_THEME_SYSTEM = 0,
     EDITOR_THEME_LIGHT,
     EDITOR_THEME_DARK,
+    EDITOR_THEME_YWMAA,    // in the colors of the logo
+    EDITOR_THEME_UNREAL,   // as Unreal 5
+    EDITOR_THEME_BLENDER,  // as Blender
     EDITOR_THEME_COUNT
 } E_EDITOR_THEME;
 
-/** @brief user://editor.cfg: the same for all projects. */
+/** @brief How large everything is, see editor_theme.h. */
+typedef enum E_EDITOR_DENSITY {
+    EDITOR_DENSITY_AUTO = 0,
+    EDITOR_DENSITY_COMPACT,
+    EDITOR_DENSITY_TOUCH,
+    EDITOR_DENSITY_COUNT
+} E_EDITOR_DENSITY;
+
+/** @brief user://editor.cfg: the same for all projects. Inside a game that is the game's folder, so each has its own. */
 typedef struct EDITOR_SETTINGS {
     char last_project[VFS_PATH_MAX];
     E_EDITOR_THEME theme;
+    E_EDITOR_DENSITY density;
     /** @brief Draws only when something changes. */
     b8 idle_rendering;
 } EDITOR_SETTINGS;

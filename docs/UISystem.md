@@ -69,7 +69,8 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Dear ImGui plugin | `imgui_ui/` |
 | Texts in several languages (in the engine, and in the UI's library) | `engine/src/core/language*.{h,c}`, `assets/languages/`, `engine/tools/language_tool.c` |
 | Unit tests | `test/src/ui/` |
-| Picture tests: the screens; comparing them | `test/ui_pictures/screens.c`; `main.zig` |
+| Picture tests: the screens; drawing them; comparing them | `test/ui_pictures/screens.c`; `painter.{h,c}`; `main.zig` |
+| Picture tests of the editor | `test/editor_pictures/screens.c` |
 
 ## 3. Architecture
 
@@ -435,11 +436,14 @@ ui_theme_set(&theme);  // or ui_theme_push for a part
 - **0** means that each widget has a size of its own, as before there were densities. A program that chooses nothing looks as it did. Single sizes can be changed after `ui_theme_density_set`; the testbed sets only `control_height` to 44.
 - **The program chooses.** The UI never changes the density, also not when a finger touches the screen: what is pressed would jump away under it.
 - **Several at once:** two windows, or a panel in the world and one on the screen, can have different ones, through `ui_theme_push`.
-- **At least 44 units high in Touch** is everything that is pressed, with two exceptions: edges that are dragged (splitters, columns, windows) catch 24 units and look thin, and links in a text are as high as their line. `touch_sizes_check` in `test/ui_pictures/screens.c` fails if a widget is lower.
+- **At least 44 units high in Touch** is everything that is pressed, with two exceptions: edges that are dragged (splitters, columns, windows) catch 24 units and look thin, and links in a text are as high as their line. `touch_sizes_check` in `test/ui_pictures/painter.c` fails if a widget is lower.
 - **Widgets of your own** take their sizes from `ui_theme_get()` instead of numbers, and work without a density if 0 has a replacement.
+- **The editor** has its own theme and density (View > Density: Automatic, Compact, Touch), also inside a game, which keeps its own. Automatic asks `platform_touch_is_main()` once: Touch on phones, tablets and headsets, and in browsers whose main pointer is a finger. Another program can do the same.
 - **What stays the same in both:** scrollbars are 8 wide, because fingers scroll the content. The node graph has its own sizes, because it zooms.
 - **HTML** has the same sizes, with one difference: the browser draws the thumb of a slider in its own size. What takes the press is 44 high there too.
 - **To see both:** the Density window in the testbed (Settings > General > Windows) shows them beside each other, and changes the whole program.
+
+**Chosen rows and buttons:** `theme.selected` is their background. With an alpha of 0, as in the default themes, it is made from `accent`.
 
 ### Small screens and fingers
 
@@ -884,6 +888,7 @@ Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` no
 zig build test -Dui=ywmaa,imgui      # also the UI's tests without the engine
 zig build test-ui                    # only those, which is much faster
 zig build ui-pictures                # only the picture tests, which are part of both above
+zig build editor-pictures            # those of the editor, which are part of `test`
 zig build language                   # only checks the language files, which is part of `test` too
 zig build ui-window                  # a panel without a GPU, runs until it is closed
 zig build test install -Dui=none
@@ -894,7 +899,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 ./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
 ```
 
-**Picture tests:** `test/ui_pictures` draws 34 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
+**Picture tests:** `test/ui_pictures` draws 60 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
 - **If one fails:** `zig-out/ui-pictures/<name>-difference.png` has the saved picture, the new one, and what differs in red.
 - **After a wanted change:** look at those pictures, then save the new ones and commit them. The tests themselves never save anything.
 
@@ -903,6 +908,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
   zig build ui-pictures -- --update menu text    # only these
   ```
 - **A new widget or look** gets a screen in `screens.c`: a function that builds it, if needed one that points, clicks and types, and a line in the list. Everything it changes belongs in `STATE`. Each screen is drawn twice in different orders and has to look the same.
+- **The editor's panes** have the same tests in `test/editor_pictures`, with `zig build editor-pictures`. Its real code runs there with a small project in `.zig-cache/editor_pictures`, in four processes at once because the engine is a debug build. What differs on every computer or in every run, such as folders, log lines and times, is replaced by fixed texts.
 - **Not covered:** the GPU. The painter doesn't run `uibox_shader.wgsl`, so blending, uploads and the shader itself still need a look at the testbed on Vulkan and WebGPU. `paint.c` compares the painter with a copy of the shader's formulas, so change that copy with the shader. `zig build pictures` draws the scene with the UI off. HTML isn't covered either.
 
 In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible, and look in the log whether they really ran: they don't while a text field has the keyboard.

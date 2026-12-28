@@ -230,16 +230,16 @@ void editor_play_tools_build(EDITOR* editor) {
         static const char* const states[] = {"", "Waits for the library", "Playing", "Stopping"};
         ui_label(states[editor->play.state])->style.text_color = ui_theme_get()->accent;
     }
-    if (ui_button(is_running ? UI_ICON_REFRESH_CW "##play" : UI_ICON_PLAY "##play")) editor_request(editor, EDITOR_REQUEST_PLAY, 0);
+    const b8 plays = editor_icon_button("play", is_running ? UI_ICON_REFRESH_CW : UI_ICON_PLAY, is_running ? "Play again from the start (F5)" : "Play the project from its entry scene (F5). The open scene is saved first.");
+    if (plays) editor_request(editor, EDITOR_REQUEST_PLAY, 0);
     ui_accessible_name(is_running ? "Play Again" : "Play");
-    ui_tooltip(is_running ? "Play again from the start (F5)" : "Play the project from its entry scene (F5). The open scene is saved first.");
-    if (ui_button(UI_ICON_CLAPPERBOARD "##play_scene")) editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
+    if (editor_icon_button("play_scene", UI_ICON_CLAPPERBOARD, "Play the open scene (F6). It is saved first.")) editor_request(editor, EDITOR_REQUEST_PLAY_SCENE, 0);
     ui_accessible_name("Play Current Scene");
-    ui_tooltip("Play the open scene (F6). It is saved first.");
+
     // Always there, so that the others don't move.
-    if (ui_button(UI_ICON_SQUARE "##stop")) editor_play_stop(editor);
+    if (editor_icon_button("stop", UI_ICON_SQUARE, editor->play.state == EDITOR_PLAY_STOPS ? "End it at once (Shift+F5)" : "Stop the game (Shift+F5)")) editor_play_stop(editor);
     if (!is_running) ui_last_box()->style.text_color = ui_theme_get()->text_muted;
     ui_accessible_name("Stop");
-    ui_tooltip(editor->play.state == EDITOR_PLAY_STOPS ? "End it at once (Shift+F5)" : "Stop the game (Shift+F5)");
+
 }
 #endif  // YUI_YWMAA

@@ -3,8 +3,11 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
-#include <editor_settings.h>
+#include <core/logger.h>
+#include <editor_theme.h>
 #include <io/filesystem.h>
+#include <math.h>
+#include <platform/platform_touch.h>
 #include <string.h>
 
 #define FOLDER ".zig-cache/editor_test"
@@ -21,10 +24,64 @@ static u8 editor_settings_are_kept(void) {
     EDITOR_SETTINGS loaded;
     editor_settings_load(path, &loaded);
     expect_to_be_true(!loaded.idle_rendering && loaded.theme == EDITOR_THEME_LIGHT && strcmp(loaded.last_project, settings.last_project) == 0);
+    for (u32 theme = 0; theme < EDITOR_THEME_COUNT; ++theme) {
+        for (u32 density = 0; density < EDITOR_DENSITY_COUNT; ++density) {
+            settings.theme = (E_EDITOR_THEME)theme;
+            settings.density = (E_EDITOR_DENSITY)density;
+            expect_to_be_true(editor_settings_save(path, &settings));
+            editor_settings_load(path, &loaded);
+            expect_to_be_true(loaded.theme == settings.theme && loaded.density == settings.density);
+        }
+    }
     // Broken: the defaults.
     expect_to_be_true(filesystem_write_file(path, "{{{", 3));
     editor_settings_load(path, &loaded);
-    expect_to_be_true(loaded.idle_rendering && !loaded.last_project[0]);
+    expect_to_be_true(loaded.idle_rendering && !loaded.last_project[0] && loaded.density == EDITOR_DENSITY_AUTO);
+    return true;
+}
+
+static f32 brightness(Color color, Color behind) {
+    const f32 weights[3] = {0.2126f, 0.7152f, 0.0722f};
+    f32 sum = 0.0f;
+    for (u32 i = 0; i < 3; ++i) {
+        const f32 value = color.elements[i] * color.a + behind.elements[i] * (1.0f - color.a);
+        sum += weights[i] * (value <= 0.04045f ? value / 12.92f : powf((value + 0.055f) / 1.055f, 2.4f));
+    }
+    return sum;
+}
+
+// As in WCAG 2: 4.5 is what text needs, and 3 is enough for large text and icons.
+static f32 contrast(Color color, Color behind) {
+    const f32 a = brightness(color, behind), b = brightness(behind, behind);
+    return a > b ? (a + 0.05f) / (b + 0.05f) : (b + 0.05f) / (a + 0.05f);
+}
+
+static u8 editor_themes_can_be_read(void) {
+    for (u32 look = 0; look < EDITOR_THEME_COUNT; ++look) {
+        for (u32 is_light = 0; is_light < 2; ++is_light) {
+            const UI_THEME theme = editor_theme_get((E_EDITOR_THEME)look, is_light, UI_DENSITY_COMPACT);
+            const Color backdrop = editor_theme_backdrop((E_EDITOR_THEME)look, is_light);
+            const struct { const char* what; Color color, behind; f32 least; } pairs[] = {
+                {"text", theme.text, theme.panel_background, 4.5f}, {"text on the backdrop", theme.text, backdrop, 4.5f}, {"text in fields", theme.text, theme.input, 4.5f},
+                {"muted text", theme.text_muted, theme.panel_background, 4.5f}, {"links", theme.accent, theme.panel_background, 4.5f}, {"buttons", theme.button_text, theme.button, 4.5f},
+                {"chosen rows", theme.button_text, theme.selected, 4.5f}, {"menus", theme.text, theme.tooltip_bg, 4.5f}, {"checks", theme.checkbox_check, theme.input, 3.0f}};
+            for (u32 i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+                const f32 found = contrast(pairs[i].color, pairs[i].behind);
+                if (found < pairs[i].least) PRINT_ERROR("Theme %u: %s have a contrast of only %.2f.", look, pairs[i].what, found);
+                expect_to_be_true(found >= pairs[i].least);
+            }
+        }
+    }
+    return true;
+}
+
+static u8 editor_densities_have_their_sizes(void) {
+    expect_should_be(UI_DENSITY_COMPACT, editor_density_get(EDITOR_DENSITY_COMPACT));
+    expect_should_be(UI_DENSITY_TOUCH, editor_density_get(EDITOR_DENSITY_TOUCH));
+    expect_should_be(platform_touch_is_main() ? UI_DENSITY_TOUCH : UI_DENSITY_COMPACT, editor_density_get(EDITOR_DENSITY_AUTO));
+    const UI_THEME compact = editor_theme_get(EDITOR_THEME_DARK, false, UI_DENSITY_COMPACT), touch = editor_theme_get(EDITOR_THEME_DARK, false, UI_DENSITY_TOUCH);
+    expect_to_be_true(touch.control_height >= 44.0f && touch.icon_button_size >= 44.0f && touch.font_size >= 16.0f);
+    expect_to_be_true(compact.control_height < 30.0f && compact.font_size_small >= 11.0f);
     return true;
 }
 
@@ -47,6 +104,8 @@ static u8 editor_layouts_are_kept(void) {
 
 void editor_settings_register_tests(void) {
     test_manager_register_test(editor_settings_are_kept, "The editor's settings are saved and loaded");
+    test_manager_register_test(editor_themes_can_be_read, "The editor's themes have enough contrast");
+    test_manager_register_test(editor_densities_have_their_sizes, "The editor's densities have the sizes for a mouse and for fingers");
     test_manager_register_test(editor_layouts_are_kept, "The editor's layouts are saved with the project");
 }
 #endif  // YUI_YWMAA

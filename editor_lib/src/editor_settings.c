@@ -9,7 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char* const theme_names[EDITOR_THEME_COUNT] = {"system", "light", "dark"};
+static const char* const theme_names[EDITOR_THEME_COUNT] = {"system", "light", "dark", "ywmaa", "unreal", "blender"};
+static const char* const density_names[EDITOR_DENSITY_COUNT] = {"auto", "compact", "touch"};
 
 // A file that is broken counts as missing: nothing in it is worth stopping for.
 static YTEXT* file_load(const char* path) {
@@ -30,6 +31,8 @@ void editor_settings_load(const char* path, EDITOR_SETTINGS* out_settings) {
     out_settings->idle_rendering = ytext_get_b8(root, "idle_rendering", true);
     const char* theme = ytext_get_string(root, "theme", "");
     for (u32 i = 0; i < EDITOR_THEME_COUNT; ++i) if (strings_equal(theme, theme_names[i])) out_settings->theme = (E_EDITOR_THEME)i;
+    const char* density = ytext_get_string(root, "density", "");
+    for (u32 i = 0; i < EDITOR_DENSITY_COUNT; ++i) if (strings_equal(density, density_names[i])) out_settings->density = (E_EDITOR_DENSITY)i;
     ytext_destroy(text);
 }
 
@@ -39,6 +42,7 @@ b8 editor_settings_save(const char* path, const EDITOR_SETTINGS* settings) {
     ytext_set_string(text, root, "last_project", settings->last_project);
     ytext_set_b8(text, root, "idle_rendering", settings->idle_rendering);
     ytext_set_string(text, root, "theme", theme_names[settings->theme < EDITOR_THEME_COUNT ? settings->theme : 0]);
+    ytext_set_string(text, root, "density", density_names[settings->density < EDITOR_DENSITY_COUNT ? settings->density : 0]);
     const b8 result = ytext_save(text, path, 0);
     ytext_destroy(text);
     if (!result) PRINT_WARNING("The editor's settings can't be written.");

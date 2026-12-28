@@ -3,6 +3,15 @@
 #include "input/input.h"
 #include "platform/platform_window.h"
 
+#ifdef YPLATFORM_WEB
+#include <emscripten.h>
+
+// Of the main pointer: a laptop with a touch screen still says "fine".
+EM_JS(int, web_pointer_is_coarse, (void), {
+    return window.matchMedia && window.matchMedia("(pointer: coarse)").matches ? 1 : 0;
+})
+#endif
+
 // The finger that moves the mouse, for each window: its id + 1, 0 for none.
 static u64 mouse_touches[PLATFORM_WINDOWS_MAX];
 static b8 mouse_taken = false;  // by a pen
@@ -63,4 +72,16 @@ void platform_touch_mouse_take(b8 taken) {
 
 b8 platform_touch_mouse_is_taken(void) {
     return mouse_taken;
+}
+
+b8 platform_touch_is_main(void) {
+#if defined(YPLATFORM_ANDROID) || defined(YPLATFORM_IOS)
+    return true;
+#elif defined(YPLATFORM_WEB)
+    static i32 is_coarse = -1;  // a mouse can be connected later
+    if (is_coarse < 0) is_coarse = web_pointer_is_coarse();
+    return is_coarse != 0;
+#else
+    return false;
+#endif
 }

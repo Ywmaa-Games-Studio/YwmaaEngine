@@ -1,5 +1,7 @@
 #include "editor_memory_overlay.h"
 
+#include "editor_theme.h"
+
 #include <core/ystring.h>
 #include <renderer/renderer_frontend.h>
 #include <ui/gui.h>
@@ -34,10 +36,12 @@ void editor_memory_overlay_init(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
 }
 
 static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, f32 max_val, u64 budget, const char* summary_label) {
+    const f32 scale = editor_tool_scale();
+    (void)scale;  // without a UI there is no graph
 #ifdef YUI_YWMAA
     if (gui_is("ywmaa_ui")) {
-        const f32 w = 400.0f;
-        const f32 h = 110.0f;
+        const f32 w = 400.0f * scale;
+        const f32 h = 110.0f * scale;
         UI_PAINT_LIST* paint = ui_paint_list_begin(144);
         if (paint) {
             const UI_THEME* theme = ui_theme_get();
@@ -46,6 +50,12 @@ static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, 
             Color line_col = {{{0.34f, 0.72f, 1.0f, 1.0f}}};
             Color budget_col = {{{0.95f, 0.32f, 0.30f, 0.90f}}};
             Color text_col = theme ? theme->text : (Color){{{0.92f, 0.94f, 0.98f, 1.0f}}};
+            if (theme && theme->font_size_small > 0.0f) {
+                bg = theme->input;
+                grid = theme->input_border;
+                line_col = theme->accent;
+            }
+            const f32 font_size = 12.0f * scale, below = font_size + 8.0f;  // the text is at the top
             ui_paint_rect(paint, 0.0f, 0.0f, w, h, 4.0f, bg);
             for (u32 g = 1; g < 4; ++g) {
                 f32 gy = h * (f32)g * 0.25f;
@@ -54,12 +64,12 @@ static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, 
             if (budget > 0 && max_val > 0.0f) {
                 f32 bf = (f32)budget / max_val;
                 if (bf > 1.0f) bf = 1.0f;
-                f32 by = h - 4.0f - bf * (h - 20.0f);
+                f32 by = h - 4.0f - bf * (h - below);
                 ui_paint_line(paint, 0.0f, by, w, by, 1.5f, budget_col);
             }
             if (count == 1 && max_val > 0.0f) {
                 f32 vf = overlay->plot_values[0] / max_val;
-                f32 vy = h - 4.0f - vf * (h - 20.0f);
+                f32 vy = h - 4.0f - vf * (h - below);
                 ui_paint_line(paint, 2.0f, vy, w - 2.0f, vy, 2.0f, line_col);
             } else if (count > 1 && max_val > 0.0f) {
                 f32 dx = (w - 4.0f) / (f32)(count - 1U);
@@ -68,12 +78,12 @@ static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, 
                     f32 v1 = overlay->plot_values[i] / max_val;
                     f32 x0 = 2.0f + (f32)(i - 1U) * dx;
                     f32 x1 = 2.0f + (f32)i * dx;
-                    f32 y0 = h - 4.0f - v0 * (h - 20.0f);
-                    f32 y1 = h - 4.0f - v1 * (h - 20.0f);
+                    f32 y0 = h - 4.0f - v0 * (h - below);
+                    f32 y1 = h - 4.0f - v1 * (h - below);
                     ui_paint_line(paint, x0, y0, x1, y1, 2.0f, line_col);
                 }
             }
-            ui_paint_text(paint, 6.0f, 4.0f, 12.0f, text_col, summary_label);
+            ui_paint_text(paint, 6.0f, 4.0f, font_size, text_col, summary_label);
             ui_custom_canvas("mem_history_graph", "Memory History", w, h, paint);
             return;
         }
@@ -81,7 +91,7 @@ static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, 
 #endif
 #ifdef YUI_IMGUI
     if (gui_is("imgui_ui")) {
-        igPlotLines_FloatPtr("##mem_hist", overlay->plot_values, (int)count, 0, summary_label, 0.0f, max_val, (ImVec2_c){0.0f, 110.0f}, (int)sizeof(f32));
+        igPlotLines_FloatPtr("##mem_hist", overlay->plot_values, (int)count, 0, summary_label, 0.0f, max_val, (ImVec2_c){0.0f, 110.0f * scale}, (int)sizeof(f32));
         return;
     }
 #endif
@@ -91,8 +101,10 @@ static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, 
 void editor_memory_overlay_build(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
     if (!overlay || !overlay->open) return;
 
-    GUI_WINDOW_CONFIG cfg = {.position = {{{24.0f, 24.0f}}}, .size = {{{460.0f, 540.0f}}}};
-    if (!gui_window_begin_key("memory_overlay", "Memory Overlay##mem_overlay", &cfg, &overlay->open)) {
+    const f32 scale = editor_tool_scale();
+    GUI_WINDOW_CONFIG cfg = {.position = {{{24.0f, 24.0f}}}, .size = {{{460.0f * scale, 540.0f * scale}}}};
+    // A larger one is a window of its own: the UI keeps the size that a window had first.
+    if (!gui_window_begin_key(scale > 1.0f ? "memory_overlay_large" : "memory_overlay", "Memory Overlay##mem_overlay", &cfg, &overlay->open)) {
         gui_window_end();
         return;
     }
@@ -158,6 +170,10 @@ void editor_memory_overlay_build(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
         ymemory_quarantine_flush();
     }
 #endif
+    if (scale > 1.0f) {  // no room beside them
+        gui_row_end();
+        gui_row_begin();
+    }
     gui_checkbox_key("mem_show_empty", "All tags", &overlay->show_all_tags);
     gui_row_end();
 
@@ -239,7 +255,7 @@ void editor_memory_overlay_build(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
 
     gui_separator();
     gui_label("Tags (click to graph):");
-    gui_scroll_begin("mem_tag_list", 210.0f);
+    gui_scroll_begin("mem_tag_list", 210.0f * scale);
     for (u32 i = 0; i < MEMORY_TAG_MAX_TAGS; ++i) {
         u64 t_cur = ymemory_get_tag_usage((E_MEMORY_TAG)i);
         u64 t_peak = ymemory_get_tag_peak((E_MEMORY_TAG)i);

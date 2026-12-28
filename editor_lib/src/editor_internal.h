@@ -13,6 +13,7 @@
 #include "editor_preview.h"
 #include "editor_scene_io.h"
 #include "editor_settings.h"
+#include "editor_theme.h"
 #include "panel_asset_browser.h"
 #include "panel_asset_inspector.h"
 #include "panel_help.h"
@@ -71,7 +72,14 @@ struct EDITOR {
     b8 is_open;
     EDITOR_SETTINGS settings;
     EDITOR_SETTINGS settings_saved;
+    //START Its own look, see theme_update
     b8 is_theme_set;
+    b8 is_light;  // what the system wants
+    E_EDITOR_THEME theme_shown;
+    E_EDITOR_DENSITY density_shown;
+    UI_THEME theme;
+    Color backdrop;  // behind the panes
+    //END Its own look
     char message[256];  // on the start screen
 
     b8 has_project;
@@ -149,7 +157,8 @@ void editor_selection_destroy(EDITOR* editor);
 /** @brief Whether keys go to a text field. */
 b8 editor_is_typing(void);
 /** @brief How much of a game's window the editor covers on the left, in UI units. */
-f32 editor_game_panel_width(void);
+f32 editor_game_panel_width(const EDITOR* editor);
+
 
 // Undo/redo & shared scene actions.
 b8 editor_undo(EDITOR* editor);

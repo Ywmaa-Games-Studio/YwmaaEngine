@@ -256,4 +256,4 @@ Office lets the user switch the ribbon between mouse and touch, as programs can 
 **Left as it was:**
 - The browser draws the thumb of a slider in its own size.
 - Scrollbars and the node graph, see [UISystem.md](UISystem.md#density-compact-and-touch).
-- The editor's panes have sizes of their own; that is step 14 of the [editor](roadmap-editor.md).
+- The editor's panes had sizes of their own then. Since 2026-12-28 they have [both densities](editor-history.md#compact-and-touch-and-themes-2026-12-28), too.

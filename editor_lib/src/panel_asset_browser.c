@@ -17,18 +17,20 @@
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define ROOT "res://"
-#define ROW_HEIGHT 26.0f
-#define CELL_WIDTH 96.0f
-#define CELL_HEIGHT 88.0f
-#define TREE_WIDTH 190.0f
-#define TREE_FROM_WIDTH 460.0f  // of the pane. Without a tree, there is still the path above
-#define TOOLBAR_ONE_ROW_WIDTH 600.0f
-#define LISTED_MAX 12           // in questions
+#define LISTED_MAX 12  // in questions
+// Times the font size:
+#define TREE_WIDTH 15.0f
+#define TREE_FROM_WIDTH 35.0f  // of the pane. Without a tree, there is still the path above
+#define PATH_WIDTH 15.0f  // what the path has at least beside the tools
+#define SEARCH_WIDTH 13.0f
+#define FILTER_WIDTH 9.5f
+#define CELL_WIDTH 7.4f  // of the grid
 
 static const struct {
     const char* name;
@@ -537,15 +539,13 @@ static void lines_build(char** lines) {
     const u32 count = (u32)darray_length(lines);
     for (u32 i = 0; i < count && i < LISTED_MAX; ++i) {
         ui_push_id_u64(i);
-        UI_BOX* line = ui_paragraph(lines[i]);
-        line->style.text_color = ui_theme_get()->text_muted;
-        line->style.font_size = 13.0f;
+        editor_muted(ui_paragraph(lines[i]));
         ui_pop_id();
     }
     if (count <= LISTED_MAX) return;
     char text[48];
     snprintf(text, sizeof(text), "and %u more", count - LISTED_MAX);
-    ui_label(text)->style.text_color = ui_theme_get()->text_muted;
+    editor_muted(ui_label(text));
 }
 
 static void move_question_build(EDITOR* editor) {
@@ -639,10 +639,6 @@ void panel_asset_browser_dialogs_build(EDITOR* editor) {
 //END Questions
 
 //START Building
-static void muted(UI_BOX* box) {
-    box->style.text_color = ui_theme_get()->text_muted;
-    box->style.font_size = 13.0f;
-}
 
 // Assets can be dropped on everything that stands for a folder. True when that happened.
 static b8 folder_target(EDITOR* editor, UI_BOX* box, const char* folder) {
@@ -668,7 +664,7 @@ static void path_build(EDITOR* editor, ACTIONS* actions) {
         char text[64];
         const u32 count = (u32)darray_length(state->rows);
         snprintf(text, sizeof(text), "%u found in the project", count);
-        muted(ui_label(text));
+        editor_muted(ui_label(text));
         return;
     }
     char part[VFS_PATH_MAX];
@@ -681,13 +677,11 @@ static void path_build(EDITOR* editor, ACTIONS* actions) {
         const u64 length = strlen(part);
         if (depth && length && part[length - 1] == '/') part[length - 1] = 0;
         ui_push_id_u64(depth);
-        if (depth) muted(ui_label(UI_ICON_CHEVRON_RIGHT));
+        if (depth) editor_row_icon(UI_ICON_CHEVRON_RIGHT, ui_theme_get()->text_muted);
         if (ui_button_key("##part", editor_assets_name(part))) memcpy(actions->open_folder, part, sizeof(part));
         UI_BOX* box = ui_last_box();
-        box->style.border_width = 0.0f;
-        box->style.background = (Color){{{0, 0, 0, 0}}};
-        box->layout.padding = UI_EDGES_ALL(3);
-        box->style.font_size = 13.0f;
+        editor_quiet_style(box);
+        box->layout.padding.left = box->layout.padding.right = editor_sizes()->gap_small;
         if (folder_target(editor, box, part)) memcpy(actions->drop_folder, part, sizeof(part));
         ui_pop_id();
         if (!*rest) break;
@@ -697,21 +691,9 @@ static void path_build(EDITOR* editor, ACTIONS* actions) {
     }
 }
 
-// The pane is low, and its files need the room.
-static void compact(UI_BOX* box, f32 width) {
-    if (!box) return;
-    box->style.font_size = 14.0f;
-    box->size[UI_AXIS_Y] = UI_FIXED(28.0f);
-    box->layout.padding = (UI_EDGES){7.0f, 2.0f, 7.0f, 2.0f};
-    if (width > 0.0f) box->size[UI_AXIS_X] = UI_FIXED(width);
-}
-
 static b8 icon_button(const char* key, const char* icon, const char* tip, b8 is_disabled) {
-    const b8 is_clicked = ui_button_key(key, icon);
-    compact(ui_last_box(), 0.0f);
+    const b8 is_clicked = editor_icon_button(key, icon, tip);
     if (is_disabled) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
-    ui_tooltip(tip);
-    ui_accessible_name(tip);
     return is_clicked && !is_disabled;
 }
 
@@ -719,11 +701,14 @@ static void toolbar_build(EDITOR* editor, ACTIONS* actions) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     UI_BOX* bar = ui_row_begin("asset_bar");
     // On a narrow pane, as in a game, the path has a row of its own.
-    const b8 is_narrow = bar->rect.w > 0.0f && bar->rect.w < TOOLBAR_ONE_ROW_WIDTH;
+    const UI_THEME* sizes = editor_sizes();
+    const f32 buttons = (sizes->icon_button_size + sizes->gap_small) * 4.0f + FILTER_WIDTH * sizes->font_size;  // with the one that clears the search
+    const b8 is_narrow = bar->rect.w > 0.0f && bar->rect.w < (PATH_WIDTH + SEARCH_WIDTH) * sizes->font_size + buttons;
+    const b8 is_very_narrow = is_narrow && bar->rect.w < SEARCH_WIDTH * sizes->font_size + buttons;  // the search too
     if (is_narrow) bar->layout.axis = UI_AXIS_Y;
     bar->size[UI_AXIS_X] = UI_GROW(1);
     bar->layout.cross_align = is_narrow ? UI_ALIGN_START : UI_ALIGN_CENTER;
-    bar->layout.gap = 4.0f;
+    bar->layout.gap = sizes->gap_small;
     UI_BOX* path = ui_row_begin("asset_path");
     path->layout.gap = 0.0f;
     path->layout.cross_align = UI_ALIGN_CENTER;
@@ -732,19 +717,25 @@ static void toolbar_build(EDITOR* editor, ACTIONS* actions) {
     UI_BOX* tools = ui_row_begin("asset_tools");
     tools->size[UI_AXIS_X] = UI_GROW(1);
     tools->layout.cross_align = UI_ALIGN_CENTER;
-    tools->layout.gap = 4.0f;
+    tools->layout.gap = sizes->gap_small;
     UI_BOX* space = is_narrow ? 0 : ui_box_make("##space", 0);
     if (space) space->size[UI_AXIS_X] = UI_GROW(1);
-    muted(ui_label(UI_ICON_SEARCH));
+    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
     ui_text_input("##asset_search", state->search, sizeof(state->search));
-    compact(ui_last_box(), 170.0f);
-    if (is_narrow && ui_last_box()) ui_last_box()->size[UI_AXIS_X] = UI_GROW(1);
+    if (ui_last_box()) ui_last_box()->size[UI_AXIS_X] = is_narrow ? UI_GROW(1) : UI_FIXED(SEARCH_WIDTH * sizes->font_size);
     ui_accessible_name("Search assets");
     if (state->search[0] && icon_button("asset_search_clear", UI_ICON_X, "Clear the search", false)) state->search[0] = 0;
+    if (is_very_narrow) {
+        ui_row_end();
+        tools = ui_row_begin("asset_tools_more");
+        tools->size[UI_AXIS_X] = UI_GROW(1);
+        tools->layout.cross_align = UI_ALIGN_CENTER;
+        tools->layout.gap = sizes->gap_small;
+    }
     const char* names[FILTER_COUNT];
     for (u32 i = 0; i < FILTER_COUNT; ++i) names[i] = filters[i].name;
     ui_dropdown("##asset_filter", &state->filter, names, FILTER_COUNT);
-    compact(ui_last_box(), 120.0f);
+    if (ui_last_box()) ui_last_box()->size[UI_AXIS_X] = is_very_narrow ? UI_GROW(1) : UI_FIXED(FILTER_WIDTH * sizes->font_size);
     ui_accessible_name("Kind of assets");
     if (icon_button("asset_view", state->is_grid ? UI_ICON_LIST : UI_ICON_LAYOUT_GRID, state->is_grid ? "Show a list" : "Show a grid", false)) state->is_grid = !state->is_grid;
     if (icon_button("asset_folder_new", UI_ICON_FOLDER_PLUS, "New folder", !can_change(editor, state->folder))) actions->makes_folder = true;
@@ -759,28 +750,29 @@ static void notes_build(EDITOR* editor, ACTIONS* actions) {
         UI_BOX* bar = ui_row_begin("asset_twins");
         bar->size[UI_AXIS_X] = UI_GROW(1);
         bar->layout.cross_align = UI_ALIGN_CENTER;
-        bar->layout.padding = (UI_EDGES){8.0f, 3.0f, 4.0f, 3.0f};
+        const f32 gap = editor_sizes()->gap_small;
+        bar->layout.padding = (UI_EDGES){gap * 2.0f, gap, gap, gap};
         bar->style.border_color = ui_theme_get()->accent;
         bar->style.border_width = 1.0f;
-        bar->style.corner_radius = 4.0f;
+        bar->style.corner_radius = ui_theme_get()->corner_radius;
         UI_BOX* text = ui_label(UI_ICON_ALERT_TRIANGLE " Some files have the same ID, so only one of them can be used.");
         text->size[UI_AXIS_X] = UI_GROW(1);
-        text->style.font_size = 13.0f;
         if (editor->assets.can_change && ui_button("Fix...")) actions->asks_twins = true;
         ui_row_end();
     }
     if (!editor->assets.can_change) {
-        muted(ui_paragraph(asset_system_is_watching() ? "Read only: this program runs from a copy of the project's assets." : "Read only: this program can't import assets. They can be looked at and dragged."));
+        editor_muted(ui_paragraph(asset_system_is_watching() ? "Read only: this program runs from a copy of the project's assets." : "Read only: this program can't import assets. They can be looked at and dragged."));
     }
 }
 
 static void tree_build(EDITOR* editor, ACTIONS* actions) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     const UI_THEME* theme = ui_theme_get();
+    const UI_THEME* sizes = editor_sizes();
     UI_BOX* column = ui_column_begin("asset_tree");
-    column->size[UI_AXIS_X] = UI_FIXED(TREE_WIDTH);
+    column->size[UI_AXIS_X] = UI_FIXED(TREE_WIDTH * sizes->font_size);
     column->size[UI_AXIS_Y] = UI_GROW(1);
-    const UI_VLIST_RANGE range = ui_vlist_begin("asset_folders", (u32)darray_length(state->folders), ROW_HEIGHT, 0.0f);
+    const UI_VLIST_RANGE range = ui_vlist_begin("asset_folders", (u32)darray_length(state->folders), sizes->control_height, 0.0f);
     const char* toggled = 0;
     for (u32 i = range.first; i < range.last; ++i) {
         const ASSET_FOLDER_ROW folder = state->folders[i];
@@ -796,33 +788,18 @@ static void tree_build(EDITOR* editor, ACTIONS* actions) {
             row->aria_label = editor_assets_name(path);
             row->layout.axis = UI_AXIS_X;
             row->layout.cross_align = UI_ALIGN_CENTER;
-            row->layout.gap = 4.0f;
-            row->layout.padding = (UI_EDGES){4.0f + (f32)folder.depth * 14.0f, 0, 4.0f, 0};
+            row->layout.gap = sizes->gap_small;
+            row->layout.padding = (UI_EDGES){(f32)folder.depth * sizes->indent, 0, sizes->gap_small, 0};
             row->size[UI_AXIS_X] = UI_GROW(1);
-            row->size[UI_AXIS_Y] = UI_FIXED(ROW_HEIGHT);
+            row->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
             row->style.background = is_shown ? ui_selected_background() : signal.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}};
-            row->style.corner_radius = 3.0f;
+            row->style.corner_radius = theme->corner_radius;
             const Color color = is_shown ? theme->button_text : theme->text;
-            UI_BOX* arrow = ui_box_make("##arrow", folder.has_children ? UI_BOX_FLAG_CLICKABLE : 0);
             b8 is_toggled = signal.double_clicked && folder.has_children;
-            if (arrow) {
-                arrow->role = folder.has_children ? UI_ROLE_BUTTON : UI_ROLE_NONE;
-                arrow->size[UI_AXIS_X] = UI_FIXED(16.0f);
-                arrow->size[UI_AXIS_Y] = UI_FIXED(18.0f);
-                arrow->style.font_size = 12.0f;
-                arrow->style.text_color = color;
-                if (folder.has_children) {
-                    ui_box_text_set(arrow, folder.is_expanded ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT);
-                    ui_accessible_name(folder.is_expanded ? "Close" : "Open");
-                    is_toggled = is_toggled || ui_box_signal(arrow).clicked;
-                }
-            }
-            ui_label(is_shown ? UI_ICON_FOLDER_OPEN : UI_ICON_FOLDER)->style.text_color = color;
-            UI_BOX* name = ui_label(editor_assets_name(path));
-            name->size[UI_AXIS_X] = UI_GROW(1);
-            name->style.text_max_lines = 1;
-            name->style.font_size = 13.0f;
-            name->style.text_color = color;
+            is_toggled |= editor_row_button(folder.has_children ? "##arrow" : 0, folder.is_expanded ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, color);
+            if (folder.has_children) ui_accessible_name(folder.is_expanded ? "Close" : "Open");
+            editor_row_icon(is_shown ? UI_ICON_FOLDER_OPEN : UI_ICON_FOLDER, color);
+            editor_row_name(editor_assets_name(path), color);
             if (is_toggled) toggled = path;
             else if (signal.clicked) snprintf(actions->open_folder, sizeof(actions->open_folder), "%s", path);
             if (folder.depth) editor_assets_drag_source(editor, row, path);
@@ -862,8 +839,7 @@ static void rename_build(EDITOR* editor) {
     if (!input) return;
     ui_accessible_name("New name");
     input->size[UI_AXIS_X] = UI_GROW(1);
-    input->size[UI_AXIS_Y] = UI_FIXED(22.0f);
-    input->style.font_size = 13.0f;
+    input->size[UI_AXIS_Y] = UI_FIXED(editor_sizes()->control_height);
     if (state->rename_needs_focus) {
         ui_focus_set(input->id);
         state->rename_needs_focus = false;
@@ -913,9 +889,16 @@ static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const 
     ui_menu_end();
 }
 
+// Of the grid: an icon twice as large as in rows, and two lines of text below it.
+static Vector2 cell_size(void) {
+    const UI_THEME* sizes = editor_sizes();
+    return (Vector2){{{ceilf(sizes->font_size * CELL_WIDTH), ceilf(sizes->icon_size * 2.7f + sizes->font_size_small * 2.8f + sizes->gap_small * 2.5f)}}};
+}
+
 static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     const UI_THEME* theme = ui_theme_get();
+    const UI_THEME* sizes = editor_sizes();
     const ASSET_ROW row = state->rows[index];
     const char* path = row_path(state, index);
     const b8 is_selected = editor_assets_is_selected(editor, path), is_grid = state->is_grid;
@@ -929,41 +912,42 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
         box->aria_label = editor_assets_name(path);
         box->layout.axis = is_grid ? UI_AXIS_Y : UI_AXIS_X;
         box->layout.cross_align = UI_ALIGN_CENTER;
-        box->layout.gap = is_grid ? 2.0f : 6.0f;
-        box->layout.padding = is_grid ? UI_EDGES_ALL(5) : (UI_EDGES){6.0f, 0, 6.0f, 0};
-        box->size[UI_AXIS_X] = is_grid ? UI_FIXED(CELL_WIDTH) : UI_GROW(1);
-        box->size[UI_AXIS_Y] = UI_FIXED(is_grid ? CELL_HEIGHT : ROW_HEIGHT);
+        const f32 gap = sizes->gap_small;
+        box->layout.gap = is_grid ? gap * 0.5f : gap;
+        box->layout.padding = is_grid ? UI_EDGES_ALL(gap) : (UI_EDGES){gap, 0, gap, 0};
+        box->size[UI_AXIS_X] = is_grid ? UI_FIXED(cell_size().x) : UI_GROW(1);
+        box->size[UI_AXIS_Y] = UI_FIXED(is_grid ? cell_size().y : sizes->control_height);
         // Dimmed while an entity is what the Inspector shows.
         Color background = is_selected ? ui_selected_background() : signal.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}};
         if (is_selected && !editor->assets.is_active) background.a *= 0.45f;
         box->style.background = background;
-        box->style.corner_radius = 4.0f;
+        box->style.corner_radius = theme->corner_radius;
         const Color color = is_selected ? theme->button_text : theme->text;
         UI_BOX* icon = ui_label(row.is_copy ? UI_ICON_ALERT_TRIANGLE : row.is_folder ? UI_ICON_FOLDER : editor_assets_icon(row.type));
-        icon->style.font_size = is_grid ? 32.0f : 15.0f;
+        icon->style.font_size = is_grid ? sizes->icon_size * 2.0f : sizes->icon_size;
         icon->style.text_color = row.is_folder || row.is_copy ? (is_selected ? color : theme->accent) : is_selected ? color : theme->text_muted;
         if (row.is_copy) ui_tooltip("Another file has the same ID");
         if (is_renaming) {
             rename_build(editor);
         } else {
-            UI_BOX* name = ui_label(editor_assets_name(path));
-            name->size[UI_AXIS_X] = UI_GROW(1);
-            name->style.font_size = is_grid ? 12.0f : 13.0f;
-            name->style.text_max_lines = is_grid ? 2 : 1;
-            name->style.text_color = color;
-            if (is_grid) name->style.text_align = UI_TEXT_ALIGN_CENTER;
+            UI_BOX* name = editor_row_name(editor_assets_name(path), color);
+            if (is_grid) {
+                name->style.font_size = sizes->font_size_small;
+                name->style.text_max_lines = 2;
+                name->style.text_align = UI_TEXT_ALIGN_CENTER;
+            }
             if (!is_grid && (state->search[0] || state->filter)) {
                 char folder[VFS_PATH_MAX];
                 editor_assets_folder_of(path, folder);
                 UI_BOX* where = ui_label(strncmp(folder, ROOT, 6) == 0 ? folder + 6 : folder);
                 where->size[UI_AXIS_X] = UI_GROW(1);
                 where->style.text_max_lines = 1;
-                muted(where);
+                editor_muted(where);
                 if (is_selected) where->style.text_color = color;
             } else if (!is_grid && !row.is_folder) {
                 UI_BOX* kind = ui_label(asset_type_name(row.type));
-                kind->size[UI_AXIS_X] = UI_FIXED(70.0f);
-                muted(kind);
+                kind->size[UI_AXIS_X] = UI_FIXED(sizes->font_size * 5.5f);
+                editor_muted(kind);
                 if (is_selected) kind->style.text_color = color;
             }
         }
@@ -997,11 +981,12 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
     const u32 count = (u32)darray_length(state->rows);
     if (!count) {
         UI_BOX* note = ui_paragraph(state->search[0] || state->filter ? "Nothing found." : "This folder is empty.");
-        muted(note);
+        editor_muted(note);
     }
+    const f32 gap = editor_sizes()->gap_small;
     const f32 width = column->rect.w > 0.0f ? column->rect.w - 14.0f : 400.0f;
-    const u32 columns = state->is_grid ? YMAX((u32)(width / (CELL_WIDTH + 4.0f)), 1u) : 1u;
-    const f32 height = state->is_grid ? CELL_HEIGHT + 4.0f : ROW_HEIGHT;
+    const u32 columns = state->is_grid ? YMAX((u32)(width / (cell_size().x + gap)), 1u) : 1u;
+    const f32 height = state->is_grid ? cell_size().y + gap : editor_sizes()->control_height;
     const u32 lines = (count + columns - 1) / columns;
     const char* key = state->is_grid ? "asset_grid" : "asset_list";
     const UI_ID id = ui_id_from_label(key);
@@ -1010,7 +995,7 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
         if (state->is_grid) {
             ui_push_id_u64(line);
             UI_BOX* cells = ui_row_begin("##cells");
-            cells->layout.gap = 4.0f;
+            cells->layout.gap = gap;
             cells->size[UI_AXIS_Y] = UI_FIXED(height);
         }
         for (u32 cell = 0; cell < columns && line * columns + cell < count; ++cell) row_build(editor, line * columns + cell, actions);
@@ -1053,12 +1038,12 @@ void panel_asset_browser_build(EDITOR* editor) {
     ACTIONS actions = {0};
     UI_BOX* root = ui_column_begin("asset_browser");
     root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
-    root->layout.gap = 4.0f;
+    root->layout.gap = editor_sizes()->gap_small;
     toolbar_build(editor, &actions);
     notes_build(editor, &actions);
     UI_BOX* body = ui_row_begin("asset_body");
     body->size[UI_AXIS_X] = body->size[UI_AXIS_Y] = UI_GROW(1);
-    if (root->rect.w >= TREE_FROM_WIDTH) tree_build(editor, &actions);
+    if (root->rect.w >= TREE_FROM_WIDTH * editor_sizes()->font_size) tree_build(editor, &actions);
     rows_build(editor, &actions);
     ui_row_end();
     ui_column_end();

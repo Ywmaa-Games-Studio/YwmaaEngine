@@ -141,9 +141,7 @@ void editor_animation_build(EDITOR* editor) {
     const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, entity, tree->mesh_instance);
     const char* const* names;
     if (!mesh || !editor_animation_clips(editor, mesh->mesh, &names)) {
-        UI_BOX* note = ui_paragraph(mesh ? "The model has no animations." : "It needs a MeshInstance with an animated model.");
-        note->style.text_color = ui_theme_get()->text_muted;
-        note->style.font_size = 13.0f;
+        editor_muted(ui_paragraph(mesh ? "The model has no animations." : "It needs a MeshInstance with an animated model."));
         return;
     }
     SCENE_ANIMATION_STATE state = {0};
@@ -151,21 +149,19 @@ void editor_animation_build(EDITOR* editor) {
     const b8 is_moving = is_shown && !state.is_paused && !state.has_ended;
     UI_BOX* row = ui_row_begin("##animation_preview");
     row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.gap = 6.0f;
+    row->layout.gap = editor_sizes()->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
-    if (ui_button_key("##preview_play", is_moving ? UI_ICON_PAUSE : UI_ICON_PLAY)) {
+    if (editor_icon_button("##preview_play", is_moving ? UI_ICON_PAUSE : UI_ICON_PLAY, is_moving ? "Pause" : "Show the animation here, without its sounds. The scene stays as it is")) {
         if (is_moving) scene_animation_pause(animation->scene, entity, true);
         else if (is_shown && !state.has_ended) scene_animation_pause(animation->scene, entity, false);
         else if (!editor_animation_show(editor, entity)) ui_toast(UI_TOAST_INFO, "The model doesn't have this animation, or can't be loaded.", 0.0f);
         clock_start(&animation->clock);
         engine_request_redraw();
     }
-    ui_tooltip(is_moving ? "Pause" : "Show the animation here, without its sounds. The scene stays as it is");
+
     ui_accessible_name(is_moving ? "Pause the preview" : "Preview the animation");
     if (is_shown) {
-        if (ui_button_key("##preview_stop", UI_ICON_SQUARE)) editor_animation_hide(editor);
-        ui_tooltip("End the preview");
-        ui_accessible_name("End the preview");
+        if (editor_icon_button("##preview_stop", UI_ICON_SQUARE, "End the preview")) editor_animation_hide(editor);
         if (state.duration > 0.0f) {
             f32 time = state.time;
             if (ui_slider("##preview_time", &time, 0.0f, state.duration)) {
@@ -180,8 +176,7 @@ void editor_animation_build(EDITOR* editor) {
             ui_label(text);
         }
     } else {
-        UI_BOX* text = ui_label("Preview");
-        text->style.text_color = ui_theme_get()->text_muted;
+        editor_muted(ui_label("Preview"));
     }
     ui_row_end();
 }

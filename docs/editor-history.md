@@ -509,3 +509,64 @@ The tooltip and the keys are in `ywmaa_ui`, so all programs have them.
 - **By playing:** on a virtual X11 screen by script, with screenshots: all screens, on Vulkan and WebGPU, with the best score kept after a restart. The sound was recorded from a silent output.
 - **By a bot:** `zig build test-games` ([main.c](../test/games/main.c)) presses keys until all gems are collected and the gate is reached, then pauses, loses, and starts again. It takes a second and is part of `zig build test`.
 - **Not tried:** by a person, with a gamepad, and on Windows, the web and phones, where a project's own library can't be used yet.
+
+## Compact and Touch, and themes (2026-12-28)
+
+Step 14 of the roadmap. The whole editor in two sizes: Compact shows more on a desktop, and Touch can be used with fingers. It also has themes of its own.
+
+**Use:** View > Density and View > Theme, in the program and in the editor inside a game (F7).
+
+| Density | What it is |
+|---|---|
+| Automatic | Touch on phones, tablets and headsets, and in browsers whose main pointer is a finger. Otherwise Compact |
+| Compact, for a Mouse | text of 13 units, rows of 24. Before, text was 18 |
+| Touch, for Fingers | text of 16, and everything that is pressed is at least 44 high |
+
+| Theme | What it is |
+|---|---|
+| As the System | Light or Dark, and follows the system |
+| Light, Dark | neutral grays, so that nothing tints how colors in the Viewport are seen |
+| Ywmaa | the colors of the logo: cyan and purple on a dark violet |
+| Like Unreal, Like Blender | the dark default themes of these programs |
+
+Both are saved in `user://editor.cfg`. Touching the screen never changes the density: what is pressed would jump away under the finger.
+
+**How it works:**
+
+- [editor_theme.{h,c}](../editor_lib/src/editor_theme.h) has the looks, the sizes and the small parts that the panes share, such as a button with only an icon. A look is a list of about 20 colors, and `editor_theme_get` makes a `UI_THEME` of it.
+- **No pane has a size of its own** for something that is pressed or read. They come from `editor_sizes()`, and widths are a number of letters: `15.0f * sizes->font_size`.
+- **Inside a game** the editor only pushes its theme while it is built, so the game's UI keeps its theme and its sizes. Before, the editor took the game's.
+- **On a narrow pane** the Inspector puts names above their fields, and the bars of the Asset Browser and the Console take more rows. The first layout has wider side panes in Touch.
+- **Names in lists** stay beside their icon, also an Arabic name in an English editor and the other way round.
+- The Memory window is made for any UI and grows with the density if it is shown by `ywmaa_ui`.
+
+**In other parts:** `UI_THEME.selected` is the background of chosen rows (0: made from `accent`, as before), and `platform_touch_is_main()` says whether a finger is the main pointer.
+
+### How others do it
+
+| | Sizes | For fingers |
+|---|---|---|
+| Godot | a scale for the whole editor, and spacing that can be compact, normal or spacious | settings for larger scrollbars and larger handles of gizmos |
+| Unity | a scale from the system | no |
+| Unreal | a scale for the whole editor | no |
+| Blender | a scale for the whole interface | no |
+| **Here** | two densities, besides the system's scale | Touch: at least 44 units, checked by a test |
+
+A scale makes everything larger, also what is only read. A density makes larger what a finger has to hit, so more fits on the screen.
+
+**Known limits:**
+
+- Exceptions to 44 units: edges that are dragged catch 24, and links in texts are as high as their line. The node graph and the handles of gizmos have their own sizes.
+- Touch needs a window of about 1300 units. Below that, numbers of vectors and long names are cut off. Small screens are [step 15](roadmap-editor.md).
+- The colors of Unreal are from a copy of its theme in another project, not from Epic's own file. Those of Blender are from its source.
+
+**Checked:**
+
+- **Pictures of the editor:** 48 new ones in [test/editor_pictures](../test/editor_pictures/screens.c), of all panes, menus and questions, in both densities, and some in each theme, right to left and at 150%. They run the editor's real code with a small project. In Touch everything that can be clicked is measured, also in the Memory window and the list of components, which have no pictures. Two of them compare a game's own UI with and without the editor: not one pixel differs.
+- **What they found:** in Touch the numbers in the Inspector had no room, and the bar of the Asset Browser overlapped itself.
+- **Unit tests:** the settings, the sizes, and that text, links, buttons and chosen rows of every theme have a contrast of at least 4.5.
+- **By script on a virtual X11 screen:** changing theme and density with the menus, a restart, the Memory window, the editor in the testbed with both UIs, on Vulkan and WebGPU.
+- **All suites:** `zig build test` with both UIs. The 60 pictures of the UI look as before.
+- **Pictures of the scene:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
+- **Builds:** Windows, web, Android, Quest, `-Dui=none` and `-Dui=imgui`.
+- **Not tried:** with real fingers on a phone or tablet, in a browser, on Windows, and what Automatic chooses on those devices.

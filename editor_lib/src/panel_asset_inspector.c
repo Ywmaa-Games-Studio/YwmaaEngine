@@ -366,7 +366,7 @@ b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id)
     b8 is_changed = false;
     UI_BOX* row = ui_row_begin(slot->key);
     row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.gap = 4.0f;
+    row->layout.gap = editor_sizes()->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
     if (ui_combo("##asset", &selected, choices->names, count) && selected >= 0 && selected < (i32)count) {
         *id = choices->ids[selected];
@@ -375,7 +375,7 @@ b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id)
     UI_BOX* box = ui_last_box();
     if (box) {
         box->size[UI_AXIS_X] = UI_GROW(1);
-        box->size[UI_AXIS_X].min = 60.0f;
+        box->size[UI_AXIS_X].min = editor_sizes()->font_size * 5.0f;
         if (slot->is_readonly) box->flags |= UI_BOX_FLAG_DISABLED;
         ui_accessible_name(slot->label);
         if (is_missing) {
@@ -402,9 +402,7 @@ b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id)
         }
     }
     if (selected >= 0 && asset_id_is_valid(choices->ids[selected]) && !asset_id_equal(choices->ids[selected], SCENE_BOX_MESH)) {
-        if (ui_button(UI_ICON_SEARCH "##slot_show")) panel_asset_browser_show(editor, choices->names[selected]);
-        ui_tooltip("Show it in the Asset Browser");
-        ui_accessible_name("Show it in the Asset Browser");
+        if (editor_icon_button("##slot_show", UI_ICON_SEARCH, "Show it in the Asset Browser")) panel_asset_browser_show(editor, choices->names[selected]);
     }
     ui_row_end();
     return is_changed && !slot->is_readonly;
@@ -412,17 +410,12 @@ b8 editor_asset_slot_build(EDITOR* editor, const ASSET_SLOT* slot, ASSET_ID* id)
 //END Slots
 
 //START Building
-static void muted(UI_BOX* box) {
-    if (!box) return;
-    box->style.text_color = ui_theme_get()->text_muted;
-    box->style.font_size = 13.0f;
-}
 
 static void form_begin(const char* label) {
     static UI_SIZE columns[3];
     columns[0] = UI_FIT();
     columns[1] = UI_GROW(1);
-    columns[1].min = 90.0f;
+    columns[1].min = editor_sizes()->font_size * 7.0f;
     columns[2] = UI_FIT();
     UI_BOX* form = ui_grid_begin(label, columns, 3);
     form->size[UI_AXIS_X] = UI_GROW(1);
@@ -434,10 +427,7 @@ static b8 default_button(b8 is_shown, const char* key) {
         ui_box_make(key, 0);
         return false;
     }
-    const b8 is_clicked = ui_button_key(key, UI_ICON_ROTATE_CCW);
-    ui_tooltip("Back to the default");
-    ui_accessible_name("Back to the default");
-    return is_clicked;
+    return editor_icon_button(key, UI_ICON_ROTATE_CCW, "Back to the default");
 }
 
 static void settings_build(EDITOR* editor, b8 is_readonly) {
@@ -498,7 +488,7 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         ui_push_id_str(part->key);
         UI_BOX* name = ui_label(part->key + 4);  // after "mat:"
         name->size[UI_AXIS_X] = UI_FIT();
-        name->size[UI_AXIS_X].max = 130.0f;
+        name->size[UI_AXIS_X].max = editor_sizes()->font_size * 10.0f;
         name->style.text_max_lines = 1;
         name->style.text_color = edit_find(state, part->key, ASSET_EDIT_MATERIAL) >= 0 ? ui_theme_get()->accent : ui_theme_get()->text;
         ui_tooltip(part->key + 4);
@@ -518,36 +508,35 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
 // One event, in two lines: when and what, and its sound. True if it was changed.
 static b8 event_build(EDITOR* editor, ANIMATION_EVENT* event, b8 is_readonly, b8* out_is_removed) {
     b8 is_changed = false;
+    const UI_THEME* sizes = editor_sizes();
     UI_BOX* row = ui_row_begin("##when");
     row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.gap = 4.0f;
+    row->layout.gap = sizes->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
     is_changed |= ui_number_input("##time", &event->time, 0.0f, 10000.0f, 0.01f);
     if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
-    ui_last_box()->size[UI_AXIS_X] = UI_FIXED(72.0f);
+    ui_last_box()->size[UI_AXIS_X] = UI_FIXED(sizes->font_size * 6.0f);
     ui_tooltip("When, in seconds from the beginning. The preview of an Animator shows the time");
     ui_accessible_name("Time in seconds");
     is_changed |= (ui_text_input("##name", event->name, sizeof(event->name)) & UI_TEXT_INPUT_CHANGED) != 0;
     if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
     ui_last_box()->size[UI_AXIS_X] = UI_GROW(1);
-    ui_last_box()->size[UI_AXIS_X].min = 60.0f;
+    ui_last_box()->size[UI_AXIS_X].min = sizes->font_size * 5.0f;
     ui_tooltip("What code asks for: scene_animation_event_count(animation, entity, \"step\")");
     ui_accessible_name("Name");
     if (!is_readonly) {
-        *out_is_removed = ui_button_key("##remove", UI_ICON_TRASH_2);
-        ui_tooltip("Remove the event");
-        ui_accessible_name("Remove the event");
+        *out_is_removed = editor_icon_button("##remove", UI_ICON_TRASH_2, "Remove the event");
     }
     ui_row_end();
     row = ui_row_begin("##what");
     row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.gap = 4.0f;
+    row->layout.gap = sizes->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
     is_changed |= editor_asset_slot_build(editor, &(ASSET_SLOT){.key = "##sound", .label = "Sound", .type = ASSET_TYPE_AUDIO, .none = "(No Sound)", .is_readonly = is_readonly}, &event->sound);
     if (asset_id_is_valid(event->sound)) {
         is_changed |= ui_number_input("##volume", &event->volume, 0.0f, 100.0f, 0.01f);
         if (is_readonly) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
-        ui_last_box()->size[UI_AXIS_X] = UI_FIXED(64.0f);
+        ui_last_box()->size[UI_AXIS_X] = UI_FIXED(sizes->font_size * 5.0f);
         ui_tooltip("Volume. 1 is as in the file");
         ui_accessible_name("Volume");
     }
@@ -645,10 +634,10 @@ static void memory_build(EDITOR* editor) {
         if (state->import_state == ASSET_IMPORT_RUNNING) {
             ui_row_begin("measuring");
             ui_spinner("##measuring", 0.0f);
-            muted(ui_label("Is being imported"));
+            editor_muted(ui_label("Is being imported"));
             ui_row_end();
         } else {
-            muted(ui_paragraph(state->import_state == ASSET_IMPORT_FAILED ? "Not known: it couldn't be imported. The console says why." : "Not known: it wasn't imported yet."));
+            editor_muted(ui_paragraph(state->import_state == ASSET_IMPORT_FAILED ? "Not known: it couldn't be imported. The console says why." : "Not known: it wasn't imported yet."));
         }
         return;
     }
@@ -657,13 +646,13 @@ static void memory_build(EDITOR* editor) {
     columns[1] = columns[2] = UI_GROW(1);
     UI_BOX* table = ui_grid_begin("memory", columns, 3);
     table->size[UI_AXIS_X] = UI_GROW(1);
-    table->layout.line_gap = 2.0f;
+    table->layout.line_gap = editor_sizes()->gap_small * 0.5f;
     ui_label(" ");
     for (u32 i = 0; i < 2; ++i) {
         UI_BOX* head = ui_label(i ? "Quest (ASTC)" : "PC (BC7)");
         head->size[UI_AXIS_X] = UI_GROW(1);
         head->style.text_align = UI_TEXT_ALIGN_END;
-        muted(head);
+        editor_muted(head);
         ui_tooltip(i ? "As it is on a Quest, with textures in ASTC" : "As it is on this kind of computer, with textures in BC7");
     }
     const ASSET_MEMORY_FOOTPRINT *a = &state->pc, *b = &state->quest;
@@ -683,7 +672,7 @@ static void paths_build(EDITOR* editor, const char* key, const char* title, char
     char label[96];
     snprintf(label, sizeof(label), "%s (%u)", title, count);
     if (!ui_collapsible_begin_key(key, label, is_open)) return;
-    if (!count) muted(ui_paragraph(none));
+    if (!count) editor_muted(ui_paragraph(none));
     for (u32 i = 0; i < count && i < PARTS_MAX; ++i) {
         ui_push_id_u64(i);
         char text[VFS_PATH_MAX + 16];
@@ -696,9 +685,7 @@ static void paths_build(EDITOR* editor, const char* key, const char* title, char
         box->size[UI_AXIS_X] = UI_GROW(1);
         box->style.text_align = UI_TEXT_ALIGN_START;
         box->style.text_max_lines = 1;
-        box->style.font_size = 13.0f;
-        box->style.border_width = 0.0f;
-        box->style.background = (Color){{{0, 0, 0, 0}}};
+        editor_quiet_style(box);
         if (is_there) ui_tooltip(path);
         ui_pop_id();
     }
@@ -719,13 +706,12 @@ static void parts_build(PANEL_ASSET_INSPECTOR_STATE* state) {
         ui_push_id_u64(i);
         UI_BOX* box = ui_label(text);
         box->style.text_max_lines = 1;
-        box->style.font_size = 13.0f;
         ui_tooltip(asset_type_name(part->type));
         ui_pop_id();
     }
     if (count > PARTS_MAX) {
         snprintf(label, sizeof(label), "and %u more", count - PARTS_MAX);
-        muted(ui_label(label));
+        editor_muted(ui_label(label));
     }
     ui_collapsible_end();
 }
@@ -769,12 +755,13 @@ static void buttons_build(EDITOR* editor, b8 is_readonly) {
     if (is_changed) {
         button->style.background = ui_selected_background();
         button->style.border_color = ui_theme_get()->accent;
+        button->style.text_color = ui_theme_get()->button_text;
     }
     ui_tooltip(!editor->assets.can_import ? "This program was built without the importers" : is_changed ? "Writes the changes to the .import file, and imports it with them" : "Reads the file again, everywhere it is used");
     if (is_changed && ui_button_key("revert", UI_ICON_UNDO_2 " Revert")) panel_asset_inspector_revert(state);
     if (state->type == ASSET_TYPE_SCENE && !editor->is_embedded && ui_button_key("open", UI_ICON_FOLDER_OPEN " Open")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, state->path);
     ui_row_end();
-    if (is_changed && !is_readonly) muted(ui_paragraph("The changes are not imported yet."));
+    if (is_changed && !is_readonly) editor_muted(ui_paragraph("The changes are not imported yet."));
     if (imports && !is_running && editor->assets.can_import) panel_asset_inspector_import(editor);
 }
 
@@ -787,7 +774,7 @@ void panel_asset_inspector_build(EDITOR* editor) {
         const u32 count = editor_assets_selected_count(editor);
         char text[96];
         snprintf(text, sizeof(text), count > 1 ? "%u selected in the Asset Browser." : "Select an asset to see its settings.", count);
-        muted(ui_paragraph(text));
+        editor_muted(ui_paragraph(text));
         return;
     }
     const b8 is_own = strncmp(state->path, "res://", 6) == 0;
@@ -797,7 +784,7 @@ void panel_asset_inspector_build(EDITOR* editor) {
     char text[VFS_PATH_MAX + 64];
     snprintf(text, sizeof(text), "%s %s", editor_assets_icon(state->type), editor_assets_name(state->path));
     UI_BOX* title = ui_paragraph(text);
-    title->style.font_size = 15.0f;
+    title->style.font_size = editor_sizes()->font_size_heading;
     char kind[32];
     snprintf(kind, sizeof(kind), "%s", asset_type_name(state->type));
     kind[0] = (char)(kind[0] - 32);
@@ -805,11 +792,11 @@ void panel_asset_inspector_build(EDITOR* editor) {
     char loaded[48] = "";
     if (users) snprintf(loaded, sizeof(loaded), ", loaded, used %u time%s", users, users == 1 ? "" : "s");
     snprintf(text, sizeof(text), "%s, file of %s%s", kind, size_text(state->file_size), loaded);
-    muted(ui_paragraph(text));
+    editor_muted(ui_paragraph(text));
     UI_BOX* where = ui_text_selectable(ui_paragraph(state->path));
-    muted(where);
+    editor_muted(where);
     if (!state->is_known) {
-        muted(ui_paragraph(editor->assets.can_change ? "It has no ID of its own. If another file has the same one, the Asset Browser can fix it." : "It has no ID, so nothing can refer to it."));
+        editor_muted(ui_paragraph(editor->assets.can_change ? "It has no ID of its own. If another file has the same one, the Asset Browser can fix it." : "It has no ID, so nothing can refer to it."));
         ui_scroll_end();
         return;
     }

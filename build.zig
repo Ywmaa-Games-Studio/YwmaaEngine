@@ -114,6 +114,9 @@ pub fn build(b: *std.Build) !void {
     const AudioBackend = enum { miniaudio, none };
     const audio = b.option(AudioBackend, "audio", "What plays sound: miniaudio, or none, which can still mix into memory [default: miniaudio]") orelse .miniaudio;
 
+    // Networking (docs/roadmap-networking.md). Automatically off on freestanding targets.
+    const net_enabled = b.option(bool, "net", "Networking subsystem: true, or false to compile it out completely [default: true, false on freestanding]") orelse (target.result.os.tag != .freestanding);
+
     const major = 0;
     const minor = 1;
 
@@ -235,6 +238,10 @@ pub fn build(b: *std.Build) !void {
     if (physics_option == .none) {
         try engine_flags.append("-DYPHYSICS_NONE");
         try testbed_flags.append("-DYPHYSICS_NONE");
+    }
+    if (!net_enabled) {
+        try engine_flags.append("-DYNET_DISABLED");
+        try testbed_flags.append("-DYNET_DISABLED");
     }
     if (!help_texts) try testbed_flags.append("-DYHELP_TEXTS_OFF");
     // Engine Flag -DYEXPORT
@@ -377,6 +384,7 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkSystemLibrary("ole32", .{});  // file dialogs
         libengine.root_module.linkSystemLibrary("shell32", .{});
         libengine.root_module.linkSystemLibrary("api-ms-win-core-synch-l1-2-0", .{});  // WaitOnAddress / WakeByAddress*
+        if (net_enabled) libengine.root_module.linkSystemLibrary("ws2_32", .{});  // Winsock2 UDP sockets
     }
     if (accesskit_file) |file| {
         libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));
@@ -1360,6 +1368,9 @@ pub fn build(b: *std.Build) !void {
         addAudioTests(b, test_step, target, audio == .miniaudio);
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
+        addNetTests(b, test_step, target);
+        // Without networking, no OS socket calls are left in the engine.
+        if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+net_is_available", "-sendto", "-recvfrom", "-getsockname" });
         addSceneTests(b, test_step, target);
         const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
         try addDeterminismTests(b, test_step, target, jolt_test_lib);
@@ -2103,6 +2114,67 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     return program;
 }
 
+/// Networking Step 1 standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
+fn addNetTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const net_step = b.step("test-net", "Run only the networking tests (threaded + no-threads, ReleaseSafe + Debug, and disabled)");
+    test_step.dependOn(net_step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test", target, .ReleaseSafe, false, false, false)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug", target, .Debug, false, true, false)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_nothreads", target, .ReleaseSafe, true, false, false)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false)).step);
+    const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true);
+    net_step.dependOn(&b.addRunArtifact(disabled).step);
+    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt" });
+}
+
+fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    if (net_disabled) flags_list.append(b.allocator, "-DYNET_DISABLED=1") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/net/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/net/net_tests.c",
+        "test/src/net/ybitstream_tests.c",
+        "test/src/net/net_socket_tests.c",
+        "test/src/net/net_transport_tests.c",
+        "engine/src/net/net_socket.c",
+        "engine/src/net/net_transport.c",
+        "engine/src/net/net_transport_udp.c",
+        "engine/src/net/net_transport_sim.c",
+        "engine/src/net/ybitstream.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+    }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
+    }
+    if (target.result.os.tag == .windows and !net_disabled) {
+        program.root_module.linkSystemLibrary("ws2_32", .{});
+    }
+    return program;
+}
+
 fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
@@ -2593,6 +2665,32 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/small_blocks.c",
     };
     addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, null);
+
+    const net_tsan_srcs = [_][]const u8{
+        "test/net/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/net/net_tests.c",
+        "test/src/net/ybitstream_tests.c",
+        "test/src/net/net_socket_tests.c",
+        "test/src/net/net_transport_tests.c",
+        "engine/src/net/net_socket.c",
+        "engine/src/net/net_transport.c",
+        "engine/src/net/net_transport_udp.c",
+        "engine/src/net/net_transport_sim.c",
+        "engine/src/net/ybitstream.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "net_test_tsan", false, &net_tsan_srcs, &.{}, &.{}, null);
 
     // scene_test_tsan compiles reload_library.c twice statically so dlopen never mixes runtimes.
     const reload_v1 = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-DYIMPORT", "-DRELOAD_VERSION=1", "-DRELOAD_FUNCTION=turret_desc_1", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Iengine/src" });

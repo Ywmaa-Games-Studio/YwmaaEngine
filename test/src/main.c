@@ -30,6 +30,7 @@
 #include "io/folder_view_tests.h"
 #include "io/picked_tests.h"
 #include "memory/linear_allocator_tests.h"
+#include "net/net_tests.h"
 #include "variants/hashtable_tests.h"
 #include "input/input_tests.h"
 #include "input/input_action_tests.h"
@@ -120,6 +121,7 @@ int main(int argument_count, char** arguments) {
 
     // TODO: add test registrations here.
     test_manager_group(linear_allocator_register_tests);
+    test_manager_group(net_register_tests);
     test_manager_group(language_register_tests);
     test_manager_group(asset_id_register_tests);
     test_manager_group(job_system_register_tests);

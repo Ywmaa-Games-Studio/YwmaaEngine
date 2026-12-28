@@ -406,6 +406,8 @@ typedef struct UI_CONTEXT {
     UI_ID focused_id;      // the box keys go to (a text input or focused widget), or UI_ID_NONE
     UI_ID activated_id;    // focused box activated via Space/Enter/UI_NAV_ACTIVATE this frame
     b8 focus_from_pointer; // focus was given by a press this frame
+    b8 focus_is_quiet;     // no ring around it: a list that ui_list_key gave the focus shows its selected row
+    b8 pointer_has_moved;  // since the last frame
     UI_ID reveal_id;       // scrolled into view by ui_end_frame
     UI_KEY_QUEUE key_queues[2];  // [pending]: being filled; the other: this frame's
     u32 key_queue_pending;
@@ -734,6 +736,17 @@ YAPI UI_ID ui_focus_get(void);
 YAPI void ui_focus_move(UI_ID id);
 // True when this key was pressed while the box has focus.
 YAPI b8 ui_box_key_pressed(const UI_BOX* box, E_UI_KEY key);
+// For lists and trees: the arrows, Home, End, Page Up, Page Down or Enter that was pressed while the list or a row in it has the
+// focus, or UI_KEY_NONE. It keeps the focus then, also when the row isn't there anymore. takes_hover: it also gets the focus when
+// the pointer moves over it and nothing is typed, so that nobody has to click first. Call it every frame that the list is built.
+// @param out_is_adding Shift is held: the selection grows. May be 0.
+YAPI E_UI_KEY ui_list_key(UI_BOX* list, b8 takes_hover, b8* out_is_adding);
+// Gives a list the focus without a ring around it, such as after something in it was typed.
+YAPI void ui_list_focus_set(UI_ID list_id);
+// The arrows are for a list now, not for what else reads them.
+YAPI b8 ui_list_is_focused(void);
+// The row that a key goes to, for lists with columns (1: rows only). current: count if there is none yet. page: rows that fit.
+YAPI u32 ui_list_step(E_UI_KEY key, u32 current, u32 count, u32 columns, u32 page);
 // True when a UI box has keyboard focus or a popup is open: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);
 // Lets go of the keyboard: drops focus and closes popups that aren't modal. For when something outside

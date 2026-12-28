@@ -595,6 +595,47 @@ static void entity_menu_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* sta
     }
 }
 
+// The arrows go from row to row, and close and open them.
+static void keys_update(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config, b8 can_change) {
+    UI_BOX* list = ui_box_from_id(ui_id_from_label("scene_vlist"));
+    b8 is_adding;
+    const E_UI_KEY key = ui_list_key(list, config->keys_by_pointer, &is_adding);
+    if (key == UI_KEY_NONE || !state->row_count || config->ignores_keys) return;
+    u32 at = 0;
+    while (at < state->row_count && !(context->selection.count && entity_handle_equals(state->rows[at].entity, context->selection.primary))) ++at;
+    const SCENE_TREE_ROW* row = at < state->row_count ? &state->rows[at] : 0;
+    u32 to = at;
+    if (key == UI_KEY_ENTER) {
+        if (row && can_change && !is_adding) panel_scene_tree_rename_begin(context, state, row->entity);
+        return;
+    } else if (row && key == UI_KEY_LEFT) {
+        if (row->has_children && !row->is_collapsed) toggle_collapsed(state, row->entity);
+        else for (u32 i = at; i-- > 0;) if (state->rows[i].depth < row->depth) {
+            to = i;
+            break;
+        }
+    } else if (row && key == UI_KEY_RIGHT) {
+        if (row->has_children && row->is_collapsed) toggle_collapsed(state, row->entity);
+        else if (row->has_children && at + 1 < state->row_count) to = at + 1;
+    } else {
+        to = ui_list_step(key, at, state->row_count, 1, (u32)(list->rect.h / editor_sizes()->control_height));
+    }
+    engine_request_redraw();
+    if (to == at) return;
+    if (!is_adding || !row || key == UI_KEY_LEFT || key == UI_KEY_RIGHT) {
+        edit_selection_set(context, state->rows[to].entity);
+        return;
+    }
+    // Back over rows that are selected takes them away again.
+    for (u32 i = at; i != to;) {
+        const u32 next = i < to ? i + 1 : i - 1;
+        if (edit_selection_contains(context, state->rows[next].entity)) edit_selection_toggle(context, state->rows[i].entity);
+        edit_selection_add(context, state->rows[next].entity);
+        i = next;
+    }
+    edit_host_event(context, EDIT_EVENT_CHOSEN, 0);
+}
+
 static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config) {
     SCENE_TREE* tree = context->tree;
     if (!tree) {
@@ -650,6 +691,8 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
     editor_muted(ui_label(count_buf));
     ui_row_end();
 
+    keys_update(context, state, config, can_change);
+
     // Virtualized entity list.
     const UI_THEME* theme = ui_theme_get();
     const Color accent = theme->accent;
@@ -660,6 +703,11 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
     if (has_new_selection) selection_scroll_to(context, state);
     const UI_ID list_id = ui_id_from_label("scene_vlist");
     const UI_VLIST_RANGE range = ui_vlist_begin("scene_vlist", state->row_count, sizes->control_height, 0.0f);
+    UI_BOX* rows_box = ui_box_parent();
+    if (rows_box) {
+        rows_box->aria = UI_ARIA_TREE;
+        rows_box->aria_label = "Scene Tree";
+    }
     for (u32 i = range.first; i < range.last; ++i) {
         const SCENE_TREE_ROW row = state->rows[i];
         if (!yworld_is_alive(tree->world, row.entity)) continue;  // something in a row before removed it
@@ -733,8 +781,10 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
                         if (escaped) {
                             state->rename_active = false;
                             state->rename_entity = ENTITY_HANDLE_INVALID;
+                            ui_list_focus_set(list_id);  // the arrows go on from here
                         } else if ((res & UI_TEXT_INPUT_SUBMITTED) || (ui_focus_get() != input->id)) {
                             edit_rename(context, row.entity, state->rename_buf);
+                            if (res & UI_TEXT_INPUT_SUBMITTED) ui_list_focus_set(list_id);
                             state->rename_active = false;
                             state->rename_entity = ENTITY_HANDLE_INVALID;
                         }

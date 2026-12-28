@@ -112,6 +112,8 @@ typedef struct PANEL_SCENE_TREE_CONFIG {
     b8 (*row_build)(EDIT_CONTEXT* context, ENTITY_HANDLE entity, void* user);
     /** @brief Takes what is dropped. True while something is over it that fits: it is marked then. */
     b8 (*drop_build)(EDIT_CONTEXT* context, SCENE_TREE_DROP* drop, void* user);
+    b8 keys_by_pointer;  // the arrows are for it while the pointer is over it, not only after a click
+    b8 ignores_keys;     // in this frame: they mean something else, with Alt
     b8 is_readonly;  // only looking and selecting
     void* user;
 } PANEL_SCENE_TREE_CONFIG;

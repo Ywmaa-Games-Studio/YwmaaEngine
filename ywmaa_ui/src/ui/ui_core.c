@@ -1195,7 +1195,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->animating |= animate(&box->active_t, active, step);
         }
         if (box->flags & (UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) {
-            f32 focus = box->id == context->focused_id ? 1.0f : 0.0f;
+            f32 focus = box->id == context->focused_id && !context->focus_is_quiet ? 1.0f : 0.0f;
             context->animating |= animate(&box->focus_t, focus, step);
         }
     }
@@ -1312,6 +1312,7 @@ static void pointer_choose(UI_CONTEXT* context) {
     // A held one stays, also for the frame of its release. If it is gone, that press ends first.
     const UI_POINTER* chosen = was_held ? current : pressed ? pressed : current ? current : idle;
     context->pointer_present = chosen != 0;
+    context->pointer_has_moved = chosen && (chosen->position.x != context->pointer.position.x || chosen->position.y != context->pointer.position.y);
     if (chosen) {
         context->pointer = *chosen;
     } else {
@@ -2055,6 +2056,7 @@ void ui_focus_set(UI_ID id) {
     }
     if (context->focused_id != UI_ID_NONE) context->text_input_cancelled = true;
     context->focused_id = id;
+    context->focus_is_quiet = false;
     context->focus_edit = (UI_TEXT_EDIT_STATE){0};
     context->focus_scroll = 0.0f;
     context->caret_has_goal_x = false;
@@ -2315,6 +2317,79 @@ void ui_focus_move(UI_ID id) {
     // Where the box is may not be known yet, but it is made where the caller is.
     if (ui_in_html_scope()) context->html_focus_id = id;
     else focus_move_to(context, id);
+}
+
+static b8 pointer_is_in(const UI_CONTEXT* context, const UI_BOX* box) {
+    const Vector2 at = ui_box_local_pointer(box);
+    if (!context->pointer_present || at.x < 0.0f || at.y < 0.0f || at.x >= box->rect.w || at.y >= box->rect.h) return false;
+    // Between its rows, what is around it is hovered.
+    const UI_ID hot = context->hot_id;
+    return hot == UI_ID_NONE || hot == box->id || ui_box_is_inside(hot, box->id) || ui_box_is_inside(box->id, hot);
+}
+
+E_UI_KEY ui_list_key(UI_BOX* list, b8 takes_hover, b8* out_is_adding) {
+    UI_CONTEXT* context = g_ui_context;
+    if (out_is_adding) *out_is_adding = false;
+    if (!context || !list || list->id == UI_ID_NONE) return UI_KEY_NONE;
+    list->flags |= UI_BOX_FLAG_FOCUSABLE;
+    const UI_BOX* focused = ui_box_from_id(context->focused_id);
+    if ((focused && focused->role == UI_ROLE_TEXT_INPUT) || context->popup_depth > 0) return UI_KEY_NONE;
+    if (!focused || (focused != list && !ui_box_is_inside(focused->id, list->id))) {
+        if (takes_hover && !context->nav_active && !context->pointer_down && (!focused || context->pointer_has_moved) && pointer_is_in(context, list)) {
+            ui_focus_set(list->id);
+            context->focus_is_quiet = true;
+        }
+        return UI_KEY_NONE;
+    }
+    u32 count;
+    const UI_KEY_EVENT* events = ui_key_events_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        if (events[i].type != UI_KEY_EVENT_KEY) continue;
+        const E_UI_KEY key = (E_UI_KEY)events[i].key;
+        const b8 is_for_list = key == UI_KEY_UP || key == UI_KEY_DOWN || key == UI_KEY_LEFT || key == UI_KEY_RIGHT || key == UI_KEY_HOME || key == UI_KEY_END ||
+                               key == UI_KEY_PAGE_UP || key == UI_KEY_PAGE_DOWN || key == UI_KEY_ENTER;
+        if (!is_for_list) continue;
+        if (out_is_adding) *out_is_adding = (events[i].modifiers & UI_MODIFIER_SHIFT) != 0;
+        if (context->focused_id != list->id && !context->nav_active) {
+            ui_focus_set(list->id);
+            context->focus_is_quiet = true;
+        }
+        if (!ui_box_is_rtl(list)) return key;
+        return key == UI_KEY_LEFT ? UI_KEY_RIGHT : key == UI_KEY_RIGHT ? UI_KEY_LEFT : key;
+    }
+    return UI_KEY_NONE;
+}
+
+void ui_list_focus_set(UI_ID list_id) {
+    if (!g_ui_context) return;
+    ui_focus_set(list_id);
+    g_ui_context->focus_is_quiet = true;
+}
+
+b8 ui_list_is_focused(void) {
+    const UI_BOX* box = g_ui_context ? ui_box_from_id(g_ui_context->focused_id) : 0;
+    if (!box) return false;
+    return box->aria == UI_ARIA_TREE || box->aria == UI_ARIA_LIST_BOX || box->aria == UI_ARIA_TREE_ITEM || box->aria == UI_ARIA_OPTION;
+}
+
+u32 ui_list_step(E_UI_KEY key, u32 current, u32 count, u32 columns, u32 page) {
+    if (!count) return 0;
+    if (!columns) columns = 1;
+    if (!page) page = 1;
+    if (current >= count) return key == UI_KEY_UP || key == UI_KEY_END ? count - 1 : 0;
+    const u32 last = count - 1, jump = page * columns;
+    switch (key) {
+        case UI_KEY_UP: return current >= columns ? current - columns : current;
+        // From the last but one line also to a last one that is shorter.
+        case UI_KEY_DOWN: return current + columns <= last ? current + columns : current / columns < last / columns ? last : current;
+        case UI_KEY_LEFT: return columns > 1 && current ? current - 1 : current;
+        case UI_KEY_RIGHT: return columns > 1 && current < last ? current + 1 : current;
+        case UI_KEY_HOME: return 0;
+        case UI_KEY_END: return last;
+        case UI_KEY_PAGE_UP: return current >= jump ? current - jump : current % columns;
+        case UI_KEY_PAGE_DOWN: return current + jump <= last ? current + jump : last;
+        default: return current;
+    }
 }
 
 b8 ui_box_key_pressed(const UI_BOX* box, E_UI_KEY key) {

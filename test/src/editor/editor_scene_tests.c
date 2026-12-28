@@ -329,6 +329,53 @@ static u8 editor_scene_rows_are_dropped(void) {
     return true;
 }
 
+static ENTITY_HANDLE tree_key(TEST_HOST* host, E_UI_KEY key, u8 modifiers) {
+    ui_event_key(key, modifiers);
+    for (u32 i = 0; i < 2; ++i) host_frame(host, 100.0f, 300.0f, false);
+    return host->editor.edit.selection.count ? host->editor.edit.selection.primary : ENTITY_HANDLE_INVALID;
+}
+
+static u8 editor_scene_arrow_keys(void) {
+    TEST_HOST host;
+    expect_to_be_true(host_begin(&host));
+    EDIT_CONTEXT* edit = &host.editor.edit;
+    ENTITY_HANDLE e[3];
+    for (u32 i = 0; i < 3; ++i) e[i] = edit_create(edit, EDIT_PRESET_MESH, i == 1 ? e[0] : host.root);
+    edit_selection_clear(edit);
+    // The rows: root, 0 with 1 in it, 2. The pointer is over the list, nothing was clicked.
+    for (u32 i = 0; i < 4; ++i) host_frame(&host, 100.0f, 300.0f, false);
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_DOWN, 0), host.root));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_DOWN, 0), e[0]));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_RIGHT, 0), e[1]));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_LEFT, 0), e[0]));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_LEFT, 0), e[0]));  // folded
+    expect_should_be(3, host.editor.scene_tree_panel.row_count);
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_DOWN, 0), e[2]));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_HOME, 0), host.root));
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_END, 0), e[2]));
+    // With Shift it grows, and gets smaller on the way back.
+    tree_key(&host, UI_KEY_UP, UI_MODIFIER_SHIFT);
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_UP, UI_MODIFIER_SHIFT), host.root));
+    expect_should_be(3, edit->selection.count);
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_DOWN, UI_MODIFIER_SHIFT), e[0]));
+    expect_should_be(2, edit->selection.count);
+    // Enter edits the name, and Enter again gives the arrows back.
+    tree_key(&host, UI_KEY_ENTER, 0);
+    expect_to_be_true(host.editor.scene_tree_panel.rename_active);
+    tree_key(&host, UI_KEY_ENTER, 0);
+    expect_to_be_false(host.editor.scene_tree_panel.rename_active);
+    expect_to_be_true(entity_handle_equals(tree_key(&host, UI_KEY_DOWN, 0), e[2]));
+    host_end(&host);
+    // In a grid.
+    expect_should_be(4, ui_list_step(UI_KEY_DOWN, 1, 5, 3, 2));
+    expect_should_be(4, ui_list_step(UI_KEY_DOWN, 2, 5, 3, 2));
+    expect_should_be(4, ui_list_step(UI_KEY_DOWN, 4, 5, 3, 2));
+    expect_should_be(1, ui_list_step(UI_KEY_UP, 4, 5, 3, 2));
+    expect_should_be(3, ui_list_step(UI_KEY_RIGHT, 2, 5, 3, 2));
+    expect_should_be(4, ui_list_step(UI_KEY_UP, 5, 5, 3, 2));
+    return true;
+}
+
 static u8 editor_scene_order_and_hiding(void) {
     TEST_HOST host;
     expect_to_be_true(host_begin(&host));
@@ -560,6 +607,7 @@ static u8 editor_panels_zero_steady_state_allocs(void) {
 void editor_scene_register_tests(void) {
     test_manager_register_test(editor_scene_presets_and_undo, "Editor Scene Tree spawns presets and undoes/redoes them");
     test_manager_register_test(editor_scene_rows_are_dropped, "Editor: rows of the Scene Tree are dropped above, below and into others");
+    test_manager_register_test(editor_scene_arrow_keys, "Editor: the arrow keys go through the Scene Tree");
     test_manager_register_test(editor_scene_order_and_hiding, "Editor: entities go between others, and several are hidden in one step");
     test_manager_register_test(editor_scene_reparent_rename_visibility_delete, "Editor Scene Tree reparents, renames, searches, hides, and deletes");
     test_manager_register_test(editor_inspector_all_property_types, "Editor Inspector handles all YPROPERTY_DESC types and Euler/Quat");

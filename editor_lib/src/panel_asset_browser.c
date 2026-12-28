@@ -1185,11 +1185,13 @@ static void rename_build(EDITOR* editor) {
     for (u32 i = 0; i < count; ++i) {
         if (keys[i].type != UI_KEY_EVENT_KEY || keys[i].key != UI_KEY_ESCAPE) continue;
         state->rename_path[0] = 0;
+        ui_list_focus_set(state->rename_list);  // the arrows go on from here
         return;
     }
     if (!(result & UI_TEXT_INPUT_SUBMITTED) && ui_focus_get() == input->id) return;
     char name[sizeof(state->rename_text)];
     memcpy(name, state->rename_text, sizeof(name));
+    if (result & UI_TEXT_INPUT_SUBMITTED) ui_list_focus_set(state->rename_list);
     panel_asset_browser_rename_commit(editor, name);
 }
 
@@ -1372,6 +1374,40 @@ static void tree_row_build(EDITOR* editor, u32 index, ACTIONS* actions, const ch
     ui_pop_id();
 }
 
+static b8 keys_are_for_lists(const EDITOR* editor) { return !editor->key_alt && !editor->key_control; }
+
+// The arrows show one folder after the other, and close and open them. Favorites are left out: they are shown further down too.
+static void tree_keys_update(EDITOR* editor, UI_BOX* list, ACTIONS* actions, const char** toggled) {
+    const PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    const E_UI_KEY key = ui_list_key(list, !editor->is_embedded, 0);
+    if (key == UI_KEY_NONE || !keys_are_for_lists(editor)) return;
+    u32 first = 0;
+    const u32 end = (u32)darray_length(state->folders);
+    while (first < end && state->folders[first].kind != ASSET_FOLDER_ROW_FOLDER) ++first;
+    u32 at = first;
+    while (at < end && strcmp(state->texts + state->folders[at].path, state->folder) != 0) ++at;
+    if (first == end) return;
+    const ASSET_FOLDER_ROW* row = at < end ? &state->folders[at] : 0;
+    u32 to = at;
+    if (row && (key == UI_KEY_ENTER || (key == UI_KEY_LEFT && row->is_expanded) || (key == UI_KEY_RIGHT && !row->is_expanded))) {
+        if (row->has_children) *toggled = state->texts + row->path;
+    } else if (row && key == UI_KEY_LEFT) {
+        for (u32 i = at; i-- > first;) if (state->folders[i].depth < row->depth) {
+            to = i;
+            break;
+        }
+    } else if (row && key == UI_KEY_RIGHT) {
+        if (row->has_children && at + 1 < end) to = at + 1;
+    } else if (key != UI_KEY_ENTER) {
+        to = first + ui_list_step(key, at - first, end - first, 1, (u32)(list->rect.h / editor_sizes()->control_height));
+    }
+    if (to == at) return;
+    snprintf(actions->open_folder, sizeof(actions->open_folder), "%s", state->texts + state->folders[to].path);
+    const f32 height = editor_sizes()->control_height, top = (f32)to * height;
+    if (top < list->scroll[1]) ui_scroll_set(list, 0.0f, YMAX(top - height, 0.0f));
+    else if (top + height > list->scroll[1] + list->rect.h) ui_scroll_set(list, 0.0f, top + 2.0f * height - list->rect.h);
+    engine_request_redraw();
+}
 
 static void tree_build(EDITOR* editor, ACTIONS* actions, b8 is_above, Vector2 pane) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
@@ -1386,6 +1422,8 @@ static void tree_build(EDITOR* editor, ACTIONS* actions, b8 is_above, Vector2 pa
     UI_BOX* list = ui_box_parent();
     list->aria = UI_ARIA_TREE;
     list->aria_label = "Folders";
+    if (state->rename_in_tree) state->rename_list = list->id;
+    tree_keys_update(editor, list, actions, &toggled);
     for (u32 i = range.first; i < range.last; ++i) tree_row_build(editor, i, actions, &toggled);
     ui_vlist_end();
     ui_column_end();
@@ -1530,6 +1568,36 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
     ui_pop_id();
 }
 
+static void rows_keys_update(EDITOR* editor, UI_BOX* list, u32 columns, f32 height, ACTIONS* actions) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    b8 is_adding;
+    const E_UI_KEY key = ui_list_key(list, !editor->is_embedded, &is_adding);
+    const u32 count = (u32)darray_length(state->rows), selected = editor_assets_selected_count(editor);
+    if (key == UI_KEY_NONE || !count || !keys_are_for_lists(editor)) return;
+    u32 at = 0;
+    while (at < count && !(selected && strcmp(row_path(state, at), editor->assets.selected[selected - 1]) == 0)) ++at;
+    if (key == UI_KEY_ENTER) {
+        if (at < count) row_open(editor, &state->rows[at], row_path(state, at), actions);
+        return;
+    }
+    const u32 to = ui_list_step(key, at, count, columns, (u32)(list->rect.h / height));
+    if (!is_adding || at == count) {
+        editor_assets_select(editor, row_path(state, to));
+    } else {
+        // Back over those that are selected takes them away again.
+        for (u32 i = at; i != to;) {
+            const u32 next = i < to ? i + 1 : i - 1;
+            if (editor_assets_is_selected(editor, row_path(state, next))) editor_assets_select_toggle(editor, row_path(state, i));
+            editor_assets_select_add(editor, row_path(state, next));
+            i = next;
+        }
+    }
+    const f32 top = (f32)(to / columns) * height;
+    if (top < list->scroll[1]) ui_scroll_set(list, 0.0f, top);
+    else if (top + height > list->scroll[1] + list->rect.h) ui_scroll_set(list, 0.0f, top + height - list->rect.h);
+    engine_request_redraw();
+}
+
 static void rows_build(EDITOR* editor, ACTIONS* actions) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     UI_BOX* column = ui_column_begin("asset_rows");
@@ -1548,6 +1616,11 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
     const char* key = state->is_grid ? "asset_grid" : "asset_list";
     const UI_ID id = ui_id_from_label(key);
     const UI_VLIST_RANGE range = ui_vlist_begin(key, lines, height, 0.0f);
+    UI_BOX* box = ui_box_parent();
+    box->aria = UI_ARIA_LIST_BOX;
+    box->aria_label = "Assets";
+    if (!state->rename_in_tree) state->rename_list = id;
+    rows_keys_update(editor, box, columns, height, actions);
     for (u32 line = range.first; line < range.last; ++line) {
         if (state->is_grid) {
             ui_push_id_u64(line);

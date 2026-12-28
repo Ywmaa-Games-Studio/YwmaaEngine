@@ -70,6 +70,7 @@ typedef struct PANEL_ASSET_BROWSER_STATE {
     b8 rename_needs_focus;
     b8 rename_in_tree;  // its row isn't in the list
     b8 has_tree;        // in the last frame
+    u64 rename_list;    // the box of the list that its field is in
 
     char path_text[VFS_PATH_MAX];  // the field above
     b8 path_had_focus;

@@ -130,7 +130,7 @@ static void scene_tree_keys_update(EDITOR* editor) {
 
 void editor_scene_tree_pane_build(EDITOR* editor) {
     scene_tree_keys_update(editor);
-    panel_scene_tree_build(&editor->edit, &editor->scene_tree_panel, &(PANEL_SCENE_TREE_CONFIG){.create_menu_build = create_menu_build, .drop_build = drop_build, .user = editor});
+    panel_scene_tree_build(&editor->edit, &editor->scene_tree_panel, &(PANEL_SCENE_TREE_CONFIG){.create_menu_build = create_menu_build, .drop_build = drop_build, .keys_by_pointer = !editor->is_embedded, .ignores_keys = editor->key_alt || editor->key_control, .user = editor});
 }
 //END Scene Tree
 

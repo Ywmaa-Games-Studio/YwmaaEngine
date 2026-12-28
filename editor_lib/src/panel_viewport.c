@@ -618,7 +618,7 @@ static void keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
     if (input_is_key_just_pressed(KEY_T)) gizmo->is_local = !gizmo->is_local;
     if (input_is_key_just_pressed(KEY_Y)) gizmo->is_snapping = !gizmo->is_snapping;
     if (editor->is_embedded && input_is_key_just_pressed(KEY_F)) panel_viewport_focus(editor);
-    if (!editor->is_embedded) nudge_update(editor);  // a game turns its camera with the arrows
+    if (!editor->is_embedded && !ui_list_is_focused()) nudge_update(editor);  // a game turns its camera with the arrows
 }
 
 // Gizmo and picking. The pointer is the gizmo's first.
@@ -821,6 +821,8 @@ void panel_viewport_build(EDITOR* editor) {
         state->view = editor_view_create(&state->camera, (Vector2){{{(f32)width, (f32)height}}});
         const UI_SIGNAL signal = ui_box_signal(box);
         if (signal.press_started) ui_focus_set(box->id);
+        // The arrows were for a list until the pointer came here.
+        else if (signal.hovered && !editor->is_embedded && ui_context_get_current()->pointer_has_moved && ui_list_is_focused()) ui_focus_set(UI_ID_NONE);
         b8 is_left_taken;
         camera_input_update(state, box, signal.hovered, &is_left_taken);
         // The keys belong to the viewport while the pointer is over it, or after it was clicked.

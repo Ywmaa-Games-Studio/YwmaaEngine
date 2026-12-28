@@ -113,10 +113,27 @@ typedef struct GAME {
     struct SCENE_AUDIO* audio;
     // Plays the Animators (scene/scene_animation.h): scene_animation_play(game->animation, entity, "Walk", true, 0.2f).
     struct SCENE_ANIMATION* animation;
+    // Set it for a menu: bodies, characters and animations stand still, and `fixed_update` isn't called. `update` goes on, with
+    // the real delta_time, and so do sounds (scene_audio_pause). Systems in game->schedule run with a delta_time of 0.
+    b8 is_paused;
+    // The file that `scene` was loaded from.
+    char scene_path[VFS_PATH_MAX];
 } GAME;
 ```
 
 The game while it is played. The same one from `start` to `stop`.
+
+### game_scene_change
+
+```c
+b8 game_scene_change(GAME* game, const char* path);
+```
+
+Puts another scene in the place of `game->scene`: the next level, or the same one from its beginning. Everything below the old one is gone, so handles of its entities find nothing anymore. `state`, the schedules and scenes that were added without a parent stay. Call it in `update`, not while a query runs. `start` isn't called again.
+
+- `path`: Such as "res://`scenes/level_2.y_scene`". 0: the one that `game->scene` came from.
+
+**Returns:** False, with the reason in the log, if it can't be loaded. Then the old one stays.
 
 ### GAME_LIB
 

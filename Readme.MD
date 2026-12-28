@@ -51,6 +51,8 @@ Build & Run the editor : ```zig build editor``` opens this repository as a proje
 
 Example scenes, one for each topic, are in ```assets/scenes/examples```. Open them in the editor, or show one with ```zig build run -- --example=lights```
 
+A small, complete game made in the editor is in [games/gem_run](games/gem_run/README.md).
+
 Choosing the UI libraries : ```zig build -Dui=ywmaa,imgui``` builds the engine's own UI (`ywmaa`, the default), Dear ImGui (`imgui`), both, or neither (`none`). Add ```-- --ui=imgui``` to `zig build run` to load only some of the built ones.
 
 Building without sound output : ```zig build -Daudio=none```

@@ -476,7 +476,13 @@ static void reset_button_build(EDITOR* editor, const PROP_PATH* path, const char
         if (is_revert) revert_top_property(editor, path->comp_id, path->top_prop_name);
         else reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
     }
-    if (is_revert) ui_last_box()->style.text_color = ui_theme_get()->accent;
+    // Lower than a row with a checkbox, so that the rows below don't move when it appears.
+    UI_BOX* button = ui_last_box();
+    if (button) {
+        button->size[UI_AXIS_Y] = UI_FIXED(ui_theme_get()->font_size + 6.0f);
+        button->layout.padding.top = button->layout.padding.bottom = 0.0f;
+        if (is_revert) button->style.text_color = ui_theme_get()->accent;
+    }
     char text[VFS_PATH_MAX + 32] = "Reset to default";
     if (is_revert) {
         const char* from = scene_instance_path(editor->scene_tree, editor->scene_root, editor->selection.entities[0]);
@@ -1408,8 +1414,15 @@ void panel_inspector_build(EDITOR* editor) {
         UI_BOX* btn = ui_last_box();
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##add_comp_menu"));
+        state->add_filter[0] = 0;
     }
     if (ui_menu_begin("##add_comp_menu", state->add_popup_anchor)) {
+        const UI_ID filter_id = ui_id_from_label("##add_filter");
+        const b8 is_new = !ui_box_from_id(filter_id);  // the key that opened it isn't for the items
+        if (is_new) ui_focus_move(filter_id);
+        const u32 typed = ui_text_input("##add_filter", state->add_filter, sizeof(state->add_filter));
+        ui_accessible_name("Filter");
+        b8 takes_first = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED) && state->add_filter[0];
         if (missing_count == 0u) {
             ui_menu_item_ex("(All components present)", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
         } else {
@@ -1423,8 +1436,13 @@ void panel_inspector_build(EDITOR* editor) {
                         break;
                     }
                 }
-                if (all_have || yworld_component_is_detached(world, cid)) continue;
+                if (all_have || yworld_component_is_detached(world, cid) || !editor_text_has(desc->name, state->add_filter)) continue;
                 if (ui_menu_item(desc->name)) pending_add = cid;
+                if (takes_first) {
+                    takes_first = false;
+                    pending_add = cid;
+                    ui_popup_close();
+                }
                 if (desc->description) ui_tooltip(desc->description);
             }
         }

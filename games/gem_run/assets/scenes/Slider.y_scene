@@ -1,0 +1,14 @@
+!version = 1
+id = "4e2cba36-79aa-4e0a-90c5-8fd130ba15bc"
+
+[ext_resource]
+1 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+2 = { id = "ba44fc45-8022-440d-9cee-d03b5898b55b", path = "res://materials/hazard.y_material" }
+
+[entity id="fc916564" name="Slider"]
+Collider = {}
+HAZARD = {}
+MOVER = { seconds = 3.0, way = [4.0, 0.0, 0.0] }
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+Transform = { position = [-2.0, 0.6, -9.0] }
+TriggerArea = { reports_stay = true }

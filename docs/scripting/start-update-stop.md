@@ -65,10 +65,12 @@ Each function gets a pointer to the same [`GAME`](reference/game.md#game).
 | | |
 |---|---|
 | `game->tree` | The running scene: [Scenes and entities](scenes.md) |
-| `game->scene` | The first entity of the scene that the game started with |
+| `game->scene` | The first entity of the scene |
 | `game->delta_time` | Seconds since the last frame. In `fixed_update`, the seconds of a step |
 | `game->time`, `game->frame` | Seconds and frames since the start |
 | `game->quits` | Set it to `true` to end the game |
+| `game->is_paused` | Set it to `true` and physics and animations stand still: [Pause](menus.md#pause) |
+| `game->scene_path` | The file of the scene. `game_scene_change` goes to [another one](menus.md#start-again-or-another-level), or starts it again |
 | `game->state` | Yours. A good place for a pointer to your own data |
 | `game->schedule` | [Systems on several cores](systems.md) |
 | `game->physics` | [Physics](physics.md): pushing, areas and rays |

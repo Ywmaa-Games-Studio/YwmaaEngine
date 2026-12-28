@@ -271,6 +271,7 @@ typedef struct UI_CONTEXT {
     Vector2 finger_zoom_last[2];
     b8 fingers_ignored;     // a finger of that zoom is still down: it does nothing until all have lifted
     UI_ZOOM zoom;           // of the zoom_id box this frame, the point in window coordinates
+    UI_ID tip_pressed_id;  // was pressed: its tooltip comes again when the pointer has been elsewhere
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 press_started;  // the pointer went down this frame

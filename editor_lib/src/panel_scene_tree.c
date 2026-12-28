@@ -15,7 +15,6 @@
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
-#include <ctype.h>
 #include <string.h>
 
 #define TREE_ROW_HEIGHT 24.0f
@@ -59,17 +58,6 @@ static b8 grow_rows(PANEL_SCENE_TREE_STATE* state, u32 needed) {
     state->match_capacity = new_cap;
     state->row_capacity = new_cap;
     return true;
-}
-
-static b8 text_contains_ci(const char* text, const char* needle) {
-    if (!needle || !needle[0]) return true;
-    if (!text) return false;
-    for (; *text; ++text) {
-        u32 i = 0;
-        while (needle[i] && tolower((u8)text[i]) == tolower((u8)needle[i])) ++i;
-        if (!needle[i]) return true;
-    }
-    return false;
 }
 
 static b8 is_ancestor(const SCENE_TREE* tree, ENTITY_HANDLE maybe_ancestor, ENTITY_HANDLE entity) {
@@ -193,6 +181,7 @@ void panel_scene_tree_remap(PANEL_SCENE_TREE_STATE* state, const SCENE_UNDO* und
         if (entity_handle_is_valid(now)) state->collapsed[out++] = now;
     }
     state->collapsed_count = out;
+    state->shown_selection = scene_undo_entity_now(undo, state->shown_selection);
     if (state->rename_active) {
         state->rename_entity = scene_undo_entity_now(undo, state->rename_entity);
         if (!entity_handle_is_valid(state->rename_entity)) {
@@ -490,7 +479,7 @@ void panel_scene_tree_refresh(PANEL_SCENE_TREE_STATE* state, const SCENE_TREE* t
         char name_buf[128];
         for (u32 i = 0; i < full_count; ++i) {
             editor_entity_display_name(tree, state->rows[i].entity, name_buf, sizeof(name_buf));
-            state->match_flags[i] = text_contains_ci(name_buf, state->search) ? 1u : 0u;
+            state->match_flags[i] = editor_text_has(name_buf, state->search) ? 1u : 0u;
         }
         for (u32 i = full_count; i-- > 0u;) {
             u32 p = state->row_parents[i];
@@ -666,6 +655,31 @@ static void execute_pending_actions(EDITOR* editor) {
     }
 }
 
+// What was selected somewhere else, such as in the Viewport or by creating it, comes into view.
+static void selection_unfold(EDITOR* editor) {
+    PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+    const SCENE_TREE* tree = editor->scene_tree;
+    const HIERARCHY_COMP* node = yworld_get(tree->world, editor->selection.primary, tree->hierarchy);
+    while (node && entity_handle_is_valid(node->parent)) {
+        if (is_collapsed(state, node->parent)) toggle_collapsed(state, node->parent);
+        node = yworld_get(tree->world, node->parent, tree->hierarchy);
+    }
+}
+
+static void selection_scroll_to(EDITOR* editor) {
+    const PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
+    UI_BOX* list = ui_box_from_id(ui_id_from_label("scene_vlist"));
+    if (!list || list->rect.h <= 0.0f) return;
+    for (u32 i = 0; i < state->row_count; ++i) {
+        if (!entity_handle_equals(state->rows[i].entity, editor->selection.primary)) continue;
+        const f32 top = (f32)i * TREE_ROW_HEIGHT, scroll = list->scroll[UI_AXIS_Y];
+        // One row more, so that one sees that the list goes on. Layout keeps it inside.
+        if (top < scroll) ui_scroll_set(list, 0.0f, top - TREE_ROW_HEIGHT);
+        else if (top + TREE_ROW_HEIGHT > scroll + list->rect.h) ui_scroll_set(list, 0.0f, top + 2.0f * TREE_ROW_HEIGHT - list->rect.h);
+        return;
+    }
+}
+
 void panel_scene_tree_build(EDITOR* editor) {
     PANEL_SCENE_TREE_STATE* state = &editor->scene_tree_panel;
     SCENE_TREE* tree = editor->scene_tree;
@@ -674,6 +688,9 @@ void panel_scene_tree_build(EDITOR* editor) {
         return;
     }
 
+    const b8 has_new_selection = editor->selection.count > 0 && !entity_handle_equals(state->shown_selection, editor->selection.primary);
+    state->shown_selection = editor->selection.count > 0 ? editor->selection.primary : ENTITY_HANDLE_INVALID;
+    if (has_new_selection) selection_unfold(editor);
     panel_scene_tree_refresh(state, tree, editor->scene_root);
 
     UI_BOX* root = ui_column_begin("scene_tree");
@@ -717,6 +734,7 @@ void panel_scene_tree_build(EDITOR* editor) {
     const UI_THEME* theme = ui_theme_get();
     const Color accent = theme->accent;
     char name_buf[128];
+    if (has_new_selection) selection_scroll_to(editor);
     const UI_VLIST_RANGE range = ui_vlist_begin("scene_vlist", state->row_count, TREE_ROW_HEIGHT, 0.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         const SCENE_TREE_ROW row = state->rows[i];

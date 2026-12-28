@@ -244,7 +244,7 @@ b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
     result = result && project_path(&project, "assets/" NEW_SCENE_PATH, path) && scene_create(path, &project.entry_scene);
     text_copy(project.entry_scene_path, sizeof(project.entry_scene_path), "res://" NEW_SCENE_PATH);
     if (result && project_path(&project, ".gitignore", path) && !filesystem_exists(path)) {
-        static const char ignored[] = "# What the engine makes again, and this computer's settings\n.ywmaa/\n";
+        static const char ignored[] = "# What the engine and the build make again, and this computer's settings\n.ywmaa/\n.zig-cache/\nzig-out/\n";
         result = filesystem_write_file(path, ignored, sizeof(ignored) - 1);
     }
     // Last, so that a folder with this file is a whole project.

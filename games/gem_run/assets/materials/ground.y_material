@@ -1,0 +1,6 @@
+!version = 1
+id = "f2277d3f-7f2e-45f8-b23b-ad2937708e78"
+# What one walks on.
+albedo = [0.36, 0.66, 0.42, 1.0]
+light = "toon"
+outline = 0.02

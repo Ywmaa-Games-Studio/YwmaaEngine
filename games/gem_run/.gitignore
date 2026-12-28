@@ -1,0 +1,4 @@
+# What the engine and the build make again, and this computer's settings
+.ywmaa/
+.zig-cache/
+zig-out/

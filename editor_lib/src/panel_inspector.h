@@ -72,6 +72,7 @@ typedef struct PANEL_INSPECTOR_STATE {
 
     // Add-component popup anchor.
     Vector2 add_popup_anchor;
+    char add_filter[32];
 } PANEL_INSPECTOR_STATE;
 
 void panel_inspector_init(PANEL_INSPECTOR_STATE* state);

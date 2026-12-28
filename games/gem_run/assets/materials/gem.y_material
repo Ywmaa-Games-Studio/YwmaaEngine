@@ -1,0 +1,8 @@
+!version = 1
+id = "afad0849-f813-4a3e-af18-26da18cbcd81"
+# Glows a little.
+albedo = [1.0, 0.75, 0.15, 1.0]
+emissive = [1.0, 0.6, 0.1]
+emissive_strength = 0.8
+light = "toon"
+outline = 0.02

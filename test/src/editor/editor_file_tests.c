@@ -282,7 +282,11 @@ static u8 scenes_in_scenes(void) {
     expect_to_be_true(strcmp(scene_instance_path(tree, editor->scene_root, light), LAMP) == 0);
     expect_to_be_true(scene_instance_path(tree, editor->scene_root, named(editor, "Stone")) == 0);
 
+    // What gets selected is unfolded. It can be folded again, and stays so.
+    panel_scene_tree_collapse(&editor->scene_tree_panel, named(editor, "Lamp"));
     editor_selection_set(editor, light);
+    frame(&test);
+    expect_to_be_true(editor->scene_tree_panel.collapsed_count == 0);
     panel_scene_tree_collapse(&editor->scene_tree_panel, named(editor, "Lamp"));
     const f32 range = 20.0f;
     expect_to_be_true(scene_undo_property_set(editor->scene_undo, light, tree->point_light, yname_hash("range"), &range));

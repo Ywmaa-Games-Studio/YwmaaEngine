@@ -23,6 +23,9 @@
 #include <systems/job_system.h>
 #include <systems/model_system.h>
 #include <systems/resource_system.h>
+#ifdef YUI_YWMAA
+#include <ui/ui_core.h>
+#endif
 
 #ifndef YPHYSICS_NONE
 #include <core/plugin_loader.h>
@@ -513,6 +516,60 @@ static u8 finding_mistakes(const char* library) {
     return true;
 }
 
+#ifdef YUI_YWMAA
+static Vector2 text_measure(void* user_data, const UI_TEXT_DESC* text, f32 max_width) {
+    (void)user_data;
+    (void)max_width;
+    return (Vector2){{{(f32)text->length * text->font_size * 0.5f, text->font_size}}};
+}
+
+static void menu_frames(PLAYED* played, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        ui_begin_frame(800, 600);
+        frames(played, 1);
+        ui_end_frame();
+    }
+}
+
+// With the keyboard: Tab goes to a button, Enter presses it.
+static void menu_press(PLAYED* played, u32 button) {
+    for (u32 i = 0; i < button; ++i) ui_event_key(UI_KEY_TAB, 0);
+    menu_frames(played, 1);
+    ui_event_key(UI_KEY_ENTER, 0);
+    menu_frames(played, 2);
+}
+
+static u8 menus_check(const char* library) {
+    PLAYED played;
+    expect_to_be_true(play(&played, library, HEAD "[entity id=\"2\" name=\"Lamp\" parent=\"1\"]\nTransform = {}\n"));
+    menu_frames(&played, 5);
+    expect_to_be_true(played.run.game.is_paused);
+    yworld_despawn(played.run.game.tree->world, entity_get(&played, "Lamp"));
+    menu_press(&played, 1);
+    expect_to_be_true(!played.run.game.is_paused && entity_handle_is_valid(entity_get(&played, "Lamp")));
+    docs_key_press_later(KEY_ESCAPE, 0);
+    menu_frames(&played, 3);
+    expect_to_be_true(played.run.game.is_paused);
+    menu_press(&played, 1);
+    expect_to_be_true(!played.run.game.is_paused);
+    menu_frames(&played, 110);
+    expect_to_be_true(played.run.game.is_paused && !played.run.game.quits);
+    menu_press(&played, 2);
+    expect_to_be_true(played.run.game.quits);
+    end(&played);
+    return true;
+}
+
+static u8 menus(const char* library) {
+    static UI_CONTEXT context;
+    if (!ui_context_create(&(UI_CONFIG){.measure_text = text_measure}, &context)) return false;
+    ui_context_set_current(&context);
+    const u8 result = menus_check(library);
+    ui_context_destroy(&context);
+    return result;
+}
+#endif
+
 static u8 zig(const char* library) { return spins(library, true); }
 //END The pages
 
@@ -521,7 +578,11 @@ static const struct {
     u8 (*run)(const char* library);
 } pages[] = {
     {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
-    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"animation", animation_page}, {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
+    {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"animation", animation_page}, 
+#ifdef YUI_YWMAA
+    {"menus", menus},
+#endif
+    {"systems", systems}, {"finding-mistakes", finding_mistakes}, {"zig", zig},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))
 

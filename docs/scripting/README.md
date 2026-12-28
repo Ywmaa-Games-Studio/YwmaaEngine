@@ -20,8 +20,9 @@ Read it in this order the first time. Each page has a whole program that you can
 7. [Characters](characters.md): a player that walks, jumps and crouches.
 8. [Sound](sound.md): music, and sounds that come from where things are.
 9. [Animation](animation.md): characters that stand, walk and run, and steps that are heard.
-10. [Systems on several cores](systems.md): for games with thousands of things.
-11. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
+10. [Menus and score](menus.md): a start menu, a pause, the end, and starting again.
+11. [Systems on several cores](systems.md): for games with thousands of things.
+12. [Finding mistakes](finding-mistakes.md): messages, lines in the world, crashes, and the usual mistakes.
 
 [The same in Zig](zig.md): everything above works in Zig too.
 

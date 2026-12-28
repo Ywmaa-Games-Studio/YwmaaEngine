@@ -1,0 +1,7 @@
+!version = 1
+id = "7dcd0e41-f484-46a4-a710-2fd971b82dc3"
+# The way out glows.
+albedo = [0.3, 0.9, 1.0, 1.0]
+emissive = [0.2, 0.8, 1.0]
+emissive_strength = 3.0
+light = "toon"

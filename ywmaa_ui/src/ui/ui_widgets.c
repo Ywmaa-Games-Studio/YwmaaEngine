@@ -739,6 +739,9 @@ void ui_tooltip(const char* text) {
     if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
     const UI_ID id = context->tip_id != UI_ID_NONE ? context->tip_id : context->hot_id;
     if (id == UI_ID_NONE || target->id != id || context->dragging) return;
+    // Who presses it knows what it is, and a menu may be there now.
+    if (context->active_id == id) context->tip_pressed_id = id;
+    if (context->tip_pressed_id == id) return;
     // An open dropdown's menu is there. Items in a menu have their own.
     const UI_BOX* parent = &context->boxes[target->parent];
     if (!(parent->flags & UI_BOX_FLAG_POPUP) && ui_popup_is_open(parent->id)) return;

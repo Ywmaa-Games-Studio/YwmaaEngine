@@ -610,7 +610,8 @@ static void twins_question_build(EDITOR* editor) {
         ui_separator(0);
         for (i32 side = 0; side < 2; ++side) {
             ui_push_id_u64((u64)side);
-            ui_radio_key("##twin", state->twins[i].paths[side] + 6, &state->twins[i].renewed, side);
+            const char* path = state->twins[i].paths[side];
+            ui_radio_key("##twin", path + (strncmp(path, "res://", 6) == 0 ? 6 : 0), &state->twins[i].renewed, side);
             ui_pop_id();
         }
         ui_pop_id();

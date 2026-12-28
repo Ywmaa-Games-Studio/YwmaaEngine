@@ -1,0 +1,6 @@
+!version = 1
+id = "3bcc0e33-0d43-4aa6-aa60-6b3c384205af"
+# Bridges and stairs.
+albedo = [0.62, 0.6, 0.68, 1.0]
+light = "toon"
+outline = 0.02

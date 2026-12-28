@@ -57,8 +57,7 @@ static void lines_clear(EDITOR_CONSOLE* console) {
     console->is_changed = true;
 }
 
-// Upper and lower case are the same, for ASCII.
-static b8 text_has(const char* text, const char* part) {
+b8 editor_text_has(const char* text, const char* part) {
     if (!part[0]) return true;
     for (; *text; ++text) {
         u32 i = 0;
@@ -73,7 +72,7 @@ static void shown_update(EDITOR_CONSOLE* console) {
     console->shown_count = 0;
     for (u32 i = 0; i < console->count; ++i) {
         const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + i) % EDITOR_CONSOLE_LINES];
-        if (line->level <= levels[console->level] && text_has(line->text, console->search)) console->shown[console->shown_count++] = i;
+        if (line->level <= levels[console->level] && editor_text_has(line->text, console->search)) console->shown[console->shown_count++] = i;
     }
 }
 //END Lines

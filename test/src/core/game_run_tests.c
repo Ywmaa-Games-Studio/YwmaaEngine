@@ -266,9 +266,49 @@ static u8 games_with_physics_run(void) {
     vfs_unmount("res");
     return true;
 }
+
+// The next level, the same one again, and one that isn't there.
+static u8 scenes_change(void) {
+    expect_to_be_true(begin() && filesystem_write_file("res://next.y_scene", fall_text, strlen(fall_text)));
+    GAME_RUN run;
+    expect_to_be_true(game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = SCENE}));
+    GAME* game = &run.game;
+    const ENTITY_HANDLE first = game->scene;
+    YWORLD_STATS stats;
+    yworld_stats(game->tree->world, &stats);
+    const u32 count = stats.entity_count;
+    expect_to_be_false(game_scene_change(game, "res://nothing.y_scene"));
+    expect_to_be_true(entity_handle_equals(game->scene, first) && !strcmp(game->scene_path, SCENE));
+    expect_to_be_true(game_scene_change(game, 0));
+    expect_to_be_true(!yworld_is_alive(game->tree->world, first) && game_run_has_camera(&run));
+    yworld_stats(game->tree->world, &stats);
+    expect_to_be_true(stats.entity_count == count);
+    game_run_update(&run, 0.1f);
+    expect_to_be_true(game_scene_change(game, "res://next.y_scene"));
+    expect_to_be_true(!game_run_has_camera(&run) && !strcmp(game->scene_path, "res://next.y_scene"));
+    for (u32 i = 0; i < 40; ++i) game_run_update(&run, 0.05f);
+    expect_to_be_true(!yphysics_is_available() || yabs(box_height(game) - 0.5f) < 0.03f);
+    // The box is above again, with nothing left of its fall.
+    expect_to_be_true(game_scene_change(game, 0) && box_height(game) == 3.0f);
+    // While it is paused, nothing falls, nobody steps and no old events are told.
+    game->is_paused = true;
+    const u64 step = game->step;
+    for (u32 i = 0; i < 20; ++i) {
+        game_run_update(&run, 0.05f);
+        expect_to_be_true(enters_count(game) == 0);
+    }
+    expect_to_be_true(game->step == step && box_height(game) == 3.0f && game->frame == 61);
+    game->is_paused = false;
+    for (u32 i = 0; i < 40; ++i) game_run_update(&run, 0.05f);
+    expect_to_be_true(game->step > step && (!yphysics_is_available() || yabs(box_height(game) - 0.5f) < 0.03f));
+    game_run_stop(&run);
+    vfs_unmount("res");
+    return true;
+}
 //END A game with physics
 
 void game_run_register_tests(void) {
+    test_manager_register_test(scenes_change, "Game: another scene in the place of the first, the same again, and a pause");
     test_manager_register_test(games_with_physics_run, "Game: bodies fall, with fixed_update and both schedules in their order");
     test_manager_register_test(games_run, "Game: a scene is played with start, update, systems and stop");
     test_manager_register_test(games_without_code_run, "Game: a scene is played without a library");

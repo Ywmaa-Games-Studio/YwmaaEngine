@@ -1,0 +1,31 @@
+!version = 1
+id = "e1983ace-4c00-4fce-8217-7b0848b60385"
+importer = "gltf"
+type = "model"
+
+[ext_resource]
+1 = { id = "8c945dbb-e870-4a1e-86cb-d6c82219b1fb", path = "res://sounds/step.wav" }
+
+[sub_asset_overrides]
+anim:Jump_Land.events = [{ name = "step", sound = @ext(1), time = 0.03 }]
+anim:Running_A.events = [{ name = "step", sound = @ext(1), time = 0.15 }, { name = "step", sound = @ext(1), time = 0.55 }]
+anim:Walking_A.events = [{ name = "step", sound = @ext(1), time = 0.05, volume = 0.6 }, { name = "step", sound = @ext(1), time = 0.58, volume = 0.6 }]
+
+[sub_assets]
+anim:Cheer = "8a78bfc7-30e1-41e0-a887-b4d46fadf8f8"
+anim:Idle = "0af8752f-16e6-4477-817d-23f713ec5769"
+anim:Jump_Idle = "4dbc2cf4-4d0f-4110-9dd4-769df19e4092"
+anim:Jump_Land = "2df27977-0edd-40fa-83e3-fbcdfc13216e"
+anim:Jump_Start = "2457b95a-68f4-44b2-b0d6-3f6ff4a787d8"
+anim:Running_A = "1ff7b084-caf8-4312-b8b8-59c51d8cb1e9"
+anim:Walking_A = "1af4c966-cb18-4b69-9891-1232b0a3b8a9"
+mat:rogue_texture = "072ffdd4-fd30-471b-9d9b-35bbc90b1d72"
+mesh:Cube.12634 = "17dc73f9-9e3d-487b-a0fd-5031ca202e75"
+mesh:Cube.187 = "bfb66986-a25f-4861-9a2f-c20bf29b3b4b"
+mesh:Cube.194 = "92602a49-deee-4b50-ac1d-18d58da907ea"
+mesh:Cube.199 = "cf79b539-5c7d-47ca-8d39-5c1f61ce9d01"
+mesh:Cube.202 = "325d9756-594a-4594-86c5-3c6e72191e5c"
+mesh:PrototypePete_body.025 = "8981370e-8286-4148-8091-422694859c26"
+scene:Scene = "873d5228-83ca-476b-b3aa-ffab4aaf3d24"
+skel:Rig = "3d502c6d-ec99-4714-baab-c2ff4d919ded"
+tex:rogue_texture = "084f4d46-7649-4bd1-a6d6-d7311b0f120c"

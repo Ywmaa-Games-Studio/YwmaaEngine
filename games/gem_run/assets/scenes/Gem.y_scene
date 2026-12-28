@@ -1,0 +1,16 @@
+!version = 1
+id = "84152404-ad40-46c4-964d-db76ea4455e0"
+
+[ext_resource]
+1 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+2 = { id = "afad0849-f813-4a3e-af18-26da18cbcd81", path = "res://materials/gem.y_material" }
+3 = { id = "1d021251-3115-476b-8a00-ae7b4fb37428", path = "res://sounds/gem.wav" }
+
+[entity id="b7739bec" name="Gem"]
+AudioSource = { is_3d = false, sound = @ext(3) }
+Collider = { radius = 1.5, shape = "sphere" }
+GEM = {}
+MeshInstance = { material_override = @ext(2), mesh = @ext(1) }
+SPINNER = {}
+Transform = { rotation = [0.3649717, 0.115075134, 0.2778159, 0.88111955], scale = [0.4, 0.4, 0.4] }
+TriggerArea = {}

@@ -39,3 +39,5 @@ void editor_console_code_load(EDITOR_CONSOLE* console);
 /** @brief A line that isn't from this program's log, such as of the game that is played. */
 void editor_console_line_add(EDITOR_CONSOLE* console, E_LOG_LEVEL level, const char* text);
 void editor_console_build(EDITOR_CONSOLE* console);
+/** @brief Whether `part` is in the text. Upper and lower case are the same, for ASCII. For the search fields of all panes. */
+b8 editor_text_has(const char* text, const char* part);

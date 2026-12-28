@@ -1,0 +1,13 @@
+!version = 1
+id = "54ba09c7-9ef6-4a78-821e-901831f113c6"
+name = "Gem Run"
+
+[ext_resource]
+1 = { id = "adfa4b3c-5a70-4648-85b8-95093f43764a", path = "res://scenes/main.y_scene" }
+
+[app]
+entry_scene = @ext(1)
+renderer = "VULKAN"
+
+[plugins]
+game_lib = "gem_run"

@@ -60,13 +60,17 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    library.root_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ engine, "engine/src" }) });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src" }) |folder| {
+        library.root_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ engine, folder }) });
+    }
     library.root_module.addCSourceFiles(.{ .files = &.{"src/my_game.c"}, .flags = &.{"-DYIMPORT"} });
 
     // The engine's functions are in the program that loads this library. Windows wants to know which one.
     library.linker_allow_shlib_undefined = true;
     if (target.result.os.tag == .windows) {
-        library.root_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ engine, "zig-out/lib/engine.lib" }) });
+        for ([_][]const u8{ "engine.lib", "ywmaa_ui.lib" }) |name| {
+            library.root_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ engine, "zig-out/lib", name }) });
+        }
     }
     b.installArtifact(library);
 }

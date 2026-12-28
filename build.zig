@@ -1187,9 +1187,21 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         const test_docs_step = b.step("test-docs", "Check docs/scripting: the reference, the links, and that every example works. Part of test");
         if (docs_tool) |tool| {
-            addDocsTests(b, test_docs_step, tool, libengine, physics_plugin, target, testbed_flags.items);
+            addDocsTests(b, test_docs_step, tool, libengine, physics_plugin, ywmaa_ui_plugin, target, testbed_flags.items);
             test_step.dependOn(test_docs_step);
         }
+        if (ywmaa_ui_plugin) |ui| if (physics_plugin) |physics| {
+            const test_games_step = b.step("test-games", "Play games/gem_run to its end without a window. Part of test");
+            const play = b.addExecutable(.{ .name = "games_tests", .root_module = b.createModule(.{ .target = target, .optimize = .debug, .link_libc = true }) });
+            for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "physics_jolt/src" }) |path| play.root_module.addIncludePath(b.path(path));
+            play.root_module.addCSourceFiles(.{ .files = &.{ "test/games/main.c", "games/gem_run/src/gem_run.c", "games/gem_run/src/level.c", "games/gem_run/src/menu.c", "games/gem_run/src/player.c" }, .flags = testbed_flags.items });
+            for ([_]*std.Build.Step.Compile{ libengine, ui, physics }) |library| play.root_module.linkLibrary(library);
+            const run_play = b.addRunArtifact(play);
+            run_play.setCwd(b.path("."));
+            for ([_][]const u8{ "main", "Gem", "Slider" }) |scene| run_play.addFileInput(b.path(b.fmt("games/gem_run/assets/scenes/{s}.y_scene", .{scene})));
+            test_games_step.dependOn(&run_play.step);
+            test_step.dependOn(test_games_step);
+        };
         if (!runtime_importers) test_step.dependOn(&b.addFail("The tests need the importers. test-cooked-only checks a build without them.").step);
         if (!runtime_importers and target.result.ofmt == .elf) addSymbolCheck(b, b.step("test-cooked-only", "Check that nothing of the importers is left in the engine"), libengine, &.{ "+asset_cooked_model_load", "-cgltf_", "-stbi_", "-asset_cook_", "-asset_importer_", "-texture_compress_block" });
         const unit_test_step = b.step("test-unit", "Run only the unit tests, which are part of test");
@@ -2675,7 +2687,7 @@ fn addCSources(b: *std.Build, io: std.Io, module: *std.Build.Module, dir_path: [
 }
 
 /// Every example of docs/scripting, taken out of the pages and compiled as somebody would who copies it.
-fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Compile, libengine: *std.Build.Step.Compile, physics_plugin: ?*std.Build.Step.Compile, target: std.Build.ResolvedTarget, flags: []const []const u8) void {
+fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Compile, libengine: *std.Build.Step.Compile, physics_plugin: ?*std.Build.Step.Compile, ui_plugin: ?*std.Build.Step.Compile, target: std.Build.ResolvedTarget, flags: []const []const u8) void {
     const check = b.addRunArtifact(tool);
     check.setCwd(b.path("."));
     check.addArgs(&.{ "check", "docs/scripting", "test/docs/reference_examples.c" });
@@ -2695,6 +2707,10 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
         tests.root_module.addIncludePath(b.path("physics_jolt/src"));
         tests.root_module.linkLibrary(plugin);
     }
+    if (ui_plugin) |plugin| {
+        tests.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+        tests.root_module.linkLibrary(plugin);
+    }
     const run = b.addRunArtifact(tests);
     run.setCwd(b.path("."));
     step.dependOn(&run.step);
@@ -2710,13 +2726,19 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
         .{ .name = "characters", .page = "characters" },
         .{ .name = "sound", .page = "sound" },
         .{ .name = "animation", .page = "animation" },
+        .{ .name = "menus", .page = "menus" },
         .{ .name = "systems", .page = "systems" },
         .{ .name = "finding-mistakes", .page = "finding-mistakes" },
     }) |page| {
+        if (ui_plugin == null and std.mem.eql(u8, page.name, "menus")) continue;
         const library = b.addLibrary(.{ .name = b.fmt("docs_{s}", .{page.name}), .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = .debug, .link_libc = true }) });
         library.root_module.addIncludePath(b.path("engine/src"));
+        library.root_module.addIncludePath(b.path("ywmaa_ui/src"));
         library.root_module.addCSourceFile(.{ .file = examples.path(b, b.fmt("{s}/src/my_game.c", .{page.page})), .flags = &.{ "-DYIMPORT", page.flag, "-Wall", "-Werror", "-Wno-missing-braces" } });
-        if (target.result.os.tag == .windows) library.root_module.linkLibrary(libengine) else library.linker_allow_shlib_undefined = true;
+        if (target.result.os.tag == .windows) {
+            library.root_module.linkLibrary(libengine);
+            if (ui_plugin) |plugin| library.root_module.linkLibrary(plugin);
+        } else library.linker_allow_shlib_undefined = true;
         run.addPrefixedArtifactArg(b.fmt("{s}=", .{page.name}), library);
     }
     // And with the guide's own build.zig.

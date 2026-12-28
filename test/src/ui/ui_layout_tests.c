@@ -1759,6 +1759,67 @@ u8 ui_tooltip_of_labels_and_menus() {
     return true;
 }
 
+// A button that is pressed knows no tooltip until the pointer comes back: a menu may be where it would be.
+static b8 tip_is_shown(Vector2 pointer, b8 down) {
+    TEST_POINTER input = {.pointer = pointer, .pointer_present = true, .pointer_down = down};
+    test_pointer_set(&input);
+    ui_begin_frame(800, 600);
+    ui_button("press");
+    ui_tooltip("what it does");
+    ui_end_frame();
+    u32 count = 0;
+    const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) if (g_test_context.boxes[items[i].box].flags & UI_BOX_FLAG_OVERLAY) return true;
+    return false;
+}
+
+u8 ui_tooltip_after_press() {
+    const Vector2 on = {{{10.0f, 10.0f}}}, off = {{{700.0f, 500.0f}}};
+    test_ui_begin(0);
+    tip_is_shown(on, false);
+    expect_to_be_true(tip_is_shown(on, false));
+    expect_to_be_false(tip_is_shown(on, true));
+    expect_to_be_false(tip_is_shown(on, false));
+    expect_to_be_false(tip_is_shown(on, false));
+    tip_is_shown(off, false);
+    expect_to_be_true(tip_is_shown(on, false));
+    test_ui_end();
+    return true;
+}
+
+static void two_inputs_frame(char texts[2][16]) {
+    ui_begin_frame(800, 600);
+    ui_text_input("first", texts[0], sizeof(texts[0]));
+    ui_text_input("second", texts[1], sizeof(texts[1]));
+    ui_end_frame();
+}
+
+// A slow frame gets all of this at once: "10", Tab, "25", Tab back, "3".
+u8 ui_text_and_tab_in_one_frame() {
+    char texts[2][16] = {0};
+    test_ui_begin(0);
+    two_inputs_frame(texts);
+    ui_event_key(UI_KEY_TAB, 0);
+    two_inputs_frame(texts);
+    ui_event_char('1');
+    ui_event_char('0');
+    ui_event_key(UI_KEY_TAB, 0);
+    ui_event_paste("25", 2);
+    ui_event_key(UI_KEY_TAB, UI_MODIFIER_SHIFT);
+    ui_event_char('3');
+    two_inputs_frame(texts);
+    expect_to_be_true(strcmp("10", texts[0]) == 0);
+    expect_to_be_true(strcmp("", texts[1]) == 0);
+    expect_float_to_be(0.0f, ui_next_frame_delay());
+    two_inputs_frame(texts);
+    expect_to_be_true(strcmp("25", texts[1]) == 0);
+    two_inputs_frame(texts);
+    expect_to_be_true(strlen(texts[0]) == 3);
+    expect_to_be_true(strcmp("25", texts[1]) == 0);
+    test_ui_end();
+    return true;
+}
+
 // A dropdown at the bottom of a scroll area, in a panel at the given height.
 static i32 g_dropdown_selected;
 static UI_ID g_dropdown_id;
@@ -2491,6 +2552,8 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
     test_manager_register_test(ui_tooltip_placement, "UI tooltip: near the pointer, unclipped, inside the window");
     test_manager_register_test(ui_tooltip_of_labels_and_menus, "UI tooltip: on labels and on items in a menu");
+    test_manager_register_test(ui_tooltip_after_press, "UI tooltip hides after a press");
+    test_manager_register_test(ui_text_and_tab_in_one_frame, "UI text input: text and Tab in one frame go to the right fields");
     test_manager_register_test(ui_popup_layer, "UI popup: unclipped, above windows, flips, and closes");
     test_manager_register_test(ui_popup_input, "UI popup: wheel stays in it, dropped modals stop blocking");
     test_manager_register_test(ui_menu_placement, "UI menu: window coordinates, inside the window");

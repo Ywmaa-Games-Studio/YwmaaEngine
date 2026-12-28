@@ -251,6 +251,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 
 ## Later / Backlog
 
+- **`zig-out` keeps assets that were moved or deleted:** `zig build` only copies files there. After `scenes/box_scene.y_scene` moved to `scenes/tests/`, both were in `zig-out/bin/assets`, so the editor told about files with the same ID. Until the build removes them, delete `zig-out/bin/assets` by hand after such a change.
 - **Native C `.blend` SDNA fallback reader:** read raw meshes/transforms directly from `.blend` without requiring Blender installed (limited: no modifiers, Geometry Nodes, or shader evaluation).
 - **Full OpenUSD composition:** sublayers, variants, payloads, overrides, MaterialX, and live collaborative sync.
 - **Editor Asset Browser thumbnail cache:** render previews of meshes, materials, and prefabs into `.ywmaa/cache/thumbs/<uuid>.png`.

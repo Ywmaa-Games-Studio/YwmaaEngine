@@ -1091,6 +1091,7 @@ static void interaction_update(UI_CONTEXT* context) {
     }
     const u32 tip = top != UI_INDEX_NONE ? box_find_at_point(context, context->pointer.position, true) : UI_INDEX_NONE;
     context->tip_id = tip != UI_INDEX_NONE ? context->boxes[tip].id : UI_ID_NONE;
+    if (context->tip_pressed_id != context->hot_id) context->tip_pressed_id = UI_ID_NONE;
     context->zoom_id = context->finger_zoom_id != UI_ID_NONE ? context->finger_zoom_id : context->pending_zoom_id;
     context->pending_zoom_id = UI_ID_NONE;
     if (context->zoom_id == UI_ID_NONE) context->zoom_id = zoom_box_find(context, top);
@@ -1909,6 +1910,26 @@ static void key_event_push(UI_KEY_EVENT event) {
     queue->events[queue->count++] = event;
 }
 
+// This frame gets what was queued, but only up to a Tab that comes after other keys: those are for the box that has the focus
+// until then. Slow frames bring many keys at once.
+static void key_queue_take(UI_CONTEXT* context) {
+    UI_KEY_QUEUE* taken = key_queue_pending(context);
+    context->key_queue_pending ^= 1;
+    UI_KEY_QUEUE* later = key_queue_pending(context);
+    later->count = later->text_length = 0;
+    b8 has_other = false;
+    for (u32 i = 0; i < taken->count; ++i) {
+        const b8 is_tab = taken->events[i].type == UI_KEY_EVENT_KEY && taken->events[i].key == UI_KEY_TAB;
+        has_other |= !is_tab;
+        if (!is_tab || !has_other) continue;
+        later->count = taken->count - i;
+        ycopy_memory(later->events, &taken->events[i], later->count * sizeof(UI_KEY_EVENT));
+        ycopy_memory(later->text, taken->text, taken->text_length);  // the events keep their offsets
+        later->text_length = taken->text_length;
+        taken->count = i;
+    }
+}
+
 void ui_event_key(E_UI_KEY key, u32 modifiers) {
     if (key == UI_KEY_NONE) return;
     key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_KEY, .modifiers = (u8)modifiers, .key = (u16)key});
@@ -2678,7 +2699,12 @@ static void focus_nav_update(UI_CONTEXT* context) {
         const UI_KEY_EVENT* event = &keys->events[i];
         if (event->type != UI_KEY_EVENT_KEY) continue;
         if (event->key == UI_KEY_TAB) {
+            // What key_queue_take left for the next frame was typed after this Tab: another focus doesn't throw it away.
+            UI_KEY_QUEUE* later = key_queue_pending(context);
+            const u32 later_count = later->count, later_length = later->text_length;
             focus_move_order(context, (event->modifiers & UI_MODIFIER_SHIFT) ? -1 : 1);
+            later->count = later_count;
+            later->text_length = later_length;
             continue;
         }
         if (event->key == UI_KEY_ESCAPE && popup_can_close(context)) {
@@ -2721,7 +2747,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
 f32 ui_next_frame_delay(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return UI_FRAME_DELAY_NONE;
-    if (context->animating || drag_out_needs_frame(context)) return 0.0f;
+    if (context->animating || drag_out_needs_frame(context) || key_queue_pending(context)->count) return 0.0f;
     f32 delay = context->redraw_after;
     if (context->long_press_waiting) {
         f32 left = (f32)(UI_LONG_PRESS_TIME - (context->time - context->press_time));
@@ -2844,9 +2870,7 @@ void ui_begin_frame(f32 width, f32 height) {
         context->pending_wheel = 0.0f;
     }
     // Keys and nav actions queued since the last frame belong to this one.
-    context->key_queue_pending ^= 1;
-    key_queue_pending(context)->count = 0;
-    key_queue_pending(context)->text_length = 0;
+    key_queue_take(context);
     context->nav_queue_pending ^= 1;
     context->nav_counts[context->nav_queue_pending] = 0;
     focus_nav_update(context);

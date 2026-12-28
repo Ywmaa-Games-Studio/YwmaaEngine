@@ -209,6 +209,24 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **Watch out:** going back works in every game, because it restores snapshots. Playing a recording exactly needs a deterministic game and the same build, so say clearly when it isn't. State that a game keeps outside its world doesn't go back. Sounds and effects aren't played while moving the slider. In a network match only the own view stops. Memory for the kept seconds has a limit that can be set.
 - **Done when:** in a physics scene, a moment 5 seconds ago is found with the slider, its values are inspected, and the game continues from there. A recording from another PC gives the same hashes, and a mistake made on purpose is shown with tick and property.
 
+### 19. What the First Game Was Missing
+
+[Gem Run](../games/gem_run/README.md) was made in the editor from an empty project ([history](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)). The level, the character, lights and sounds needed nothing else. For the rest one had to leave the editor. In the order of how much it was in the way:
+
+- **Scope:**
+  - **New Project with code:** a choice that also writes `build.zig` and a first source file, as in [First steps](scripting/first-steps.md), with the right path to the engine and the library already entered. Now every new project begins with copying files.
+  - **Opening code:** a double-click on a file, and on an error in the console, opens the text editor of the system or a chosen one at that line. `src/` is shown somewhere.
+  - **Materials in the Inspector:** make one in the Asset Browser, and change its color, look and outline while seeing it. Now they are text files.
+  - **Copies of engine assets with what they need:** the copied Rogue still plays the engine's `step.wav`, and its license stayed behind. Ask whether to copy the files it refers to, and always take a `_license.txt` along.
+  - **Names that can be read:** lists of assets show `res://materials/haza...`, cut at the end, where the names differ. Show the name first and the folder small, or cut in the middle.
+- **Smaller things:**
+  - A component that was just added isn't scrolled into view.
+  - Fields for X, Y and Z show one decimal, so 0.75 looks like 0.8.
+  - An entity saved as a scene keeps its place in that scene. The place should stay with the instance, and the scene begin at 0.
+  - A MOVER's way can only be typed. A property that is a point or a way should have a handle in the Viewport.
+- **Files:** `core/project.c`, `editor_project_pane.c`, `panel_asset_browser.c`, `panel_inspector.c`, `editor_console.c`, `scene_file.c`.
+- **Done when:** the game of the [guide](scripting/README.md) and a level with own materials can be made without a file manager, and the text editor is only needed for code and opens by itself.
+
 ## Later / Backlog
 
 - **Balls, cylinders and capsules in the "+" menu,** beside the box (found with the example scenes, 2026-12-28). `ball.obj`, `cylinder.obj` and `capsule.obj` in the testbed's assets are such models; other projects don't have them. The same for a Collider that gets the shape of what it is added to.
@@ -216,7 +234,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **Several copies in a row or a grid** with a distance, such as for pillars and dominoes.
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
 - **Animation Timeline & Curve Editor** (now an Animator can be previewed, and a clip's events are a list in the Inspector of its model) built on the mockup curve canvas for skeletal clips and keyframed entity properties.
-- **More for the Asset Browser:** Play a sound, edit a `.y_material` in the Inspector, and warn when an asset is over a budget.
+- **More for the Asset Browser:** Play a sound, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md). Each one gets its pages in [docs/scripting](scripting/README.md).

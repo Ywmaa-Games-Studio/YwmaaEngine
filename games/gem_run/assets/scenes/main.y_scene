@@ -1,0 +1,196 @@
+!version = 1
+id = "adfa4b3c-5a70-4648-85b8-95093f43764a"
+
+[ext_resource]
+1 = { id = "84152404-ad40-46c4-964d-db76ea4455e0", path = "res://scenes/Gem.y_scene" }
+2 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+3 = { id = "f2277d3f-7f2e-45f8-b23b-ad2937708e78", path = "res://materials/ground.y_material" }
+4 = { id = "3bcc0e33-0d43-4aa6-aa60-6b3c384205af", path = "res://materials/stone.y_material" }
+5 = { id = "4e2cba36-79aa-4e0a-90c5-8fd130ba15bc", path = "res://scenes/Slider.y_scene" }
+6 = { id = "ba44fc45-8022-440d-9cee-d03b5898b55b", path = "res://materials/hazard.y_material" }
+7 = { id = "22e812e8-96f7-438b-80d9-dd25e768f8b5", path = "res://materials/platform.y_material" }
+8 = { id = "7dcd0e41-f484-46a4-a710-2fd971b82dc3", path = "res://materials/gate.y_material" }
+9 = { id = "e1983ace-4c00-4fce-8217-7b0848b60385", path = "res://models/Rogue.glb" }
+11 = { id = "223e99c7-c90e-405e-aa19-a203aa3a947d", path = "res://sounds/jump.wav" }
+12 = { id = "fcc782e3-0cc1-4044-9a5c-6f1c4a4e7777", path = "res://sounds/hurt.wav" }
+13 = { id = "8f01ca0f-59f4-44a9-8223-0f5e343a8809", path = "res://sounds/win.wav" }
+14 = { id = "d79779fa-1f06-445b-978d-896e087bcf60", path = "res://sounds/lose.wav" }
+15 = { id = "da668bb0-bfd6-4a94-984d-242118bc1b88", path = "res://sounds/click.wav" }
+16 = { id = "1a90e984-4094-4bf2-91e3-1585381a5934", path = "res://sounds/music.ogg" }
+17 = { id = "08ed9c60-cd07-4b28-9c43-1cc1e41e1fd9", path = "engine://skies/night.y_sky" }
+
+[entity id="1" name="main"]
+
+[entity id="f703bb5f" instance=@ext(1) parent="1"]
+Transform = { position = [-3.0, 0.7, -2.0] }
+
+[entity id="f22ec1b8" instance=@ext(1) name="Gem 2" parent="1"]
+Transform = { position = [0.0, 0.7, -3.5] }
+
+[entity id="575a3a14" instance=@ext(1) name="Gem 3" parent="1"]
+Transform = { position = [3.0, 0.7, -2.0] }
+
+[entity id="3a2ebec0" instance=@ext(1) name="Gem 4" parent="1"]
+Transform = { position = [0.0, 0.7, -11.5] }
+
+[entity id="5ae678cc" instance=@ext(1) name="Gem 5" parent="1"]
+Transform = { position = [-4.5, 0.7, -16.0] }
+
+[entity id="f641491f" instance=@ext(1) name="Gem 6" parent="1"]
+Transform = { position = [4.5, 0.7, -16.0] }
+
+[entity id="5bd8b816" instance=@ext(1) name="Gem 7" parent="1"]
+Transform = { position = [0.0, 0.7, -22.3] }
+
+[entity id="bb39bd44" instance=@ext(1) name="Gem 8" parent="1"]
+Transform = { position = [0.0, 1.6, -27.0] }
+
+[entity id="52145957" instance=@ext(1) name="Gem 9" parent="1"]
+Transform = { position = [4.0, 1.2, -33.0] }
+
+[entity id="92ec3cbd" instance=@ext(1) name="Gem 10" parent="1"]
+Transform = { position = [-4.0, 1.2, -39.5] }
+
+[entity id="be493eb1" instance=@ext(1) name="Gem 11" parent="1"]
+Transform = { position = [-2.5, 2.7, -46.0] }
+
+[entity id="d0860dc3" name="Start" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(3), mesh = @ext(2) }
+Transform = { position = [0.0, -0.5, 0.0], scale = [10.0, 1.0, 10.0] }
+
+[entity id="7841d169" name="Bridge" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(4), mesh = @ext(2) }
+Transform = { position = [0.0, -0.5, -9.0], scale = [3.0, 1.0, 8.0] }
+
+[entity id="9dfa00e2" name="Island" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(3), mesh = @ext(2) }
+Transform = { position = [0.0, -0.5, -18.0], scale = [12.0, 1.0, 10.0] }
+
+[entity id="bd656e91" name="Garden" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(3), mesh = @ext(2) }
+Transform = { position = [0.0, 0.0, -36.0], scale = [10.0, 1.0, 10.0] }
+
+[entity id="beb4e57a" name="Stair1" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(4), mesh = @ext(2) }
+Transform = { position = [0.0, 0.25, -41.75], scale = [4.0, 1.5, 1.5] }
+
+[entity id="bac9963a" name="Stair2" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(4), mesh = @ext(2) }
+Transform = { position = [0.0, 0.5, -43.25], scale = [4.0, 2.0, 1.5] }
+
+[entity id="33095c74" name="End" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(3), mesh = @ext(2) }
+Transform = { position = [0.0, 0.75, -48.0], scale = [8.0, 2.5, 8.0] }
+
+[entity id="d68e7315" instance=@ext(5) parent="1"]
+
+[entity id="566bed96" instance=@ext(5) name="Slider 2" parent="1"]
+MOVER = { seconds = 4.0, way = [8.0, 0.0, 0.0] }
+Transform = { position = [-4.0, 1.1, -34.0] }
+
+[entity id="1889f870" instance=@ext(5) name="Slider 3" parent="1"]
+MOVER = { seconds = 3.0, start = 0.5, way = [8.0, 0.0, 0.0] }
+Transform = { position = [-4.0, 1.1, -37.5] }
+
+[entity id="bb7f01a1" name="Bar" parent="1"]
+Collider = {}
+HAZARD = {}
+MeshInstance = { material_override = @ext(6), mesh = @ext(2) }
+SPINNER = { speed = 70.0 }
+Transform = { position = [0.0, 0.3, -18.0], scale = [8.0, 0.5, 0.5] }
+TriggerArea = { reports_stay = true }
+
+[entity id="d59f5c80" name="Platform" parent="1"]
+Collider = {}
+MOVER = { seconds = 7.0, way = [0.0, 0.5, -4.6] }
+MeshInstance = { material_override = @ext(7), mesh = @ext(2) }
+RigidBody = { type = "kinematic" }
+Transform = { position = [0.0, -0.25, -24.7], scale = [3.0, 0.5, 3.0] }
+
+[entity id="b3f1b4df" name="GateLeft" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(8), mesh = @ext(2) }
+Transform = { position = [-1.6, 3.5, -49.0], scale = [0.5, 3.0, 0.5] }
+
+[entity id="15fbbc31" name="GateRight" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(8), mesh = @ext(2) }
+Transform = { position = [1.6, 3.5, -49.0], scale = [0.5, 3.0, 0.5] }
+
+[entity id="30f62c1f" name="GateTop" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(8), mesh = @ext(2) }
+Transform = { position = [0.0, 5.2, -49.0], scale = [3.7, 0.4, 0.5] }
+
+[entity id="fb21643b" name="Goal" parent="1"]
+Collider = {}
+GOAL = true
+Transform = { position = [0.0, 3.5, -49.0], scale = [2.6, 3.0, 0.6] }
+TriggerArea = {}
+
+[entity id="3611739b" name="Checkpoint" parent="1"]
+CHECKPOINT = true
+Collider = {}
+Transform = { position = [0.0, 1.2, -13.4], scale = [10.0, 2.4, 0.6] }
+TriggerArea = {}
+
+[entity id="f0293988" name="Checkpoint 2" parent="1"]
+CHECKPOINT = true
+Collider = {}
+Transform = { position = [0.0, 1.7, -31.8], scale = [10.0, 2.4, 0.6] }
+TriggerArea = {}
+
+[entity id="36677d12" name="Player" parent="1"]
+CharacterController = {}
+PLAYER = { camera = @entity(d8c5aed8), figure = @entity(f06d274b) }
+Transform = { position = [0.0, 0.1, 3.0] }
+
+[entity id="f06d274b" instance=@ext(9) parent="36677d12"]
+Animator = { clip = "Idle" }
+Transform = { scale = [0.8, 0.8, 0.8] }
+
+[entity id="d8c5aed8" name="Camera" parent="36677d12"]
+Camera = {}
+Transform = {}
+
+[entity id="94d35e1c" name="Directional Light" parent="1"]
+DirectionalLight = {}
+Transform = { rotation = [-0.40305823, 0.27253202, 0.12708378, 0.8643611] }
+
+[entity id="b9e0564a" name="Sky" parent="1"]
+Sky = { sky = @ext(17) }
+Transform = {}
+
+[entity id="7a52ba2d" name="Sounds" parent="1"]
+Transform = {}
+
+[entity id="1c6ae030" name="Jump" parent="7a52ba2d"]
+AudioSource = { is_3d = false, sound = @ext(11) }
+Transform = {}
+
+[entity id="7d20fcf9" name="Hurt" parent="7a52ba2d"]
+AudioSource = { is_3d = false, sound = @ext(12) }
+Transform = {}
+
+[entity id="70e86aab" name="Win" parent="7a52ba2d"]
+AudioSource = { is_3d = false, sound = @ext(13) }
+Transform = {}
+
+[entity id="915cf9e3" name="Lose" parent="7a52ba2d"]
+AudioSource = { is_3d = false, sound = @ext(14) }
+Transform = {}
+
+[entity id="be28ef95" name="Click" parent="7a52ba2d"]
+AudioSource = { is_3d = false, sound = @ext(15) }
+Transform = {}
+
+[entity id="5df9dc15" name="Music" parent="7a52ba2d"]
+AudioSource = { is_3d = false, is_looping = true, plays_at_start = true, sound = @ext(16), volume = 0.45 }
+Transform = {}

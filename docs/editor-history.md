@@ -14,7 +14,7 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 **Projects** ([project.h](../engine/src/core/project.h)):
 - A project is a folder with a `project.yproj`. The engine reads it, not the editor, because a game without the editor will need it too.
 - Saving reads the file again and changes only its own values, so sections of plugins or of a newer editor stay. A file with a mistake is never written over.
-- New Project makes the file, an empty scene and a `.gitignore`. Files that are in the folder already stay.
+- New Project makes the file, an empty scene and a `.gitignore`, which also leaves out what `zig build` makes. Files that are in the folder already stay.
 - The entry scene, renderer, start memory and game library can be edited and are saved. The renderer and the start memory are for [the game](#play-and-the-editor-inside-a-game-2026-12-27), not for the editor.
 
 **Which file has what:**
@@ -476,3 +476,36 @@ The guide was followed word by word in a new project. That found:
 - **Pictures:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, `-Dhelp-texts=false`, `-Deditor=true`, Windows, web, Android, Quest, and without importers.
 - **Not tried:** running on Windows, Wayland and macOS, and by somebody who really is new to the engine.
+
+## A first game made in the editor (2026-12-28)
+
+[Gem Run](../games/gem_run/README.md): a third-person character collects gems, keeps away from moving red things, rides on a platform and reaches a gate. It has a start menu, a pause, a score with a best one that is kept, three lives, music and sounds, and screens for winning and losing.
+
+**How it was made:** beginning with New Project, everything in the level was placed with the editor's own menus and fields. Code, materials and sounds are files, as the editor can't make them.
+
+**What it showed:** larger gaps are now [step 19](roadmap-editor.md#19-what-the-first-game-was-missing) of the roadmap. These were fixed:
+
+| Problem | Now |
+|---|---|
+| A game couldn't start again or go to another level | `game_scene_change` ([game_lib.h](../engine/src/core/game_lib.h)) |
+| A game couldn't stand still for a menu | `game->is_paused` |
+| How a game builds its own menus was written nowhere | [Menus and score](scripting/menus.md) |
+| **+ Add Component** filled the whole window | a field to search; Enter takes the first one |
+| The Scene Tree didn't show what was just made or clicked in the Viewport | it unfolds and scrolls there |
+| The tooltip of **+** covered the first entry of its menu | a tooltip is gone after a press, until the pointer has been elsewhere |
+| When a slow frame got several keys, digits before a Tab landed in the next field | keys after a Tab wait for the next frame |
+| Rows in the Inspector moved when a value was changed, because of the button to reset it | the button is lower |
+| The Project pane was cut off when it is narrow | one column then |
+| The question about files with the same ID cut off the names of the engine's files | they are shown whole |
+| `.gitignore` of a new project didn't leave out `zig-out/` and `.zig-cache/` | it does |
+
+The tooltip and the keys are in `ywmaa_ui`, so all programs have them.
+
+**Decided:**
+- The game is in `games/`, as a project of its own, and not in the testbed: it is what somebody's project looks like, with its own `build.zig` and only the public functions.
+- Its look is drawn (toon light and outlines) in front of the night sky. A photographed sky didn't fit.
+
+**Checked:**
+- **By playing:** on a virtual X11 screen by script, with screenshots: all screens, on Vulkan and WebGPU, with the best score kept after a restart. The sound was recorded from a silent output.
+- **By a bot:** `zig build test-games` ([main.c](../test/games/main.c)) presses keys until all gems are collected and the gate is reached, then pauses, loses, and starts again. It takes a second and is part of `zig build test`.
+- **Not tried:** by a person, with a gamepad, and on Windows, the web and phones, where a project's own library can't be used yet.

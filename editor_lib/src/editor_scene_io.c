@@ -240,6 +240,8 @@ static void state_restore(EDITOR* editor, KEPT_STATE* kept) {
     for (u32 i = 0; i < kept->selected; ++i) editor_selection_add(editor, scene_file_key_find(editor->scene_tree, editor->scene_root, kept->keys[i]));
     const ENTITY_HANDLE primary = scene_file_key_find(editor->scene_tree, editor->scene_root, kept->primary);
     if (entity_handle_is_valid(primary)) editor->selection.primary = primary;
+    // It isn't a new selection: folds and scrolling stay.
+    if (kept->selected > 0) editor->scene_tree_panel.shown_selection = editor->selection.primary;
     for (u32 i = 0; i < kept->collapsed; ++i) {
         const ENTITY_HANDLE entity = scene_file_key_find(editor->scene_tree, editor->scene_root, kept->keys[kept->selected + i]);
         if (entity_handle_is_valid(entity)) panel_scene_tree_collapse(&editor->scene_tree_panel, entity);

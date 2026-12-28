@@ -108,4 +108,4 @@ A program that is about animations, or a game that works out movement itself, ge
 
 More: [Animation](reference/animation.md) has all functions.
 
-Next: [Systems on several cores](systems.md).
+Next: [Menus and score](menus.md).

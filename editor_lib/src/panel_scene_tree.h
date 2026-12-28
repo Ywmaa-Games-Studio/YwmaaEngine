@@ -93,6 +93,9 @@ typedef struct PANEL_SCENE_TREE_STATE {
     b8 pending_drop;  // of assets
     ENTITY_HANDLE pending_drop_parent, pending_drop_before;
 
+    // The selected entity that the list was last scrolled to.
+    ENTITY_HANDLE shown_selection;
+
     // Add popup anchor (updated when '+' button is clicked).
     Vector2 add_popup_anchor;
 } PANEL_SCENE_TREE_STATE;

@@ -55,10 +55,10 @@ static void name_build(const char* name, const char* help) {
     if (help) ui_tooltip(help);
 }
 
-static void library_build(EDITOR* editor) {
+static void library_build(EDITOR* editor, b8 is_narrow) {
     EDITOR_GAME_LIB* lib = &editor->game_lib;
     if (!lib->name[0] && !lib->can_build) return;
-    name_build("", 0);
+    if (!is_narrow) name_build("", 0);
     UI_BOX* column = ui_column_begin("library_state");
     column->size[UI_AXIS_X] = UI_GROW(1);
     if (lib->message[0]) {
@@ -81,7 +81,9 @@ void editor_project_pane_build(EDITOR* editor) {
     UI_SIZE field = UI_GROW(1);
     field.min = 120.0f;
     const UI_SIZE columns[] = {UI_FIT(), field};
-    UI_BOX* form = ui_grid_begin("form", columns, 2);
+    // Beside the Scene Tree there is no room for both: each name is above its field then.
+    const b8 is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < 400.0f;
+    UI_BOX* form = is_narrow ? ui_grid_begin("form", &columns[1], 1) : ui_grid_begin("form", columns, 2);
     form->size[UI_AXIS_X] = UI_GROW(1);
     form->layout.cross_align = UI_ALIGN_CENTER;
 
@@ -111,7 +113,7 @@ void editor_project_pane_build(EDITOR* editor) {
     name_build("Game library", "The library with the game's C or Zig code, without lib and .so. Empty: there is none");
     ui_text_input("##library", project->game_lib, sizeof(project->game_lib));
     ui_accessible_name("Game library");
-    if (!editor->is_embedded) library_build(editor);
+    if (!editor->is_embedded) library_build(editor, is_narrow);
 
     name_build("Folder", 0);
     ui_text_selectable(ui_paragraph(project->folder));

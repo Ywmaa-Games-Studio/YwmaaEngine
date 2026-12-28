@@ -1,0 +1,6 @@
+!version = 1
+id = "22e812e8-96f7-438b-80d9-dd25e768f8b5"
+# What moves and can be stood on.
+albedo = [0.25, 0.5, 0.85, 1.0]
+light = "toon"
+outline = 0.02

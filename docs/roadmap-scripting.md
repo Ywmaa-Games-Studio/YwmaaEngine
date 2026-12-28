@@ -187,6 +187,9 @@ Each step fits roughly one session. What exists already, the C and Zig library, 
 
 ## Later / Backlog (Post-v1)
 
+- **Pause as a choice of each entity:** `game->is_paused` stops all physics and animation. A character that moves in a pause menu needs an exception, as Godot's `process_mode`. Sounds go on, and should be a choice too.
+- **Loading the next scene in the background:** `game_scene_change` loads it at once, so a large one stops the picture. It needs a loading screen or two scenes at the same time.
+- **A project that is a game and has its own tests:** `test/games/main.c` plays Gem Run with a bot, but only inside this repository.
 - **WASM AOT compilation pipeline:** pre-compile `.wasm` mods to native AOT modules on desktop/servers for near-native speed.
 - **Remote mod browser / Workshop integration:** download/verify signed `.ypak` mods over `net_http` ([roadmap-networking.md](roadmap-networking.md)).
 - **Code-signed mods & deterministic verification:** verify signatures and deterministic WASM hashes before allowing mods into multiplayer lockstep/rollback lobbies.

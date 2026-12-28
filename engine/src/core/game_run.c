@@ -5,6 +5,8 @@
 #include "scene/scene_file.h"
 #include "scene/scene_tree.h"
 
+#include <stdio.h>
+
 static void clear(GAME_RUN* run) {
     if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
     if (run->game.fixed_schedule) plugin_schedule_destroy(run->game.fixed_schedule);
@@ -17,7 +19,7 @@ static void clear(GAME_RUN* run) {
 }
 
 static void stages_run(GAME* game, struct PLUGIN_SCHEDULE* schedule, u32 first, u32 last) {
-    const PLUGIN_SCHEDULE_RUN_PARAMS params = {.world = game->tree->world, .delta_time = game->delta_time, .frame_index = schedule == game->schedule ? game->frame : game->step, .frame_user_data = game};
+    const PLUGIN_SCHEDULE_RUN_PARAMS params = {.world = game->tree->world, .delta_time = game->is_paused ? 0.0f : game->delta_time, .frame_index = schedule == game->schedule ? game->frame : game->step, .frame_user_data = game};
     for (u32 stage = first; stage <= last; ++stage) {
         if (plugin_schedule_run_stage(schedule, (E_PLUGIN_SCHEDULE_STAGE)stage, &params)) continue;
         // Such as two systems that both have to be before the other. It would be the same in every frame.
@@ -70,6 +72,7 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
         if (!entity_handle_is_valid(game->scene)) problem = "its scene couldn't be loaded";
     }
     if (!problem) {
+        snprintf(game->scene_path, sizeof(game->scene_path), "%s", config->scene_path);
         // `start` can already ask where things are.
         scene_tree_update(game->tree);
         if (run->library->start && !run->library->start(game)) problem = "its library's start said no";
@@ -87,15 +90,28 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     game->time += delta_time;
     if (run->library->update) run->library->update(game);
     stages_run(game, game->schedule, STAGE_INPUT, STAGE_PRE_PHYSICS);
-    scene_physics_update(game->physics, delta_time);
+    scene_physics_update(game->physics, game->is_paused ? 0.0f : delta_time);
     game->delta_time = delta_time;
     stages_run(game, game->schedule, STAGE_PHYSICS, STAGE_TRANSFORM);
     scene_tree_update(game->tree);
-    scene_animation_update(game->animation, delta_time);
+    scene_animation_update(game->animation, game->is_paused ? 0.0f : delta_time);
     scene_surroundings_update(&run->surroundings, game->tree, game->scene, game->render_scene);
     stages_run(game, game->schedule, STAGE_PRE_RENDER, STAGE_RENDER_EXTRACT);
     scene_audio_update(game->audio, delta_time);
     ++game->frame;
+}
+
+b8 game_scene_change(GAME* game, const char* path) {
+    char wanted[VFS_PATH_MAX];
+    snprintf(wanted, sizeof(wanted), "%s", path ? path : game->scene_path);
+    const ENTITY_HANDLE scene = scene_file_load(game->tree, wanted, ENTITY_HANDLE_INVALID);
+    if (!entity_handle_is_valid(scene)) return false;
+    if (yworld_is_alive(game->tree->world, game->scene)) yworld_despawn(game->tree->world, game->scene);
+    game->scene = scene;
+    snprintf(game->scene_path, sizeof(game->scene_path), "%s", wanted);
+    // As in `start`: where things are can be asked right away.
+    scene_tree_update(game->tree);
+    return true;
 }
 
 void game_run_step(GAME_RUN* run) {

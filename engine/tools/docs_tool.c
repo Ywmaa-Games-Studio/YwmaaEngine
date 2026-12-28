@@ -54,6 +54,7 @@ static const PAGE pages[] = {
     {"names", "Names", "`yname`: texts that are compared often, as numbers.", "core/yname.h", {"yname_system_*"}},
     {"log", "Messages", "Write to the console.", "core/logger.h", {"logging_*", "log_output", "LOG_*"}},
     {"debug-lines", "Lines for finding mistakes", "Draw lines, boxes and arrows in the world for one frame.", "renderer/debug_lines.h", {"debug_lines_*", "DEBUG_LINE_VERTEX", "DEBUG_LINE_BATCH"}},
+    {"performance", "Performance", "Show how fast the game runs.", "systems/performance_overlay.h", {"performance_overlay_frame_*", "performance_overlay_game_time_add"}},
     {"running-without-a-window", "Running a game without a window", "For tests and servers.", "core/game_run.h", {0}},
 };
 #define PAGE_COUNT (sizeof(pages) / sizeof(pages[0]))

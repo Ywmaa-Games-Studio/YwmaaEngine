@@ -14,6 +14,7 @@
 #include <renderer/views/render_view_pick.h>
 #include <scene/collider_lines.h>
 #include <ui/ui_core.h>
+#include <systems/performance_overlay.h>
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 #include <ywmaa_ui_plugin_main.h>
@@ -700,6 +701,7 @@ void panel_viewport_tools_build(EDITOR* editor) {
     if (field) field->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->font_size * 6.0f);
     ui_tooltip(gizmo->tool == EDITOR_TOOL_ROTATE ? "Step in degrees" : "Step");
     if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (Shift+G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
+    if (!editor->is_embedded && tool_button("tool_performance", UI_ICON_GAUGE, "How fast it runs (F3): frame rate, detailed, hidden. While it is shown, the editor draws all the time", performance_overlay_get() != PERFORMANCE_OVERLAY_HIDDEN)) performance_overlay_next();
     if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
     ui_row_end();
 }
@@ -797,6 +799,7 @@ void panel_viewport_build(EDITOR* editor) {
         pointer_update(editor, &pointer, signs, sign_count);
         signs_build(editor, signs, sign_count, 0.0f, 0.0f);
         drop_update(editor, box, pointer.point);
+        performance_overlay_build();
     } else {
         engine_request_redraw();  // its place is known after the first frame
     }

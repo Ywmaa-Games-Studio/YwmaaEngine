@@ -570,3 +570,17 @@ A scale makes everything larger, also what is only read. A density makes larger 
 - **Pictures of the scene:** all the same in the 5 modes, in Release and Debug. `--stress-swap=2` and `--stress-rebuild=2`: no failures, nothing leaked.
 - **Builds:** Windows, web, Android, Quest, `-Dui=none` and `-Dui=imgui`.
 - **Not tried:** with real fingers on a phone or tablet, in a browser, on Windows, and what Automatic chooses on those devices.
+
+## How fast it runs, in the Viewport and in every game (2026-12-28)
+
+**F3**, the button with the gauge above the Viewport, or View > Performance: hidden, frame rate, detailed. The editor remembers it. In a game that is played, in the testbed and in own programs, the same is in the corner of the window ([Finding mistakes](scripting/finding-mistakes.md#how-fast-it-runs)).
+
+**How it works:** the engine measures and builds it ([performance_overlay.c](../engine/src/systems/performance_overlay.c)), with whichever UI runs, through the new `gui_overlay` ([gui.h](../engine/src/ui/gui.h), `UI_PLUGIN_API_VERSION` 17). It lets the pointer through. The Viewport calls `performance_overlay_build`, so it is part of the pane, and menus cover it.
+
+**Decided:**
+- The frame rate is from the time between two pictures. That of `metrics.h`, which the `[PERF]` line has, is from how long the work of a frame took, without what was waited for outside of it.
+- While it is shown, the editor draws all the time: with "Draw Only Changes" there would be nothing to measure.
+
+**Found with it:** asking for the video memory (`renderer_vram_budget_get`) waited for the render thread, about 50 ms each time. The memory overlay (F9) made the program stutter with it four times a second. It no longer waits.
+
+**Checked:** all suites with both UIs, with new tests for the numbers and for the pointer going through; pictures of the scene all the same in Release and Debug; stress runs with the overlay shown; Windows, web, Android and Quest builds. Looked at in Gem Run on Vulkan and WebGPU, in the testbed with both UIs, and in the editor with a restart. It costs about 0.1 ms per frame in the detailed mode. **Not tried:** in a browser, on Windows, the phone and the headset, and on a real screen with VSync: the virtual one allows about 40 FPS.

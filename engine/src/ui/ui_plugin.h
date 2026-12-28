@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 16
+#define UI_PLUGIN_API_VERSION 17
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -463,6 +463,35 @@ typedef enum E_UI_COMMON_TEXT_INPUT {
     UI_COMMON_TEXT_INPUT_SUBMITTED = 0x02  // Enter was pressed
 } E_UI_COMMON_TEXT_INPUT;
 
+// A few lines of text in a corner, such as the frame rate (systems/performance_overlay.h). It takes no input: the pointer goes through.
+typedef enum E_UI_COMMON_CORNER {
+    UI_COMMON_CORNER_TOP_LEFT = 0,
+    UI_COMMON_CORNER_TOP_RIGHT,
+    UI_COMMON_CORNER_BOTTOM_LEFT,
+    UI_COMMON_CORNER_BOTTOM_RIGHT
+} E_UI_COMMON_CORNER;
+
+typedef struct UI_COMMON_OVERLAY_LINE {
+    const char* label;  // at the left
+    const char* value;  // at the right, or 0
+    Color color;        // alpha 0: that of other text
+    b8 is_large;
+} UI_COMMON_OVERLAY_LINE;
+
+typedef struct UI_COMMON_OVERLAY {
+    const char* key;
+    E_UI_COMMON_CORNER corner;
+    b8 is_inside;  // in the box or window that is being built. Otherwise in the whole window, above everything
+    f32 width;     // in heights of its text. 0: as wide as the lines
+    const UI_COMMON_OVERLAY_LINE* lines;
+    u32 line_count;
+    // Bars below the first line, the oldest at the left. 0: none.
+    const f32* graph;
+    u32 graph_count;
+    f32 graph_max;   // higher ones are cut off
+    f32 graph_good;  // a line is drawn there, and bars above it have another color
+} UI_COMMON_OVERLAY;
+
 // Basic widgets every UI can build with its own, behind the gui_* functions (ui/gui.h, which says what
 // each does). All must be set. In labels, "##" starts a part that isn't shown. A widget is identified by its key, or by
 // its label if key is 0: a label with the same text as a key means the same widget. A _begin that returns
@@ -490,6 +519,7 @@ typedef struct UI_COMMON_WIDGETS {
     u32 (*text_input)(struct UI_PLUGIN* self, const char* key, const char* label, char* buffer, u32 capacity);  // E_UI_COMMON_TEXT_INPUT
     b8 (*dropdown)(struct UI_PLUGIN* self, const char* key, const char* label, i32* selected, const char* const* items, u32 item_count);
     b8 (*tabs)(struct UI_PLUGIN* self, const char* label, i32* active, const char* const* labels, u32 count);
+    void (*overlay)(struct UI_PLUGIN* self, const UI_COMMON_OVERLAY* overlay);
 } UI_COMMON_WIDGETS;
 //END Common widgets
 

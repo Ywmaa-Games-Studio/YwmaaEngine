@@ -3,6 +3,7 @@
 
 #include <defines.h>
 #include <core/project.h>
+#include <systems/performance_overlay.h>
 
 #define EDITOR_LAYOUT_MAX 8192
 
@@ -31,6 +32,8 @@ typedef struct EDITOR_SETTINGS {
     E_EDITOR_DENSITY density;
     /** @brief Draws only when something changes. */
     b8 idle_rendering;
+    /** @brief In the Viewport. */
+    E_PERFORMANCE_OVERLAY performance;
 } EDITOR_SETTINGS;
 
 /** @brief The defaults for what isn't there or is broken. */

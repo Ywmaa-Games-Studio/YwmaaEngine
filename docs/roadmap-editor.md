@@ -229,6 +229,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **More for the Asset Browser:** Play a sound, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
+- **GPU times of the Viewport in parts:** the performance overlay shows only the whole in the editor, because pictures for textures aren't measured by shadows, world and effects.
 - **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md). Each one gets its pages in [docs/scripting](scripting/README.md).
 - **More for Help:** pages for shaders and materials, pages of plugins, and opening web addresses with a click.
 - **Plugin Manager Panel:** the list of step 11 for all plugins of the plugin system: browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).

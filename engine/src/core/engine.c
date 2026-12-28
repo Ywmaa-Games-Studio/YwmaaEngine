@@ -47,6 +47,7 @@
 #include "core/systems_manager.h"
 #include "core/console.h"
 #include "core/plugin_loader.h"
+#include "systems/performance_overlay.h"
 #include "systems/ui_host_system.h"
 
 typedef struct ENGINE_STATE_T {
@@ -321,7 +322,7 @@ static E_FRAME_NEED frame_need_get(void) {
         state->lost_count = platform_window_lost_count(0);
         engine_request_redraw();
     }
-    const b8 is_idle = state->idle_rendering && state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame();
+    const b8 is_idle = state->idle_rendering && performance_overlay_get() == PERFORMANCE_OVERLAY_HIDDEN && state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame();
     if (platform_windows_open_count() <= 1) {
         state->other_frames = 0;
         return is_idle ? FRAME_NEED_NONE : FRAME_NEED_ALL;
@@ -471,6 +472,8 @@ static b8 frame_run(void) {
 
         // update metrics
         metrics_update(frame_elapsed_time);
+        performance_overlay_frame_begin(delta, need != FRAME_NEED_OTHERS);
+        const f64 update_start = platform_get_absolute_time();
 
         debug_lines_clear();
         if (!engine_state->game_instance->update(engine_state->game_instance, &engine_state->p_frame_data)) {
@@ -479,6 +482,7 @@ static b8 frame_run(void) {
             return false;
         }
 
+        performance_overlay_frame_build();
         // The UI built during update is laid out here, before the game's render reads it.
         ui_host_system_end_frame(need != FRAME_NEED_OTHERS);
 
@@ -497,6 +501,7 @@ static b8 frame_run(void) {
 
         ui_host_system_windows_add(&packet);
         packet.skips_main_window = need == FRAME_NEED_OTHERS;
+        performance_overlay_game_time_add(platform_get_absolute_time() - update_start);
         if (renderer_draw_frame(&packet, &engine_state->p_frame_data)) {
             u64 now_presented = renderer_frames_presented_get();
             if (now_presented < engine_state->last_presented_frames) {

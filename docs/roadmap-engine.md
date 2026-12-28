@@ -167,7 +167,7 @@ Each part fits about one session and leaves everything working with one window:
 
 ### Tools for developers
 
-- A profiler that shows CPU, GPU and memory over time **(G)**. The `[PERF]` line and the HUD show the current numbers
+- A profiler that shows CPU, GPU and memory over time **(G)**. The current numbers and the last 120 frame times are in the performance overlay (F3, [performance_overlay.h](../engine/src/systems/performance_overlay.h)) and in the `[PERF]` line
 - Crash reports with the place in the code, and logs from players' machines
 - Automatic tests of whole games, using recorded input. Recording and replaying input exists
 - Documentation for the API, examples and a template for new games

@@ -53,7 +53,7 @@ Standard Domain-Agnostic Engine Extension Seams
 | [plugin_schedule.h](../engine/src/core/plugin_schedule.h) & [plugin_schedule.c](../engine/src/core/plugin_schedule.c) | **Standalone v1 complete** ([threading-history.md](threading-history.md)): 7 declarative frame stages (`STAGE_INPUT` → `STAGE_RENDER_EXTRACT`) with `COMPONENT_ID`/`yname` `reads[]`/`writes[]`, `before`/`after` ordering tags, `MAIN_THREAD_ONLY` / `EXCLUSIVE_WORLD` flags, `owner_tag` bulk removal, Kahn's topo sort + cycle detection + transitive reduction, zero-alloc dispatch over `job_system` v2, and deterministic `YWORLD` stage-barrier merging; ready for `plugin_manager` integration |
 | [plugin_loader.h](../engine/src/core/plugin_loader.h) & [plugin_loader.c](../engine/src/core/plugin_loader.c) | 16-slot registry (`PLUGIN_MAX_COUNT 16`), `plugin_builtin_register`, dynamic `.so`/`.dll` `<name>_create` on desktop, compiled-in only on Web; no unload, hot-reload, manifests, or dependency graph |
 | [vfs.h](../engine/src/io/vfs.h) | 16-mount cap (`VFS_MOUNT_COUNT_MAX 16`), `res://`, `engine://`, `cache://`, `user://`, manual plugin mounts |
-| [ui_plugin.h](../engine/src/ui/ui_plugin.h) | Per-subsystem `UI_PLUGIN_API_VERSION` precedent (version 16) and host service vtable (`UI_HOST_API`) |
+| [ui_plugin.h](../engine/src/ui/ui_plugin.h) | Per-subsystem `UI_PLUGIN_API_VERSION` precedent (version 17) and host service vtable (`UI_HOST_API`) |
 | `testbed_lib` hot-reload (`libtestbed_lib_loaded.so`) | Proven shadow-copy live shared-library reload on desktop |
 | Renderer rebuild/swap (`--stress-rebuild`, `--stress-swap`) | Proven P1–P4 CPU-vs-GPU `RENDER_SCENE` teardown/rebuild without leaks |
 

@@ -5,8 +5,10 @@
 #include <core/ymemory.h>
 #include <defines.h>
 #include <input/input.h>
+#include <math/ymath.h>
 #include <stdio.h>
 #include <string.h>
+#include <systems/performance_overlay.h>
 #include <ui/gui.h>
 #include <ui/ui_host.h>
 #include <ui/ui_world_panel.h>
@@ -304,12 +306,84 @@ static u8 keys_work(b8 (*create)(void*), const void* config) {
 }
 //END The same window in any UI
 
+//START The performance overlay
+static void overlay_frame(b8 is_down) {
+    frame_begin((Vector2){{{760, 20}}}, is_down ? UI_POINTER_BUTTON_LEFT : 0, 0, 0);
+    const UI_COMMON_OVERLAY_LINE lines[2] = {{.label = "60 FPS", .is_large = true}, {.label = "Frame", .value = "16.7 ms"}};
+    const f32 graph[4] = {10.0f, 20.0f, 90.0f, 0.0f};
+    UI_COMMON_OVERLAY overlay = {.key = "overlay", .corner = UI_COMMON_CORNER_TOP_RIGHT, .width = 15.0f, .lines = lines, .line_count = 2, .graph = graph, .graph_count = 4, .graph_max = 50.0f, .graph_good = 16.7f};
+    gui_overlay(&overlay);
+    // Only as wide as its text, and in every corner.
+    for (u32 i = 0; i < 4; ++i) {
+        gui_id_push(i);
+        gui_overlay(&(UI_COMMON_OVERLAY){.key = i % 2 ? "odd" : "even", .corner = (E_UI_COMMON_CORNER)i, .lines = lines, .line_count = 1});
+        gui_id_pop();
+    }
+    ui_host_frame_end(0.0);
+}
+
+static u8 overlay_works(b8 (*create)(void*), const void* config) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    expect_to_be_true(create(&plugin) && ui_host_plugin_add(&plugin, 0, config));
+    for (u32 i = 0; i < 3; ++i) overlay_frame(false);
+    const UI_DRAW_LAYERS* layers = ui_host_draw_layers_get();
+    expect_to_be_true(layers && layers->count == 1);
+    // The game below gets the pointer.
+    expect_to_be_false(ui_host_contains_point(760, 20));
+    for (u32 i = 0; i < 3; ++i) overlay_frame(true);
+    expect_to_be_false(ui_host_wants_pointer());
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, allocations);
+    return true;
+}
+
+// The numbers, without a UI.
+static u8 performance_is_measured(void) {
+    ui_host_set_current(0);
+    performance_overlay_key_set((E_KEYS)0);
+    performance_overlay_set(PERFORMANCE_OVERLAY_HIDDEN);
+    expect_to_be_false(performance_overlay_set_by_name("fast"));
+    expect_to_be_true(performance_overlay_set_by_name("fps") && performance_overlay_get() == PERFORMANCE_OVERLAY_FPS);
+    // The first frame began before anybody measured.
+    performance_overlay_frame_begin(5.0, true);
+    expect_to_be_true(performance_overlay_times_get().fps == 0.0f);
+    // 50 pictures a second, though others are drawn in between.
+    for (u32 i = 0; i < 400; ++i) {
+        performance_overlay_frame_begin(0.005, false);
+        performance_overlay_frame_begin(i == 398 ? 0.095 : 0.015, true);
+        performance_overlay_build();
+    }
+    for (u32 i = 0; i < 30; ++i) {
+        performance_overlay_frame_begin(0.02, true);
+        performance_overlay_build();
+    }
+    const PERFORMANCE_TIMES times = performance_overlay_times_get();
+    expect_to_be_true(yabs(times.fps - 50.0f) < 0.1f && yabs(times.frame_ms - 20.0f) < 0.1f && yabs(times.slowest_ms - 100.0f) < 0.1f);
+    // The four slowest of about 430: 100, 20, 20 and 20 ms.
+    expect_to_be_true(yabs(times.low_fps - 25.0f) < 0.1f);
+    performance_overlay_next();
+    expect_to_be_true(performance_overlay_get() == PERFORMANCE_OVERLAY_DETAILED);
+    performance_overlay_next();
+    expect_to_be_true(performance_overlay_get() == PERFORMANCE_OVERLAY_HIDDEN);
+    // Shown again, it begins anew.
+    performance_overlay_next();
+    expect_to_be_true(performance_overlay_times_get().slowest_ms == 0.0f);
+    performance_overlay_set(PERFORMANCE_OVERLAY_HIDDEN);
+    performance_overlay_key_set(KEY_F3);
+    return true;
+}
+//END The performance overlay
+
 #ifdef YUI_YWMAA
 static const UI_SYSTEM_CONFIG ywmaa_config = {.font = "test"};
 
 static u8 gui_on_ywmaa_ui(void) {
     return widgets_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config);
 }
+
+static u8 overlay_on_ywmaa_ui(void) { return overlay_works(ywmaa_ui_create, &ywmaa_config); }
 
 static u8 keys_on_ywmaa_ui(void) {
     return keys_work(ywmaa_ui_create, &ywmaa_config);
@@ -646,6 +720,8 @@ static u8 panels_of_ywmaa_ui(void) {
 #endif
 
 #ifdef YUI_IMGUI
+static u8 overlay_on_imgui_ui(void) { return overlay_works(imgui_ui_create, 0); }
+
 static u8 keys_on_imgui_ui(void) {
     return keys_work(imgui_ui_create, 0);
 }
@@ -694,9 +770,11 @@ static u8 gui_without_ui(void) {
 }
 
 void ui_gui_register_tests() {
+    test_manager_register_test(performance_is_measured, "Performance overlay: frame rate, slowest frames, and choosing what is shown");
     test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
 #ifdef YUI_YWMAA
     test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+    test_manager_register_test(overlay_on_ywmaa_ui, "Common widgets: an overlay lets the pointer through, ywmaa_ui");
     test_manager_register_test(keys_on_ywmaa_ui, "Common widgets: texts that change while they are used, ywmaa_ui");
     test_manager_register_test(ywmaa_ui_vibrates, "ywmaa_ui: vibration through the host, switched off, and without the function");
     test_manager_register_test(gui_on_ywmaa_ui_memory, "Common widgets: ywmaa_ui in the program's memory");
@@ -705,6 +783,7 @@ void ui_gui_register_tests() {
 #endif
 #ifdef YUI_IMGUI
     test_manager_register_test(gui_on_imgui_ui, "Common widgets: imgui_ui");
+    test_manager_register_test(overlay_on_imgui_ui, "Common widgets: an overlay lets the pointer through, imgui_ui");
     test_manager_register_test(keys_on_imgui_ui, "Common widgets: texts that change while they are used, imgui_ui");
     test_manager_register_test(panels_of_imgui_ui, "World panels: several of imgui_ui");
     test_manager_register_test(hands_on_imgui_ui, "World panels: losing a hand and changing to a controller while pressing, imgui_ui");

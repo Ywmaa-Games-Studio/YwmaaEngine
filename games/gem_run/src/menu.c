@@ -67,7 +67,7 @@ static void counters_build(const GEM_RUN* run) {
     ui_box_end();
 
     if (run->message_seconds <= 0.0f) return;
-    edge_begin("message", UI_FLOAT_CENTER, UI_FLOAT_BOTTOM)->layout.float_offset.y = -60.0f;
+    edge_begin("message", UI_FLOAT_CENTER, UI_FLOAT_BOTTOM)->layout.float_offset.y = 60.0f;
     badge_begin("message_text");
     text(run->message, 26.0f, white);
     ui_row_end();

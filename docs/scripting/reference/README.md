@@ -46,4 +46,5 @@ New here? Start with the [guide](../README.md).
 - [Names](names.md): `yname`: texts that are compared often, as numbers.
 - [Messages](log.md): Write to the console.
 - [Lines for finding mistakes](debug-lines.md): Draw lines, boxes and arrows in the world for one frame.
+- [Performance](performance.md): Show how fast the game runs.
 - [Running a game without a window](running-without-a-window.md): For tests and servers.

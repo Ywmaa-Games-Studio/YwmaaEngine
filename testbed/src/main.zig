@@ -64,6 +64,7 @@ pub export fn start_web() void {
 
 // Android entry point, called by android_native_app_glue on its own thread.
 extern fn platform_android_set_app(app: *anyopaque) void;
+extern fn performance_overlay_set_by_name(name: [*:0]const u8) bool;
 extern fn platform_android_get_launch_extra(name: [*:0]const u8, out_value: [*]u8, out_size: u32) bool;
 fn android_extra_bool(name: [*:0]const u8) bool {
     var buf: [16]u8 = undefined;
@@ -169,6 +170,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("hiz")) {
         engine_hiz_occlusion_set(true);
+    }
+    if (platform_android_get_launch_extra("performance", &value_buffer, value_buffer.len)) {
+        _ = performance_overlay_set_by_name(@ptrCast(&value_buffer));
     }
     if (android_extra_bool("no_vsync")) {
         engine_vsync_default_set(false);
@@ -289,6 +293,9 @@ pub fn main(init: std.process.Init) !void {
             engine_hiz_occlusion_set(true);
         } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
             engine_vulkan_legacy_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--performance=")) {
+            // How fast it runs, in a corner: hidden, fps or detailed. F3 changes it.
+            if (!performance_overlay_set_by_name(arg["--performance=".len..])) std.debug.print("Invalid --performance value (expected hidden|fps|detailed).\n", .{});
         } else if (std.mem.startsWith(u8, arg, "--ui=")) {
             // Which of the built UIs to run: ywmaa, imgui, both separated by a comma, or none.
             engine_ui_set(arg["--ui=".len..]);

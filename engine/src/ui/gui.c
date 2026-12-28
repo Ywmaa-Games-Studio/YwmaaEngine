@@ -131,4 +131,5 @@ b8 gui_dropdown_key(const char* key, const char* label, i32* selected, const cha
 b8 gui_tabs(const char* label, i32* active, const char* const* labels, u32 count) { GUI_RETURN(tabs, label, active, labels, count); }
 u32 gui_text_input(const char* label, char* buffer, u32 capacity) { return gui_text_input_key(0, label, buffer, capacity); }
 u32 gui_text_input_key(const char* key, const char* label, char* buffer, u32 capacity) { GUI_RETURN(text_input, key, label, buffer, capacity); }
+void gui_overlay(const UI_COMMON_OVERLAY* overlay) { GUI_CALL(overlay, overlay); }
 //END Widgets

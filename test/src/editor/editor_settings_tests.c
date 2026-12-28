@@ -19,11 +19,11 @@ static u8 editor_settings_are_kept(void) {
     EDITOR_SETTINGS settings;
     editor_settings_load(path, &settings);
     expect_to_be_true(settings.idle_rendering && settings.theme == EDITOR_THEME_SYSTEM && !settings.last_project[0]);
-    settings = (EDITOR_SETTINGS){.last_project = "/home/a/\xD9\x84\xD8\xB9\xD8\xA8\xD8\xA9 \"1\"/project.yproj", .theme = EDITOR_THEME_LIGHT};
+    settings = (EDITOR_SETTINGS){.last_project = "/home/a/\xD9\x84\xD8\xB9\xD8\xA8\xD8\xA9 \"1\"/project.yproj", .theme = EDITOR_THEME_LIGHT, .performance = PERFORMANCE_OVERLAY_DETAILED};
     expect_to_be_true(editor_settings_save(path, &settings));
     EDITOR_SETTINGS loaded;
     editor_settings_load(path, &loaded);
-    expect_to_be_true(!loaded.idle_rendering && loaded.theme == EDITOR_THEME_LIGHT && strcmp(loaded.last_project, settings.last_project) == 0);
+    expect_to_be_true(!loaded.idle_rendering && loaded.theme == EDITOR_THEME_LIGHT && loaded.performance == PERFORMANCE_OVERLAY_DETAILED && strcmp(loaded.last_project, settings.last_project) == 0);
     for (u32 theme = 0; theme < EDITOR_THEME_COUNT; ++theme) {
         for (u32 density = 0; density < EDITOR_DENSITY_COUNT; ++density) {
             settings.theme = (E_EDITOR_THEME)theme;

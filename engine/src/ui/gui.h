@@ -81,4 +81,6 @@ YAPI b8 gui_tabs(const char* label, i32* active, const char* const* labels, u32 
 // Edits a zero-terminated UTF-8 string of at most capacity bytes. Returns E_UI_COMMON_TEXT_INPUT flags.
 YAPI u32 gui_text_input(const char* label, char* buffer, u32 capacity);
 YAPI u32 gui_text_input_key(const char* key, const char* label, char* buffer, u32 capacity);
+// Text in a corner that lets the pointer through. Its texts must stay valid until the frame ends.
+YAPI void gui_overlay(const UI_COMMON_OVERLAY* overlay);
 //END Widgets

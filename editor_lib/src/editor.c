@@ -17,6 +17,7 @@
 #include <renderer/render_scene.h>
 #include <scene/scene_file.h>
 #include <systems/job_system.h>
+#include <systems/performance_overlay.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <ui/ui_host.h>
@@ -667,8 +668,10 @@ static void theme_update(EDITOR* editor) {
 
 static void settings_save_changes(EDITOR* editor) {
     const EDITOR_SETTINGS* now = &editor->settings;
+    // F3 changes it, too.
+    if (!editor->is_embedded) editor->settings.performance = performance_overlay_get();
     const EDITOR_SETTINGS* saved = &editor->settings_saved;
-    if (now->theme == saved->theme && now->density == saved->density && now->idle_rendering == saved->idle_rendering && strcmp(now->last_project, saved->last_project) == 0) return;
+    if (now->theme == saved->theme && now->density == saved->density && now->idle_rendering == saved->idle_rendering && now->performance == saved->performance && strcmp(now->last_project, saved->last_project) == 0) return;
     editor->settings_saved = editor->settings;
     editor_settings_save(SETTINGS_PATH, now);
 }
@@ -696,6 +699,8 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     layout_reset(editor);
     editor->settings_saved = editor->settings;
     if (!editor->is_embedded) engine_idle_rendering_set(editor->settings.idle_rendering);
+    // What the command line says goes first.
+    if (!editor->is_embedded && performance_overlay_get() == PERFORMANCE_OVERLAY_HIDDEN) performance_overlay_set(editor->settings.performance);
     const char* path = config->project && config->project[0] ? config->project : editor->is_embedded ? "" : editor->settings.last_project;
     if (path[0]) editor_project_open(editor, path);
     if (!editor->has_project) editor_title_update(editor);
@@ -849,6 +854,13 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_ex("Reset Layout", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .is_disabled = !has_dock})) layout_reset(editor);
         ui_separator(0);
         look_menus_build(editor);
+        if (!editor->is_embedded && ui_submenu_begin("Performance")) {
+            static const char* const names[PERFORMANCE_OVERLAY_COUNT] = {"Hidden", "Frame Rate", "Detailed"};
+            for (u32 i = 0; i < PERFORMANCE_OVERLAY_COUNT; ++i) {
+                if (ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.shortcut = i ? 0 : "F3", .is_checked = performance_overlay_get() == i, .keeps_open = true})) performance_overlay_set((E_PERFORMANCE_OVERLAY)i);
+            }
+            ui_submenu_end();
+        }
         if (!editor->is_embedded && ui_menu_item_ex("Draw Only Changes", &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.idle_rendering, .keeps_open = true})) {
             editor->settings.idle_rendering = !editor->settings.idle_rendering;
             engine_idle_rendering_set(editor->settings.idle_rendering);

@@ -11,6 +11,7 @@
 #include <io/filesystem.h>
 #include <platform/platform_file_drop.h>
 #include <systems/job_system.h>
+#include <systems/performance_overlay.h>
 #include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
 #include <renderer/render_scene.h>
@@ -104,6 +105,11 @@ static b8 graphics_renderer_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
                               TEXT_COUNT("count", rb_count), TEXT_NUMBER("bytes", rb_leaked)));
     }
 #endif
+    // Phones have no F3.
+    gui_label(text_get("renderer.performance"));
+    const char* performance_names[PERFORMANCE_OVERLAY_COUNT] = {text_get("renderer.performance_hidden"), text_get("renderer.performance_fps"), text_get("renderer.performance_detailed")};
+    i32 performance = performance_overlay_get();
+    if (gui_dropdown("##gfx_performance", &performance, performance_names, PERFORMANCE_OVERLAY_COUNT)) performance_overlay_set((E_PERFORMANCE_OVERLAY)performance);
     return false;
 }
 

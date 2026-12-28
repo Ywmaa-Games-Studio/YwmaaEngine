@@ -7,6 +7,7 @@ extern fn editor_program_set(path: [*:0]const u8) void;
 extern fn run_prepare(project: [*:0]const u8, scene: [*:0]const u8, view: [*:0]const u8) i32;
 extern fn engine_project_set(path: [*:0]const u8) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
+extern fn performance_overlay_set_by_name(name: [*:0]const u8) bool;
 extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_render_thread_mode_set(mode: u32) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
@@ -30,6 +31,7 @@ const usage =
     \\  --render-thread=auto|on|off  pipelined render thread mode
     \\  --benchmark=<frames>         draws this many frames and quits
     \\  --no-vsync
+    \\  --performance=hidden|fps|detailed  shows how fast it runs. F3 changes it
     \\
     \\For testing, as in the testbed:
     \\  --vulkan-legacy  --no-mdi  --stress-rebuild=<times>  --stress-swap=<times>
@@ -66,6 +68,8 @@ pub fn main(init: std.process.Init) !u8 {
             engine_vulkan_legacy_set(true);
         } else if (std.mem.eql(u8, arg, "--no-mdi")) {
             engine_bindless_mdi_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--performance=")) {
+            if (!performance_overlay_set_by_name(try allocator.dupeSentinel(u8, arg["--performance=".len..], 0))) return fail(arg);
         } else if (std.mem.startsWith(u8, arg, "--stress-rebuild=")) {
             engine_stress_rebuild_set(std.fmt.parseInt(u32, arg["--stress-rebuild=".len..], 10) catch return fail(arg));
         } else if (std.mem.startsWith(u8, arg, "--stress-swap=")) {

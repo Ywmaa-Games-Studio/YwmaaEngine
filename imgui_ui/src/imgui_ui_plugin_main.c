@@ -557,11 +557,61 @@ static b8 common_tabs(UI_PLUGIN* self, const char* label, i32* active, const cha
     return *active != before;
 }
 
+static void common_overlay(UI_PLUGIN* self, const UI_COMMON_OVERLAY* overlay) {
+    (void)self;
+    const f32 margin = 8.0f * current->scale, font_size = igGetFontSize(), width = overlay->width * font_size;
+    const ImGuiViewport* viewport = igGetMainViewport();
+    ImVec2_c place = viewport->WorkPos, size = viewport->WorkSize;
+    if (overlay->is_inside) {
+        place = igGetWindowPos();
+        size = igGetWindowSize();
+    }
+    const b8 is_right = overlay->corner == UI_COMMON_CORNER_TOP_RIGHT || overlay->corner == UI_COMMON_CORNER_BOTTOM_RIGHT;
+    const b8 is_bottom = overlay->corner == UI_COMMON_CORNER_BOTTOM_LEFT || overlay->corner == UI_COMMON_CORNER_BOTTOM_RIGHT;
+    igSetNextWindowPos((ImVec2_c){is_right ? place.x + size.x - margin : place.x + margin, is_bottom ? place.y + size.y - margin : place.y + margin}, ImGuiCond_Always,
+                       (ImVec2_c){is_right ? 1.0f : 0.0f, is_bottom ? 1.0f : 0.0f});
+    igSetNextWindowBgAlpha(0.78f);
+    if (igBegin(overlay->key, 0, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize |
+                                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoMove)) {
+        for (u32 i = 0; i < overlay->line_count; ++i) {
+            const UI_COMMON_OVERLAY_LINE* line = &overlay->lines[i];
+            const Color color = line->color.a > 0.0f ? line->color : (Color){{{0.93f, 0.95f, 0.98f, 1.0f}}};
+            igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4_c){color.r, color.g, color.b, color.a});
+            if (line->is_large) igPushFont(0, igGetStyle()->FontSizeBase * 1.4f);
+            const f32 left = igGetCursorPosX();
+            igTextUnformatted(line->label, 0);
+            if (line->value) {
+                igSameLine(0.0f, -1.0f);
+                if (width > 0.0f) igSetCursorPosX(left + width - igCalcTextSize(line->value, 0, false, -1.0f).x);
+                igTextUnformatted(line->value, 0);
+            }
+            if (line->is_large) igPopFont();
+            igPopStyleColor(1);
+            if (i || !overlay->graph_count || width <= 0.0f || overlay->graph_max <= 0.0f) continue;
+            const ImVec2_c at = igGetCursorScreenPos();
+            const f32 height = font_size * 3.0f, step = width / (f32)overlay->graph_count;
+            ImDrawList* list = igGetWindowDrawList();
+            for (u32 k = 0; k < overlay->graph_count; ++k) {
+                const f32 value = overlay->graph[k], x = at.x + (f32)k * step;
+                const f32 part = YCLAMP(value / overlay->graph_max, 0.0f, 1.0f);
+                ImVec4_c bar = {0.98f, 0.38f, 0.34f, 1.0f};
+                if (value <= overlay->graph_good * 1.1f) bar = (ImVec4_c){0.35f, 0.80f, 0.50f, 0.9f};
+                else if (value <= overlay->graph_good * 2.2f) bar = (ImVec4_c){0.98f, 0.78f, 0.30f, 0.95f};
+                ImDrawList_AddRectFilled(list, (ImVec2_c){x, at.y + height * (1.0f - part)}, (ImVec2_c){x + step, at.y + height}, igGetColorU32_Vec4(bar), 0.0f, 0);
+            }
+            const f32 good = at.y + height * (1.0f - overlay->graph_good / overlay->graph_max);
+            if (good > at.y) ImDrawList_AddRectFilled(list, (ImVec2_c){at.x, good}, (ImVec2_c){at.x + width, good + 1.0f}, igGetColorU32_Vec4((ImVec4_c){1.0f, 1.0f, 1.0f, 0.45f}), 0.0f, 0);
+            igDummy((ImVec2_c){width, height});
+        }
+    }
+    igEnd();
+}
+
 static const UI_COMMON_WIDGETS common_widgets = {
     .window_begin = common_window_begin, .window_end = common_window_end, .row_begin = common_row_begin, .row_end = common_row_end,
     .scroll_begin = common_scroll_begin, .scroll_end = common_scroll_end, .tree_item_begin = common_tree_item_begin, .tree_item_end = common_tree_item_end,
     .id_push = common_id_push, .id_pop = common_id_pop, .text = common_text, .separator = common_separator, .image = common_image, .tooltip = common_tooltip,
-    .button = common_button, .checkbox = common_checkbox, .slider = common_slider, .text_input = common_text_input, .dropdown = common_dropdown, .tabs = common_tabs};
+    .button = common_button, .checkbox = common_checkbox, .slider = common_slider, .text_input = common_text_input, .dropdown = common_dropdown, .tabs = common_tabs, .overlay = common_overlay};
 //END Common widgets
 
 //START Plugin

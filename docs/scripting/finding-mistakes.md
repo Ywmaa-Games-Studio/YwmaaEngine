@@ -68,6 +68,24 @@ Messages work like `printf` in C: `%f` is a number with a point, `%d` a whole nu
 
 More shapes: [Lines for finding mistakes](reference/debug-lines.md).
 
+## How fast it runs
+
+**F3** shows it in the top right corner, first only the frame rate, then everything, then nothing again. It works in a game that you play and in the editor's Viewport, where the button with the gauge does the same. The game itself needs no code for it.
+
+| Line | What it tells |
+|---|---|
+| FPS, Frame | How many pictures there were in a second, and how long one took, with all waiting. With VSync it can't be more than your screen shows |
+| The bars | The last 120 pictures. The line is at 16.7 ms, which is 60 a second. High bars are what one feels as stutter |
+| Slowest, 1% low | The slowest picture of the last 480, and the frame rate of the slowest hundredth |
+| CPU: game and UI | Your code, physics, animations and menus. If this is high, look at your `update` |
+| CPU: drawing | Telling the graphics card what to draw. Many draw calls make it high |
+| CPU: other threads | How busy the threads are that help |
+| GPU | The graphics card's own time, and its parts. In the editor only the whole |
+
+To start with it: `ywmaa --run my_game --performance=detailed`, or `fps`. While it is shown, the editor draws all the time, so hide it again on a battery.
+
+A game can choose it from its own menu, move it to another corner, or keep F3 for itself: [Performance](reference/performance.md).
+
 ## The code doesn't build
 
 The first line with `error:` counts. The others are often only because of it. It begins with the file and the line: `src/my_game.c:12:5: error: ...`

@@ -1946,6 +1946,7 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
         if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
             view_packet->shadow_position = (Vector3){{{eyes->positions[0].x, eyes->positions[0].y, eyes->positions[0].z}}};
             view_packet->shadow_forward = Matrice4_forward(eyes->views[0]);
+            view_packet->shadow_start = 0.0f;
             // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
             render_view_world_packet_cull(view_packet);
         }

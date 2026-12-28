@@ -73,10 +73,13 @@ static void put_away(EDITOR* editor) {
     editor_preview_close(editor);
     editor_animation_scene_close(editor);
     scene_surroundings_destroy(&editor->surroundings);
+    panel_viewport_look_through(editor, ENTITY_HANDLE_INVALID);
     tab->camera = editor->viewport.camera;
     tab->distance = editor->viewport.distance;
     tab->fly_speed = editor->viewport.fly_speed;
     tab->has_view = editor->viewport.has_view;
+    tab->is_orthographic = editor->viewport.is_orthographic;
+    tab->is_from_axis = editor->viewport.is_from_axis;
     panel_viewport_scene_close(editor);
     if (edit->tree) {
         scene_tree_off_set(edit->tree, edit->root, true);
@@ -109,6 +112,8 @@ static void view_take(EDITOR* editor, const EDITOR_SCENE_TAB* tab) {
     editor->viewport.distance = tab->distance;
     editor->viewport.fly_speed = tab->fly_speed;
     editor->viewport.has_view = true;
+    editor->viewport.is_orthographic = tab->is_orthographic;
+    editor->viewport.is_from_axis = tab->is_from_axis;
 }
 
 // The other way round. The editor has no scene now.

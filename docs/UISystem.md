@@ -443,7 +443,7 @@ ui_theme_set(&theme);  // or ui_theme_push for a part
 - **HTML** has the same sizes, with one difference: the browser draws the thumb of a slider in its own size. What takes the press is 44 high there too.
 - **To see both:** the Density window in the testbed (Settings > General > Windows) shows them beside each other, and changes the whole program.
 
-**Chosen rows and buttons:** `theme.selected` is their background. With an alpha of 0, as in the default themes, it is made from `accent`.
+**Chosen rows and buttons:** `theme.selected` is their background. With an alpha of 0, as in the default themes, it is made from `accent`. In the same way `number`, `choice`, `section`, `checkbox_on` and `item_hot` give number fields, dropdowns, headings, checked boxes and the row under the pointer a color of their own; with an alpha of 0 they look like the rest.
 
 ### Small screens and fingers
 

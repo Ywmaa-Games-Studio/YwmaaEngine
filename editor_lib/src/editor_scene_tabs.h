@@ -26,7 +26,7 @@ typedef struct EDITOR_SCENE_TAB {
     PANEL_SCENE_TREE_STATE panel;
     Camera camera;
     f32 distance, fly_speed;
-    b8 has_view;
+    b8 has_view, is_orthographic, is_from_axis;
     u32 material_undo_type;
     //END Nothing for the tab that is shown
 } EDITOR_SCENE_TAB;

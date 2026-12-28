@@ -14,6 +14,7 @@ void camera_reset(Camera* c) {
         c->position = Vector3_zero();
         c->is_dirty = false;
         c->view_matrix = Matrice4_identity();
+        c->shadow_start = 0.0f;
         camera_lens_set(c, deg_to_rad(45.0f), 0.1f, 1000.0f);
     }
 }

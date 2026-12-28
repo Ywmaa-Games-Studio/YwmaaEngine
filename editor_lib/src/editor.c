@@ -918,7 +918,8 @@ static void parts_build(EDITOR* editor) {
     }
 
     if (editor->edit.is_document && editor->edit.tree) {
-        scene_switches_effects_update(editor->edit.tree, camera_position_get(&editor->viewport.camera));
+        const VIEWPORT_PLACE place = panel_viewport_place_get(&editor->viewport);
+        scene_switches_effects_update(editor->edit.tree, panel_viewport_place_camera(&editor->viewport, &place).position);
         scene_tree_update(editor->edit.tree);
         scene_surroundings_update(&editor->surroundings, editor->edit.tree, editor->edit.root, editor->viewport.render_scene);
     }

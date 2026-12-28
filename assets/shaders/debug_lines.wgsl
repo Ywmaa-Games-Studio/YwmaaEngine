@@ -44,7 +44,8 @@ struct global_uniform_object {
 // A little closer to the eye than it is, so that lines on a surface aren't half hidden by it. With a perspective, moving
 // towards the eye doesn't change where on the screen a point is.
 fn clip_position(position: vec3f, view: mat4x4<f32>, projection: mat4x4<f32>) -> vec4f {
-    let closer = 0.998;
+    // A very long lens is far away from everything, so that it would be much.
+    let closer = 1.0 - 0.002 * min(1.0, 4.0 / abs(projection[1][1]));
     let seen = (view * vec4f(position, 1.0)).xyz;
     let sideways = select(1.0, closer, projection[2][3] != 0.0);
     return projection * vec4f(seen * vec3f(sideways, sideways, closer), 1.0);

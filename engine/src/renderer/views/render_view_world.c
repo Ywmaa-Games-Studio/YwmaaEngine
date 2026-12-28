@@ -898,9 +898,10 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     out_packet->is_exact = world_data->is_exact;
     out_packet->picture_effect_count = YMIN(world_data->picture_effect_count, PICTURE_EFFECTS_MAX);
     for (u32 i = 0; i < out_packet->picture_effect_count; ++i) out_packet->picture_effects[i] = world_data->picture_effects[i];
-    out_packet->shadow_position = camera_position_get(camera);
     out_packet->shadow_forward = Matrice4_forward(view);
-    out_packet->eyes = render_eyes_single(projection, view, out_packet->shadow_position);
+    out_packet->shadow_start = camera->shadow_start;
+    out_packet->shadow_position = Vector3_add(camera_position_get(camera), Vector3_multiply_scalar(out_packet->shadow_forward, camera->shadow_start));
+    out_packet->eyes = render_eyes_single(projection, view, camera_position_get(camera));
     out_packet->ambient_color = internal_data->ambient_color;
     out_packet->objects = list;
     if (!list || list->count == 0) {
@@ -1137,6 +1138,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     if (use_shadows) {
         Vector3 light_dir = {{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}};
         shadow_map_compute_cascades(light_dir, packet->shadow_position, packet->shadow_forward, &data->shadow_config, &cascades);
+        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) cascades.split_depths.elements[c] += packet->shadow_start;
         u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, gfx.shadow_lag_enabled && !packet->is_exact);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
             if (outdated & (1u << c)) {

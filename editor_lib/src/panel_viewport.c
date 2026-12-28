@@ -1,7 +1,9 @@
-#include "panel_viewport.h"
+#include "panel_viewport_camera.h"
 
 #ifdef YUI_YWMAA
 #include "editor_internal.h"
+
+#include <data_structures/darray.h>
 
 #include <assets/asset_registry.h>
 #include <core/engine.h>
@@ -23,34 +25,24 @@
 #include <math.h>
 #include <stdio.h>
 
-#define LOOK_SPEED 0.0035f   // radians per pixel
-#define ORBIT_SPEED 0.0075f
+#define ORBIT_SPEED 0.0075f  // radians per pixel
 #define CLICK_DISTANCE 4.0f  // UI units: farther is a drag
 
 #define SIGNS_MAX 256
-#define DISTANCE_MIN 0.05f
-#define DISTANCE_MAX 10000.0f
 
 static const Vector4 selected_color = {{{1.0f, 0.62f, 0.15f, 1.0f}}};
 
-static void view_reset(PANEL_VIEWPORT_STATE* state) {
-    state->camera = camera_create();
-    camera_lens_set(&state->camera, deg_to_rad(60.0f), 0.05f, 4000.0f);
-    camera_position_set(&state->camera, (Vector3){{{6.0f, 4.5f, 8.0f}}});
-    camera_rotation_euler_set(&state->camera, (Vector3){{{deg_to_rad(-24.0f), deg_to_rad(37.0f), 0.0f}}});
-    state->distance = 11.0f;
-    state->fly_speed = 6.0f;
-    state->has_view = false;
-}
-
 void panel_viewport_init(PANEL_VIEWPORT_STATE* state, struct RENDER_SCENE* render_scene, Camera* game_camera) {
-    *state = (PANEL_VIEWPORT_STATE){.render_scene = render_scene, .game_camera = game_camera};
-    view_reset(state);
+    *state = (PANEL_VIEWPORT_STATE){.render_scene = render_scene, .game_camera = game_camera, .looked_through = ENTITY_HANDLE_INVALID};
+    viewport_camera_reset(state);
 }
 
 void panel_viewport_destroy(PANEL_VIEWPORT_STATE* state) {
     camera_texture_destroy(state->texture);
-    state->texture = 0;
+    camera_texture_destroy(state->small_texture);
+    state->texture = state->small_texture = 0;
+    if (state->kept) darray_destroy(state->kept);
+    state->kept = 0;
     collider_lines_destroy(state->collider_lines);
     state->collider_lines = 0;
 }
@@ -69,50 +61,11 @@ void panel_viewport_scene_close(EDITOR* editor) {
     editor->gizmo.hovered = GIZMO_HANDLE_NONE;
     drag_end(state);
     state->pick_request = 0;
-    if (!editor->is_embedded) view_reset(state);
+    viewport_camera_stop(state);
+    if (!editor->is_embedded) viewport_camera_reset(state);
 }
 
 //START Camera
-static Camera* camera_get(PANEL_VIEWPORT_STATE* state) {
-    return state->game_camera ? state->game_camera : &state->camera;
-}
-
-static void camera_go(PANEL_VIEWPORT_STATE* state, Vector3 position) {
-    camera_position_set(camera_get(state), position);
-    state->has_view = true;
-}
-
-static Vector3 target_get(PANEL_VIEWPORT_STATE* state) {
-    Camera* camera = camera_get(state);
-    return Vector3_add(camera->position, Vector3_multiply_scalar(camera_forward(camera), state->distance));
-}
-
-static void target_set(PANEL_VIEWPORT_STATE* state, Vector3 target) {
-    camera_go(state, Vector3_sub(target, Vector3_multiply_scalar(camera_forward(camera_get(state)), state->distance)));
-}
-
-void panel_viewport_orbit(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch) {
-    const Vector3 target = target_get(state);
-    camera_yaw(camera_get(state), yaw);
-    camera_pitch(camera_get(state), pitch);
-    target_set(state, target);
-}
-
-void panel_viewport_look(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch) {
-    const Vector3 target = target_get(state);
-    camera_rotation_euler_set(camera_get(state), (Vector3){{{pitch, yaw, 0.0f}}});
-    target_set(state, target);
-    engine_request_redraw();
-}
-
-void panel_viewport_zoom(PANEL_VIEWPORT_STATE* state, f32 factor) {
-    if (factor <= 0.0f) return;
-    const Vector3 target = target_get(state);
-    const f32 distance = state->distance / factor;
-    state->distance = YCLAMP(distance, DISTANCE_MIN, DISTANCE_MAX);
-    target_set(state, target);
-}
-
 static Vector3 matrix_position(const Matrice4* m) {
     return (Vector3){{{m->data[12], m->data[13], m->data[14]}}};
 }
@@ -165,14 +118,12 @@ void panel_viewport_focus(EDITOR* editor) {
     const Vector3 center = Vector3_multiply_scalar(Vector3_add(extents.min, extents.max), 0.5f);
     f32 radius = Vector3_length(Vector3_sub(extents.max, extents.min)) * 0.5f;
     if (radius < 0.01f) radius = 1.0f;
-    const f32 distance = radius * 1.15f / ysin(camera_get(state)->fov * 0.5f);
-    state->distance = YCLAMP(distance, DISTANCE_MIN, DISTANCE_MAX);
-    target_set(state, center);
+    viewport_camera_goal_set(state, center, radius);
     if (state->game_camera && state->view.size.x > 0.0f) {
         // In the middle of what the editor's panel leaves free.
         const EDITOR_VIEW view = editor_view_create(state->game_camera, state->view.size);
         const f32 aside = editor_view_length(&view, center, editor_game_panel_width(editor) * 0.5f * state->ui_scale);
-        camera_go(state, Vector3_sub(view.position, Vector3_multiply_scalar(view.right, aside)));
+        camera_position_set(state->game_camera, Vector3_sub(view.position, Vector3_multiply_scalar(view.right, aside)));
     }
     engine_request_redraw();
 }
@@ -197,21 +148,24 @@ static void view_choose(EDITOR* editor) {
 void panel_viewport_view_write(const EDITOR* editor, char out_text[256]) {
     const PANEL_VIEWPORT_STATE* state = &editor->viewport;
     const EDITOR_GIZMO* gizmo = &editor->gizmo;
-    const Vector3 p = state->camera.position, r = state->camera.euler_rotation;
-    snprintf(out_text, 256, "%g %g %g %g %g %g %g %d %d %d %g %g %g", (f64)p.x, (f64)p.y, (f64)p.z, (f64)r.x, (f64)r.y, (f64)state->distance, (f64)state->fly_speed,
-             state->hides_grid, gizmo->is_local, gizmo->is_snapping, (f64)gizmo->snap_move, (f64)gizmo->snap_degrees, (f64)gizmo->snap_scale);
+    const VIEWPORT_PLACE place = panel_viewport_place_get(state);
+    const Vector3 p = panel_viewport_place_camera(state, &place).position;
+    snprintf(out_text, 256, "%g %g %g %g %g %g %g %d %d %d %g %g %g %d", (f64)p.x, (f64)p.y, (f64)p.z, (f64)place.pitch, (f64)place.yaw, (f64)place.distance, (f64)state->fly_speed,
+             state->hides_grid, gizmo->is_local, gizmo->is_snapping, (f64)gizmo->snap_move, (f64)gizmo->snap_degrees, (f64)gizmo->snap_scale, place.is_orthographic);
 }
 
 b8 panel_viewport_view_read(EDITOR* editor, const char* text) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     EDITOR_GIZMO* gizmo = &editor->gizmo;
     f32 v[10];
-    i32 b[3];
-    if (sscanf(text, "%f %f %f %f %f %f %f %d %d %d %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &b[0], &b[1], &b[2], &v[7], &v[8], &v[9]) != 13) return false;
+    i32 b[4] = {0};  // the last one came later
+    if (sscanf(text, "%f %f %f %f %f %f %f %d %d %d %f %f %f %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &b[0], &b[1], &b[2], &v[7], &v[8], &v[9], &b[3]) < 13) return false;
     for (u32 i = 0; i < 10; ++i) if (!isfinite(v[i]) || (i >= 5 && v[i] <= 0.0f)) return false;
-    camera_position_set(&state->camera, (Vector3){{{v[0], v[1], v[2]}}});
-    camera_rotation_euler_set(&state->camera, (Vector3){{{v[3], v[4], 0.0f}}});
-    state->distance = YCLAMP(v[5], DISTANCE_MIN, DISTANCE_MAX);
+    Camera camera = camera_create();
+    camera_rotation_euler_set(&camera, (Vector3){{{v[3], v[4], 0.0f}}});
+    const VIEWPORT_PLACE place = {.target = Vector3_add((Vector3){{{v[0], v[1], v[2]}}}, Vector3_multiply_scalar(camera_forward(&camera), v[5])), .yaw = v[4], .pitch = v[3], .distance = v[5],
+                                  .is_orthographic = b[3] != 0};
+    panel_viewport_place_set(state, &place);
     state->fly_speed = v[6];
     state->hides_grid = b[0] != 0;
     gizmo->is_local = b[1] != 0;
@@ -230,32 +184,6 @@ static b8 is_held(E_KEYS key) {
 static b8 shift_is_held(void) { return is_held(KEY_LSHIFT) || is_held(KEY_RSHIFT); }
 static b8 control_is_held(void) { return is_held(KEY_LCONTROL) || is_held(KEY_RCONTROL); }
 static b8 alt_is_held(void) { return is_held(KEY_LALT) || is_held(KEY_RALT); }
-
-static void camera_drag(PANEL_VIEWPORT_STATE* state, f32 seconds) {
-    f32 x, y;
-    input_get_mouse_motion(&x, &y);
-    if (state->drag == VIEWPORT_DRAG_ORBIT) {
-        if (x != 0.0f || y != 0.0f) panel_viewport_orbit(state, -x * ORBIT_SPEED / state->ui_scale, -y * ORBIT_SPEED / state->ui_scale);
-    } else if (state->drag == VIEWPORT_DRAG_PAN) {
-        const f32 unit = state->distance * 2.0f * state->view.half_height / state->view.size.y;
-        if (x == 0.0f && y == 0.0f) return;
-        const Vector3 sideways = Vector3_multiply_scalar(state->view.right, -x * unit), upwards = Vector3_multiply_scalar(state->view.up, y * unit);
-        camera_go(state, Vector3_add(state->camera.position, Vector3_add(sideways, upwards)));
-    } else {
-        if (x != 0.0f || y != 0.0f) {
-            camera_yaw(&state->camera, -x * LOOK_SPEED / state->ui_scale);
-            camera_pitch(&state->camera, -y * LOOK_SPEED / state->ui_scale);
-            state->has_view = true;
-        }
-        const f32 ahead = (f32)is_held(KEY_W) - (f32)is_held(KEY_S), right = (f32)is_held(KEY_D) - (f32)is_held(KEY_A), up = (f32)is_held(KEY_E) - (f32)is_held(KEY_Q);
-        if (ahead == 0.0f && right == 0.0f && up == 0.0f) return;
-        const f32 way = state->fly_speed * seconds * (shift_is_held() ? 4.0f : 1.0f);
-        Vector3 to = Vector3_add(Vector3_multiply_scalar(camera_forward(&state->camera), ahead), Vector3_multiply_scalar(camera_right(&state->camera), right));
-        to.y += up;
-        camera_go(state, Vector3_add(state->camera.position, Vector3_multiply_scalar(to, way)));
-        engine_request_redraw();  // a held key makes no events
-    }
-}
 //END Camera
 
 //START Signs
@@ -386,7 +314,7 @@ static void pick_begin(EDITOR* editor, const SIGN_PLACE* signs, u32 sign_count, 
     if (!state->render_scene) return;
     state->pick_adds = adds;
     const Vector4 viewport = {{{0.0f, 0.0f, state->view.size.x, state->view.size.y}}};
-    state->pick_request = render_view_pick_request(state->render_scene, camera_get(state), viewport, (i32)point.x, (i32)point.y);
+    state->pick_request = render_view_pick_request(state->render_scene, viewport_camera_get(state), viewport, (i32)point.x, (i32)point.y);
 }
 
 static void pick_finish(EDITOR* editor) {
@@ -540,15 +468,7 @@ static const E_KEYS quick_keys[EDITOR_TOOL_COUNT] = {(E_KEYS)0, KEY_G, KEY_R, KE
 // As in Blender, for the editor's own viewport: in a game, letters move its camera.
 static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
-    // From the front, the right and above. With Ctrl from the other side.
-    const f32 other = editor->key_control ? 1.0f : 0.0f, top = deg_to_rad(89.0f), turn = deg_to_rad(15.0f);
-    if (input_is_key_just_pressed(KEY_NUMPAD1)) panel_viewport_look(state, Y_PI * other, 0.0f);
-    if (input_is_key_just_pressed(KEY_NUMPAD3)) panel_viewport_look(state, Y_HALF_PI * (1.0f - 2.0f * other), 0.0f);
-    if (input_is_key_just_pressed(KEY_NUMPAD7)) panel_viewport_look(state, 0.0f, top * (2.0f * other - 1.0f));
-    if (editor->key_control) return;
-    const f32 yaw = (f32)input_is_key_just_pressed(KEY_NUMPAD6) - (f32)input_is_key_just_pressed(KEY_NUMPAD4);
-    const f32 pitch = (f32)input_is_key_just_pressed(KEY_NUMPAD2) - (f32)input_is_key_just_pressed(KEY_NUMPAD8);
-    if (yaw != 0.0f || pitch != 0.0f) panel_viewport_orbit(state, yaw * turn, pitch * turn);
+    if (viewport_camera_keys(editor) || editor->key_control) return;
 
     const b8 is_alt = editor->key_alt, is_shift = editor->key_shift;
     for (u32 i = EDITOR_TOOL_MOVE; i < EDITOR_TOOL_COUNT; ++i) {
@@ -753,6 +673,7 @@ void panel_viewport_tools_build(EDITOR* editor) {
     if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (Shift+G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
     if (!editor->is_embedded && tool_button("tool_performance", UI_ICON_GAUGE, "How fast it runs (F3): frame rate, detailed, hidden. While it is shown, the editor draws all the time", performance_overlay_get() != PERFORMANCE_OVERLAY_HIDDEN)) performance_overlay_next();
     if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
+    if (!editor->is_embedded) viewport_camera_menu_build(editor);
     editor_tools_end();
     ui_row_end();
 }
@@ -764,30 +685,39 @@ static f32 seconds_get(PANEL_VIEWPORT_STATE* state) {
     return YMIN(seconds, 0.1f);  // it may have been idle
 }
 
-static void camera_input_update(PANEL_VIEWPORT_STATE* state, const UI_BOX* box, b8 is_over, b8* is_left_taken) {
+static void camera_input_update(EDITOR* editor, const UI_BOX* box, Vector2 pointer, b8 is_over, b8* is_left_taken) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
     const f32 seconds = seconds_get(state);
+    viewport_camera_begin(editor, seconds);
     if (!state->drag && is_over) {
         if (input_is_button_just_pressed(BUTTON_RIGHT)) state->drag = VIEWPORT_DRAG_FLY;
         else if (input_is_button_just_pressed(BUTTON_MIDDLE)) state->drag = shift_is_held() ? VIEWPORT_DRAG_PAN : VIEWPORT_DRAG_ORBIT;
         else if (alt_is_held() && input_is_button_just_pressed(BUTTON_LEFT)) state->drag = VIEWPORT_DRAG_ORBIT;
         if (state->drag) {
+            viewport_camera_drag_begin(editor, pointer);
             input_mouse_lock(true);
             ui_focus_set(box->id);  // what was typed elsewhere is done
         }
     }
     if (state->drag) {
         const b8 is_held_down = state->drag == VIEWPORT_DRAG_FLY ? input_is_button_pressed(BUTTON_RIGHT) : input_is_button_pressed(BUTTON_MIDDLE) || input_is_button_pressed(BUTTON_LEFT);
+        Vector2 moved;
+        input_get_mouse_motion(&moved.x, &moved.y);
         if (!is_held_down || !input_has_focus()) drag_end(state);
-        else camera_drag(state, seconds);
+        else viewport_camera_drag(state, moved);
     }
+    viewport_camera_fly(state, seconds);
     *is_left_taken = state->drag != VIEWPORT_DRAG_NONE;
-    UI_ZOOM zoom;
-    if (!ui_box_zoom(box, &zoom)) return;
     if (state->drag == VIEWPORT_DRAG_FLY) {
-        const f32 speed = state->fly_speed * zoom.factor;
-        state->fly_speed = YCLAMP(speed, 0.05f, 2000.0f);
-    } else {
-        panel_viewport_zoom(state, zoom.factor);
+        // A locked mouse isn't over any box.
+        Vector2 wheel;
+        input_get_mouse_wheel(&wheel.x, &wheel.y);
+        if (wheel.y != 0.0f) viewport_camera_speed_change(state, powf(1.2f, YMAX(YMIN(wheel.y, 10.0f), -10.0f)));
+        return;
+    }
+    UI_ZOOM zoom;
+    if (ui_box_zoom(box, &zoom)) {
+        viewport_camera_zoom_at(state, zoom.factor, (Vector2){{{zoom.point.x * state->ui_scale, zoom.point.y * state->ui_scale}}});
         if (zoom.pan.x != 0.0f || zoom.pan.y != 0.0f) panel_viewport_orbit(state, -zoom.pan.x * ORBIT_SPEED, -zoom.pan.y * ORBIT_SPEED);
     }
 }
@@ -808,6 +738,7 @@ void panel_viewport_build(EDITOR* editor) {
         state->texture = camera_texture_create(&(CAMERA_TEXTURE_CONFIG){.scene = state->render_scene, .camera = &state->camera, .shows_debug_lines = true});
         if (!state->texture) return;
     }
+    viewport_camera_settings_load(editor);
     view_choose(editor);
     pick_finish(editor);
     panel_viewport_tools_build(editor);
@@ -826,19 +757,20 @@ void panel_viewport_build(EDITOR* editor) {
         camera_texture_size_set(state->texture, width, height);
         state->view = editor_view_create(&state->camera, (Vector2){{{(f32)width, (f32)height}}});
         const UI_SIGNAL signal = ui_box_signal(box);
+        const Vector2 at = ui_box_local_pointer(box);
         if (signal.press_started) ui_focus_set(box->id);
         // The arrows were for a list until the pointer came here.
         else if (signal.hovered && !editor->is_embedded && ui_context_get_current()->pointer_has_moved && ui_list_is_focused()) ui_focus_set(UI_ID_NONE);
         b8 is_left_taken;
-        camera_input_update(state, box, signal.hovered, &is_left_taken);
+        camera_input_update(editor, box, (Vector2){{{at.x * scale, at.y * scale}}}, signal.hovered, &is_left_taken);
         // The keys belong to the viewport while the pointer is over it, or after it was clicked.
-        const Vector2 at = ui_box_local_pointer(box);
         if (editor->gizmo.is_quick) quick_keys_update(editor);
         else if ((signal.hovered || (signal.focused && !editor_pane_key_is_elsewhere(editor))) && !state->drag && ui_popup_top() == UI_ID_NONE) {
             state->add_anchor = (Vector2){{{rect.x + at.x, rect.y + at.y}}};
             keys_update(editor, box->id, (Vector2){{{at.x * scale, at.y * scale}}});
         }
         add_menu_build(editor);
+        viewport_camera_end(editor);
         // With where the camera is now.
         state->view = editor_view_create(&state->camera, state->view.size);
         state->is_shown = true;
@@ -856,6 +788,7 @@ void panel_viewport_build(EDITOR* editor) {
             .is_down = signal.pressed};
         pointer_update(editor, &pointer, signs, sign_count);
         signs_build(editor, signs, sign_count, 0.0f, 0.0f);
+        viewport_camera_overlay_build(editor, box);
         drop_update(editor, box, pointer.point);
         performance_overlay_build();
     } else {
@@ -906,35 +839,48 @@ static f32 fade_get(Vector2 way, f32 reach) {
 }
 
 // Squares of 1, 10, 100... units around the camera, that fade out before their edge can be seen. Farther up, larger ones appear.
+// On the ground, or in the plane that an orthographic view from the front or the side shows.
 static void grid_draw(const PANEL_VIEWPORT_STATE* state) {
     enum { CELLS = 40, PARTS = 10 };
-    const Vector3 eye = state->view.position;
-    const f32 height = YMAX(yabs(eye.y), 1.0f);
+    static const Vector4 axis_colors[3] = {{{{0.9f, 0.3f, 0.35f, 1.0f}}}, {{{0.45f, 0.75f, 0.2f, 1.0f}}}, {{{0.25f, 0.5f, 0.95f, 1.0f}}}};
+    Vector3 eye = state->view.position;
+    f32 height = YMAX(yabs(eye.y), 1.0f);
+    u32 u = 0, v = 2;  // the axes of its plane
+    if (state->is_orthographic) {
+        const VIEWPORT_PLACE place = panel_viewport_place_get(state);
+        eye = place.target;
+        height = place.distance;
+        if (yabs(state->view.forward.z) > 0.9999f) v = 1;
+        if (yabs(state->view.forward.x) > 0.9999f) u = 1;
+    }
     const f32 level = log10f(height / 4.0f), whole = floorf(YMAX(level, 0.0f));
     const f32 cell = powf(10.0f, whole), blend = level > 0.0f ? level - whole : 0.0f;
     for (u32 size_index = 0; size_index < 2; ++size_index) {
         const f32 size = size_index ? cell * 10.0f : cell, reach = size * CELLS;
         const f32 strength = size_index ? 0.65f : 0.45f * (1.0f - blend);
-        const f32 center_x = floorf(eye.x / size + 0.5f), center_z = floorf(eye.z / size + 0.5f);
+        const f32 center_u = floorf(eye.elements[u] / size + 0.5f), center_v = floorf(eye.elements[v] / size + 0.5f);
         for (i32 i = -CELLS; i <= CELLS; ++i) {
             for (u32 direction = 0; direction < 2; ++direction) {
-                const f32 number = (direction ? center_x : center_z) + (f32)i;
+                const f32 number = (direction ? center_u : center_v) + (f32)i;
                 // The larger squares have these lines.
                 if (!size_index && fmodf(number, 10.0f) == 0.0f) continue;
                 const b8 is_axis = number == 0.0f;
                 for (i32 part = -PARTS; part < PARTS; ++part) {
                     const f32 fixed = number * size, step = reach / PARTS;
-                    const f32 start = (direction ? center_z : center_x) * size + (f32)part * step;
+                    const f32 start = (direction ? center_v : center_u) * size + (f32)part * step;
                     const f32 middle = start + step * 0.5f;
-                    const f32 fade = fade_get(direction ? (Vector2){{{fixed - eye.x, middle - eye.z}}} : (Vector2){{{middle - eye.x, fixed - eye.z}}}, reach);
+                    const f32 fade = fade_get(direction ? (Vector2){{{fixed - eye.elements[u], middle - eye.elements[v]}}} : (Vector2){{{middle - eye.elements[u], fixed - eye.elements[v]}}}, reach);
                     const f32 alpha = (is_axis ? 0.8f : strength) * fade;
                     if (alpha < 0.01f) continue;
-                    // z is left to right as seen along x.
                     Vector4 color = {{{0.52f, 0.54f, 0.58f, alpha}}};
-                    if (is_axis) color = direction ? (Vector4){{{0.25f, 0.5f, 0.95f, alpha}}} : (Vector4){{{0.9f, 0.3f, 0.35f, alpha}}};
+                    if (is_axis) color = axis_colors[direction ? v : u];
+                    color.w = alpha;
                     const DEBUG_LINE_STYLE style = {.color = color, .width = (is_axis ? 2.0f : 1.0f) * state->ui_scale};
-                    if (direction) debug_line((Vector3){{{fixed, 0, start}}}, (Vector3){{{fixed, 0, start + step}}}, &style);
-                    else debug_line((Vector3){{{start, 0, fixed}}}, (Vector3){{{start + step, 0, fixed}}}, &style);
+                    Vector3 from = Vector3_zero(), to = Vector3_zero();
+                    from.elements[direction ? u : v] = to.elements[direction ? u : v] = fixed;
+                    from.elements[direction ? v : u] = start;
+                    to.elements[direction ? v : u] = start + step;
+                    debug_line(from, to, &style);
                 }
             }
         }

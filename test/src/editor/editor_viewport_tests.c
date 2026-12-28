@@ -6,6 +6,7 @@
 #include <core/ymemory.h>
 #include <core/yname.h>
 #include <editor_internal.h>
+#include <panel_viewport_camera.h>
 #include <math/ymath.h>
 #include <renderer/camera.h>
 #include <renderer/camera_texture.h>
@@ -597,7 +598,176 @@ static u8 collider_lines_show_what_collides(void) {
     return true;
 }
 
+static Vector2 in_picture(const PANEL_VIEWPORT_STATE* state, Vector3 point) {
+    Camera camera = state->camera;
+    const EDITOR_VIEW view = editor_view_create(&camera, (Vector2){{{640.0f, 480.0f}}});
+    Vector2 result = {{{-1.0f, -1.0f}}};
+    editor_view_project(&view, point, &result);
+    return result;
+}
+
+static b8 is_near(Vector2 a, Vector2 b, f32 pixels) { return yabs(a.x - b.x) <= pixels && yabs(a.y - b.y) <= pixels; }
+
+static u8 editor_viewport_orthographic(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    PANEL_VIEWPORT_STATE* state = &host.editor.viewport;
+    panel_viewport_init(state, 0, 0);
+    const VIEWPORT_PLACE place = {.target = {{{3.0f, 1.0f, -2.0f}}}, .yaw = 0.6f, .pitch = -0.4f, .distance = 20.0f};
+    panel_viewport_place_set(state, &place);
+    const Vector3 beside = Vector3_add(place.target, Vector3_multiply_scalar(camera_right(&state->camera), 4.0f));
+    const Vector3 behind = Vector3_add(beside, Vector3_multiply_scalar(camera_forward(&state->camera), 15.0f));
+    const Vector2 before = in_picture(state, beside);
+    expect_to_be_true(before.x - in_picture(state, behind).x > 20.0f);
+
+    // What is in the middle keeps its size, and what is farther away isn't smaller anymore.
+    panel_viewport_orthographic_set(state, true);
+    expect_to_be_true(state->is_orthographic && is_near(before, in_picture(state, beside), 0.5f));
+    expect_to_be_true(is_near(before, in_picture(state, behind), 3.0f));
+    expect_to_be_true(state->camera.near_clip > 0.0f && state->camera.near_clip < state->distance && state->camera.far_clip > state->distance + 1000.0f);
+    VIEWPORT_PLACE now = panel_viewport_place_get(state);
+    expect_to_be_true(now.is_orthographic && yabs(now.distance - 20.0f) < 0.01f && Vector3_compare(now.target, place.target, 0.01f));
+
+    // Saved and read; what an older editor saved has no word about it.
+    char text[256];
+    panel_viewport_view_write(&host.editor, text);
+    panel_viewport_init(state, 0, 0);
+    expect_to_be_true(panel_viewport_view_read(&host.editor, text) && state->is_orthographic && is_near(before, in_picture(state, beside), 0.5f));
+    expect_to_be_true(panel_viewport_view_read(&host.editor, "1 2 3 0 0 5 6 0 0 0 1 1 1") && !state->is_orthographic && Vector3_compare(state->camera.position, (Vector3){{{1.0f, 2.0f, 3.0f}}}, 0.001f));
+
+    // From above it is orthographic by itself, and not anymore when it is turned. Chosen by hand it stays.
+    panel_viewport_place_set(state, &place);
+    panel_viewport_look(state, 0.0f, -Y_HALF_PI);
+    expect_to_be_true(state->is_orthographic && state->is_from_axis);
+    state->drag = VIEWPORT_DRAG_ORBIT;
+    state->ui_scale = 1.0f;
+    viewport_camera_drag(state, (Vector2){{{10.0f, 0.0f}}});
+    expect_to_be_false(state->is_orthographic);
+    panel_viewport_orthographic_set(state, true);
+    viewport_camera_drag(state, (Vector2){{{10.0f, 0.0f}}});
+    expect_to_be_true(state->is_orthographic);
+    panel_viewport_place_set(state, &place);
+    state->settings.keeps_perspective = true;
+    panel_viewport_look(state, 0.0f, 0.0f);
+    expect_to_be_false(state->is_orthographic);
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_viewport_turns_and_zooms(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    PANEL_VIEWPORT_STATE* state = &host.editor.viewport;
+    panel_viewport_init(state, 0, 0);
+    state->ui_scale = 1.0f;
+    for (u32 is_orthographic = 0; is_orthographic < 2; ++is_orthographic) {
+        const VIEWPORT_PLACE place = {.target = {{{0.0f, 0.0f, 0.0f}}}, .yaw = 0.3f, .pitch = -0.5f, .distance = 10.0f, .is_orthographic = is_orthographic};
+        panel_viewport_place_set(state, &place);
+        state->view = editor_view_create(&state->camera, (Vector2){{{640.0f, 480.0f}}});
+        // What is under the pointer stays there, near and far.
+        const Vector3 point = Vector3_add(Vector3_multiply_scalar(camera_right(&state->camera), 3.0f), Vector3_multiply_scalar(camera_up(&state->camera), 1.5f));
+        const Vector2 pointer = in_picture(state, point);
+        viewport_camera_zoom_at(state, 2.0f, pointer);
+        expect_to_be_true(is_near(pointer, in_picture(state, point), 0.3f) && yabs(panel_viewport_place_get(state).distance - 5.0f) < 0.01f);
+        viewport_camera_zoom_at(state, 0.25f, pointer);
+        expect_to_be_true(is_near(pointer, in_picture(state, point), 0.3f) && yabs(panel_viewport_place_get(state).distance - 20.0f) < 0.05f);
+        // The view turns around the selection, which isn't in the middle.
+        state->settings.turns_around = VIEWPORT_TURN_SELECTION;
+        edit_selection_set(&host.editor.edit, host.other);
+        state->drag = VIEWPORT_DRAG_ORBIT;
+        viewport_camera_drag_begin(&host.editor, pointer);
+        const Vector2 other = in_picture(state, world_position(&host, host.other));
+        viewport_camera_drag(state, (Vector2){{{60.0f, -25.0f}}});
+        expect_to_be_true(is_near(other, in_picture(state, world_position(&host, host.other)), 0.3f));
+        state->drag = VIEWPORT_DRAG_NONE;
+    }
+
+    // After F the speed fits what is looked at. A key less, and it comes to rest.
+    edit_selection_set(&host.editor.edit, host.other);
+    panel_viewport_focus(&host.editor);
+    const f32 distance = panel_viewport_place_get(state).distance;
+    expect_to_be_true(yabs(state->fly_speed - distance * 0.55f) < 0.001f);
+    viewport_camera_speed_change(state, 2.0f);
+    expect_to_be_true(state->speed_shown > 0.0f && yabs(state->fly_speed - distance * 1.1f) < 0.001f);
+    state->velocity = (Vector3){{{4.0f, 0.0f, 0.0f}}};
+    const f32 start = state->camera.position.x;
+    viewport_camera_fly(state, 0.02f);
+    expect_to_be_true(state->velocity.x > 1.0f && state->velocity.x < 4.0f && state->camera.position.x > start);
+    for (u32 i = 0; i < 100; ++i) viewport_camera_fly(state, 0.02f);
+    expect_to_be_true(state->velocity.x == 0.0f && state->camera.position.x - start < 1.0f && state->speed_shown <= 0.0f);
+    state->settings.smoothness = 0.0f;
+    state->velocity = (Vector3){{{4.0f, 0.0f, 0.0f}}};
+    viewport_camera_fly(state, 0.001f);
+    expect_to_be_true(state->velocity.x == 0.0f);
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_viewport_scene_cameras(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    EDITOR* editor = &host.editor;
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    panel_viewport_init(state, 0, 0);
+    expect_to_be_false(panel_viewport_look_through(editor, host.other));
+    // Below a parent that is turned and twice as large.
+    CAMERA_COMP lens = CAMERA_COMP_DEFAULT;
+    lens.fov_degrees = 40.0f;
+    expect_to_be_true(yworld_add(host.tree->world, host.child, host.tree->camera, &lens));
+    edit_selection_set(&editor->edit, host.child);
+    expect_to_be_true(entity_handle_equals(panel_viewport_scene_camera_get(editor), host.child));
+
+    const VIEWPORT_PLACE place = {.target = {{{2.0f, 0.5f, -4.0f}}}, .yaw = 2.2f, .pitch = -0.35f, .distance = 9.0f};
+    panel_viewport_place_set(state, &place);
+    const Vector3 own = state->camera.position;
+    const TRANSFORM_COMP before = transform_of(&host, host.child);
+    expect_to_be_true(panel_viewport_camera_put(editor, false));
+    scene_tree_update(host.tree);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), own, 0.001f));
+
+    // Through it, everything looks the same, but for its own lens.
+    panel_viewport_place_set(state, &(VIEWPORT_PLACE){.distance = 3.0f, .is_orthographic = true});
+    expect_to_be_true(panel_viewport_look_through(editor, host.child));
+    expect_to_be_true(Vector3_compare(state->camera.position, own, 0.001f) && yabs(state->camera.euler_rotation.y - 2.2f) < 0.001f && yabs(state->camera.euler_rotation.x + 0.35f) < 0.001f);
+    expect_to_be_true(yabs(state->camera.fov - deg_to_rad(40.0f)) < 0.0001f && !state->is_orthographic);
+    viewport_camera_begin(editor, 0.02f);
+    viewport_camera_end(editor);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), own, 0.001f));
+
+    // Two parts of one drag are one step to undo, and the picture goes back with it.
+    ++state->steer_count;
+    for (u32 i = 0; i < 2; ++i) {
+        viewport_camera_begin(editor, 0.02f);
+        panel_viewport_orbit(state, 0.2f, 0.1f);
+        viewport_camera_end(editor);
+        scene_tree_update(host.tree);
+        expect_to_be_true(Vector3_compare(world_position(&host, host.child), state->camera.position, 0.001f));
+    }
+    expect_to_be_true(Vector3_distance(state->camera.position, own) > 0.5f);
+    expect_to_be_true(edit_undo(&editor->edit));
+    scene_tree_update(host.tree);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), own, 0.001f));
+    viewport_camera_begin(editor, 0.02f);
+    expect_to_be_true(Vector3_compare(state->camera.position, own, 0.001f));
+
+    // The own view is what is saved, and is there again, also when the camera is gone.
+    expect_to_be_true(panel_viewport_place_get(state).is_orthographic);
+    expect_to_be_true(edit_undo(&editor->edit));
+    scene_tree_update(host.tree);
+    const TRANSFORM_COMP back = transform_of(&host, host.child);
+    expect_to_be_true(Vector3_compare(before.position, back.position, 0.0001f));
+    yworld_remove(host.tree->world, host.child, host.tree->camera);
+    viewport_camera_begin(editor, 0.02f);
+    expect_to_be_true(!entity_handle_is_valid(state->looked_through) && state->is_orthographic && yabs(panel_viewport_place_get(state).distance - 3.0f) < 0.001f);
+    expect_to_be_false(panel_viewport_look_through(editor, ENTITY_HANDLE_INVALID));
+    host_end(&host);
+    return true;
+}
+
 void editor_viewport_register_tests(void) {
+    test_manager_register_test(editor_viewport_orthographic, "Editor viewport: an orthographic view shows as much, is saved, and comes with a view from above");
+    test_manager_register_test(editor_viewport_turns_and_zooms, "Editor viewport: turns around the selection, zooms to the pointer, and flies smoothly");
+    test_manager_register_test(editor_viewport_scene_cameras, "Editor viewport: a camera of the scene is put here, looked through and moved, with undo");
     test_manager_register_test(editor_view_there_and_back, "Editor view converts between the world and the picture");
     test_manager_register_test(editor_gizmo_moves_and_undoes, "Editor gizmo moves below a turned parent, one undo step for a drag");
     test_manager_register_test(editor_points_are_dragged, "Editor: points and ways of components have handles");

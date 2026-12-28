@@ -95,7 +95,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6, 10 (panes for other programs), 14 (Compact and Touch), 19 (what the first game was missing) and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 11 and 12 open the editor to plugins and more of it to other programs, and don't need 7 to 9. Step 13 needs step 7. Steps 15 and 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6, 10 (panes for other programs), 14 (Compact and Touch), 19 (what the first game was missing) and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 11 and 12 open the editor to plugins and more of it to other programs, and don't need 7 to 9. Step 13 needs step 7. Steps 15 and 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. Step 20 is about more views in the Viewport. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -192,6 +192,13 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **Files:** `editor_lib/src/panel_time_travel.{h,c}`, `engine/src/core/{remote_inspector,game_run}.{h,c}`, `editor/src/run.c`.
 - **Watch out:** going back works in every game, because it restores snapshots. Playing a recording exactly needs a deterministic game and the same build, so say clearly when it isn't. State that a game keeps outside its world doesn't go back. Sounds and effects aren't played while moving the slider. In a network match only the own view stops. Memory for the kept seconds has a limit that can be set.
 - **Done when:** in a physics scene, a moment 5 seconds ago is found with the slider, its values are inspected, and the game continues from there. A recording from another PC gives the same hashes, and a mistake made on purpose is shown with tick and property.
+
+### 20. More Views and Kinds of Drawing in the Viewport
+
+Chosen by the owner on 2026-12-28, for later. The camera itself is done ([editor-history.md](editor-history.md#the-camera-of-the-viewport-2026-12-28)).
+
+- [ ] **Two to four views at once:** such as front, right, above and a free one. Each has its own camera, and all have the same selection. A key makes the one under the pointer large and small again.
+- [ ] **Kinds of drawing** for each view: unlit, wireframe, normals, only the light, and how much is drawn over each other. They need passes or shader variants in the renderer, so they are to be planned together with [roadmap-renderer.md](roadmap-renderer.md).
 
 ## Later / Backlog
 

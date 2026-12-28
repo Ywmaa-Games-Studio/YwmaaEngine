@@ -84,10 +84,11 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 | | |
 |---|---|
 | Select | click, **Shift** to add |
-| Fly | hold the right button, **WASD**, **Q**/**E** down and up, **Shift** faster, wheel for the speed |
-| Turn around the target | middle button, or **Alt** and the left one |
+| Fly | hold the right button, **WASD**, **Q**/**E** down and up, **Shift** faster, **Alt** slower, wheel for the speed |
+| Turn around what is under the pointer | middle button, or **Alt** and the left one |
 | Pan, zoom | **Shift** and the middle button, wheel |
 | Look at the selection | **F** |
+| Lens, kept views, the scene's cameras | the button with the camera, and [these keys](#the-camera-of-the-viewport-2026-12-28) |
 | Select, move, rotate, scale | **Q**, **W** or **1**, **E** or **2**, **3**, and the buttons. Right away without handles: [**G** **R** **S**](#keys-as-in-blender-2026-12-27) |
 | Local or world, snap, grid | **T**, **Y** (**Ctrl** turns snapping around during a drag), **Shift+G** |
 | Nudge | arrows, **Page Up**, **Page Down**; **Shift** ten times as far |
@@ -321,6 +322,8 @@ They work in the editor's own viewport, while the pointer is over it or after a 
 | **Alt+G**, **Alt+R**, **Alt+S** | Position, rotation or size back to the start |
 | Numpad **1**, **3**, **7** | From the front, the right, above; with **Ctrl** from the other side |
 | Numpad **2** **4** **6** **8**, **.** or **F** | Turns the view by 15°, looks at the selection |
+| Numpad **5** | Orthographic, or with perspective again |
+| Numpad **0** | Through the scene's camera, and back. With **Ctrl+Alt**: puts that camera at this view |
 | **Shift+A** | The menu to add something, where the pointer is |
 
 Since 2026-12-28 they mean the same in other panes, for the one that the pointer is over ([below](#like-other-editors-looks-tabs-and-keys-2026-12-28)).
@@ -778,3 +781,33 @@ Not taken: the column of icons beside the properties, the grips of panels, and u
 - **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks, also with the fair.
 - **Builds:** Windows, web, Android, Quest and `-Dui=none`.
 - **Not tried:** by a person, with real fingers, on Windows and macOS, and opening a folder in a real file manager or terminal.
+
+## The camera of the Viewport (2026-12-28)
+
+Taken from other editors, as chosen by the owner. Everything is in the menu of the button with the camera above the Viewport.
+
+| | |
+|---|---|
+| **Flying** | The wheel changes the speed, which is shown for a moment. **Shift** is 4 times as fast, **Alt** 4 times slower. It starts and stops smoothly; Smoothness 0 turns that off. After **F** the speed fits the size of what is looked at |
+| **Turning** | Around what is under the pointer, the selection, or the middle of the view |
+| **Zooming** | To the pointer, or to the middle |
+| **Axes in the corner** | A click looks along one, a second click from the other side. Dragging turns the view |
+| **Orthographic** | Numpad **5**. Views from the front, the right and above are orthographic by themselves until they are turned; that can be switched off |
+| **Lens** | Field of view, near and far |
+| **Kept views** | **Ctrl+1** to **Ctrl+9** keep one, **Alt+1** to **Alt+9** go back, for each scene |
+| **The scene's cameras** | Numpad **0** looks through the selected or active one. Moving then moves that camera, one step to undo for each drag. **Ctrl+Alt+Numpad 0** puts it at this view, and the menu makes a new one here |
+| **Small picture** | What the selected camera sees, in a corner. A double-click looks through it |
+
+Another view is reached in 0.2 s; that can be switched off, and is off with less motion in the settings of the UI. Settings and kept views are saved per project in `.ywmaa/local.cfg`.
+
+**How it works:**
+- **Orthographic is a very long lens** of 2° from far away. So picking, handles, culling and all effects work as they are, without a second projection. Only shadows had to know where they begin: `Camera.shadow_start`.
+- **The code** is in [panel_viewport_camera.c](../editor_lib/src/panel_viewport_camera.c), apart from the pane itself.
+- **Fixed:** the wheel didn't change the speed while flying, because a locked mouse isn't over any part of the UI.
+
+**Known limits:**
+- In orthographic views the sky isn't drawn, and fog sees everything as far away.
+- A camera of the scene that is tilted to its side is shown upright, and is upright once it is moved this way.
+- Inside a game (F7) the game's camera is used, so only zooming to the selection and the views with the numpad work there.
+
+**Checked:** 4 new tests, and by script in the running editor on Vulkan, most of it also on WebGPU. **Not tried:** by a person, with fingers, on Windows and macOS.

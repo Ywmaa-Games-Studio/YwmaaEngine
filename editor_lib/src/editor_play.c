@@ -165,7 +165,9 @@ void editor_play_start(EDITOR* editor, b8 is_open_scene) {
     play->scene = is_open_scene ? open : ASSET_ID_NONE;
     play->view[0] = 0;
     if (editor->viewport.has_view && (is_open_scene || asset_id_equal(open, editor->project.entry_scene))) {
-        const Vector3 p = editor->viewport.camera.position, r = editor->viewport.camera.euler_rotation;
+        const VIEWPORT_PLACE place = panel_viewport_place_get(&editor->viewport);
+        const Camera camera = panel_viewport_place_camera(&editor->viewport, &place);
+        const Vector3 p = camera.position, r = camera.euler_rotation;
         snprintf(play->view, sizeof(play->view), "%g %g %g %g %g", (f64)p.x, (f64)p.y, (f64)p.z, (f64)r.x, (f64)r.y);
     }
     if (!play->process) {

@@ -8,6 +8,7 @@
 #include <core/yname.h>
 #include <core/ystring.h>
 #include <editor_internal.h>
+#include <panel_viewport_camera.h>
 #include <io/file_watch.h>
 #include <io/filesystem.h>
 #include <io/vfs.h>
@@ -752,6 +753,46 @@ static b8 is_shown(EDITOR* editor, const char* path, u32 count) {
     return strcmp(editor->scene_io.path, path) == 0 && editor_scene_tabs_count(editor) == count && editor->edit.tree && !editor->scene_io.is_asking;
 }
 
+static u8 views_are_kept(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    viewport_camera_settings_load(editor);
+    const VIEWPORT_PLACE place = {.target = {{{1.0f, 2.0f, 3.0f}}}, .yaw = 1.0f, .pitch = -0.5f, .distance = 7.0f, .is_orthographic = true};
+    panel_viewport_place_set(state, &place);
+    panel_viewport_view_keep(editor, 3);
+    panel_viewport_place_set(state, &(VIEWPORT_PLACE){.distance = 2.0f});
+    panel_viewport_view_keep(editor, 9);
+    state->settings.fov_degrees = 45.0f;
+    state->settings.turns_around = VIEWPORT_TURN_SELECTION;
+    viewport_camera_end(editor);
+
+    // The next time they are there again, each for its scene.
+    panel_viewport_destroy(state);
+    panel_viewport_init(state, 0, 0);
+    expect_to_be_false(panel_viewport_view_go(editor, 3));
+    viewport_camera_settings_load(editor);
+    expect_to_be_true(state->settings.fov_degrees == 45.0f && state->settings.turns_around == VIEWPORT_TURN_SELECTION);
+    expect_to_be_true(panel_viewport_view_go(editor, 3) && !panel_viewport_view_go(editor, 1));
+    const VIEWPORT_PLACE now = panel_viewport_place_get(state);
+    expect_to_be_true(now.is_orthographic && yabs(now.distance - 7.0f) < 0.01f && Vector3_compare(now.target, place.target, 0.01f) && yabs(now.yaw - 1.0f) < 0.001f);
+    expect_to_be_true(editor_scene_open(editor, LAMP) && !panel_viewport_view_go(editor, 3));
+
+    // A new camera sees what the view shows, as one step.
+    panel_viewport_place_set(state, &(VIEWPORT_PLACE){.yaw = 0.5f, .pitch = -0.2f, .distance = 6.0f});
+    const Vector3 own = state->camera.position;
+    expect_to_be_true(panel_viewport_camera_put(editor, true));
+    scene_tree_update(editor->edit.tree);
+    const ENTITY_HANDLE camera = panel_viewport_scene_camera_get(editor);
+    const CAMERA_COMP* lens = yworld_get(editor->edit.tree->world, camera, editor->edit.tree->camera);
+    expect_to_be_true(lens && lens->fov_degrees == 45.0f && panel_viewport_look_through(editor, camera) && Vector3_compare(state->camera.position, own, 0.001f));
+    expect_to_be_true(editor_undo(editor) && !yworld_is_alive(editor->edit.tree->world, camera));
+    end(&test);
+    return true;
+}
+
 static u8 scenes_have_tabs(void) {
     TEST_EDITOR test;
     expect_to_be_true(begin(&test));
@@ -832,6 +873,7 @@ static u8 scenes_have_tabs(void) {
 void editor_file_register_tests(void) {
     test_manager_register_test(scenes_are_saved, "Editor: scenes are opened and saved, without a change the file stays, and a failed save loses nothing");
     test_manager_register_test(changes_are_asked_about, "Editor: unsaved changes and changed files are asked about");
+    test_manager_register_test(views_are_kept, "Editor: views and the settings of the camera are kept, and a new camera sees what the view shows");
     test_manager_register_test(scenes_have_tabs, "Editor: several scenes are open in tabs, each with its own undo");
     test_manager_register_test(scenes_in_scenes, "Editor: overrides, a changed base scene, branches and inherited scenes");
     test_manager_register_test(libraries_are_exchanged, "Editor: the game library is loaded again with other fields and types, and broken ones aren't");

@@ -1184,6 +1184,7 @@ typedef struct RENDER_VIEW_PACKET {
     /** @brief World views only: where the shadow cascades are and extend to. Both XR eyes share the shadows, so this is the first one's. */
     Vector3 shadow_position;
     Vector3 shadow_forward;
+    f32 shadow_start;  // how far that is in front of the camera
     /** @brief World views only: the materials that change the whole picture, in their order. All of them can be drawn. */
     MATERIAL* picture_effects[PICTURE_EFFECTS_MAX];
     u32 picture_effect_count;

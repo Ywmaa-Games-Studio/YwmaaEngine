@@ -36,6 +36,8 @@ typedef struct Camera {
     f32 near_clip;
     /** @brief What is farther isn't drawn. Headsets always use 1000. */
     f32 far_clip;
+    /** @brief How far in front of the camera shadows begin: they reach only some way. 0: at the camera. For a very long lens, which is far away. */
+    f32 shadow_start;
 } Camera;
 
 /**

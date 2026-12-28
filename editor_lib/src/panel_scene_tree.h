@@ -69,6 +69,7 @@ typedef struct PANEL_SCENE_TREE_STATE {
     SCENE_TREE_PENDING pending;
     ENTITY_HANDLE shown_selection;  // the selected entity that the list was last scrolled to
     Vector2 add_popup_anchor;
+    b8 wants_add, wants_selection_shown;
     ENTITY_HANDLE drop_parent;  // what is dragged would go into this one, between others
     //START Hiding and showing several, by pulling over their eyes
     u64 eye;  // the box where it began, 0: none
@@ -120,6 +121,13 @@ void panel_scene_tree_destroy(PANEL_SCENE_TREE_STATE* state);
 /** @brief Every frame. It fills the box that it is in. @param config Can be 0. */
 void panel_scene_tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config);
 
+/** @brief Menu items for making an entity. @param presets EDIT_PRESET_BIT of those that are shown, 0: all. @returns True when one was chosen. */
+b8 panel_scene_tree_presets_build(u32 presets, E_EDIT_PRESET* out_preset);
+
+/** @brief Opens the menu of "+" at the pointer, with the next frame of the pane. */
+void panel_scene_tree_add_open(PANEL_SCENE_TREE_STATE* state);
+/** @brief Unfolds what the selected entity is in, and scrolls to it. */
+void panel_scene_tree_selection_show(PANEL_SCENE_TREE_STATE* state);
 void panel_scene_tree_collapse(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity);
 void panel_scene_tree_rename_begin(const EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity);
 /** @brief Notices another scene, and entities that came back by undo. panel_scene_tree_build does it, too. */

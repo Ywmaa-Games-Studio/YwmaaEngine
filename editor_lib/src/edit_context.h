@@ -148,6 +148,8 @@ const char* edit_preset_name(E_EDIT_PRESET preset);
 
 /** @brief Makes an entity and selects it. @param parent None: below root. */
 ENTITY_HANDLE edit_create(EDIT_CONTEXT* context, E_EDIT_PRESET preset, ENTITY_HANDLE parent);
+/** @param position In the world. 0: where its parent is. */
+ENTITY_HANDLE edit_create_at(EDIT_CONTEXT* context, E_EDIT_PRESET preset, ENTITY_HANDLE parent, const Vector3* position);
 /** @brief Everything selected, without root. */
 void edit_selection_delete(EDIT_CONTEXT* context);
 b8 edit_rename(EDIT_CONTEXT* context, ENTITY_HANDLE entity, const char* name);

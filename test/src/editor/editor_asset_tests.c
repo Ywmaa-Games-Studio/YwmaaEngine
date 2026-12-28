@@ -485,6 +485,16 @@ static u8 assets_are_dropped(void) {
     expect_float_to_be(-4.0f, editor_place_stand(&wall, &box).z);
     wall.room = 0.5f;
     expect_float_to_be(-5.0f, editor_place_stand(&wall, &box).z);
+    // Shift+A: a new box stands on the crate, a lamp is above it. One step each.
+    expect_to_be_true(entity_handle_is_valid(panel_viewport_create(editor, EDIT_PRESET_MESH, &place)));
+    transform = yworld_get(tree->world, editor->edit.selection.primary, tree->transform);
+    expect_float_to_be(0.2f, transform->position.x);
+    expect_to_be_true(transform->position.y > 2.4f && transform->position.y <= 3.0f);
+    expect_to_be_true(entity_handle_is_valid(panel_viewport_create(editor, EDIT_PRESET_POINT_LIGHT, &place)));
+    transform = yworld_get(tree->world, editor->edit.selection.primary, tree->transform);
+    expect_float_to_be(3.0f, transform->position.y);
+    expect_should_be(count + 2, entity_count(editor));
+    expect_to_be_true(editor_undo(editor) && editor_undo(editor) && entity_count(editor) == count);
     // Beside it is the ground, in steps of half a unit.
     place = editor_place_find(editor, &view, (Vector2){{{690.0f, 300.0f}}}, true);
     expect_to_be_false(entity_handle_is_valid(place.entity));

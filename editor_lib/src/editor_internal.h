@@ -10,6 +10,7 @@
 #include "editor_console.h"
 #include "editor_game_lib.h"
 #include "editor_gizmo.h"
+#include "editor_keys.h"
 #include "editor_materials.h"
 #include "editor_memory_overlay.h"
 #include "editor_new_project.h"
@@ -113,6 +114,7 @@ struct EDITOR {
     E_KEYS shortcut;  // pressed with Ctrl since the last frame, or 0
     b8 shortcut_shift;
     b8 key_shift, key_control, key_alt;  // when the last key went down: by the next frame they can be up again
+    u64 key_panes[EDITOR_KEY_PLACES];  // the boxes of editor_pane_key_get
 
     EDITOR_CONSOLE console;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;

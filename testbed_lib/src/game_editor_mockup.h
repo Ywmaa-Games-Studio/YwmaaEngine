@@ -59,7 +59,8 @@ typedef struct EDITOR_MOCKUP_STATE {
     UI_GRAPH_STATE graph;
     Vector2 node_pos[MOCKUP_NODE_COUNT];
     b8 node_collapsed[MOCKUP_NODE_COUNT];
-    i32 selected_node;
+    b8 node_selected[MOCKUP_NODE_COUNT];
+    b8 node_is_gone[MOCKUP_NODE_COUNT];  // deleted: Shift+A and Shift+D bring math nodes back
     MOCKUP_NODE_LINK links[MOCKUP_MAX_LINKS];
     u32 link_count;
 } EDITOR_MOCKUP_STATE;

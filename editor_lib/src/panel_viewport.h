@@ -3,6 +3,8 @@
 // (editor_gizmo.h), a grid, and signs for what can't be seen otherwise, such as lights and cameras. Inside a game the same works
 // in the game's own view, without the pane, the grid and the camera.
 
+#include "edit_context.h"
+#include "editor_assets.h"
 #include "editor_gizmo.h"
 
 #include <core/clock.h>
@@ -38,6 +40,10 @@ typedef struct PANEL_VIEWPORT_STATE {
     b8 can_click;  // the press can still become a click
     Vector2 press_point;
 
+    // The menu of Shift+A.
+    Vector2 add_anchor;
+    EDITOR_PLACE add_place;
+
     u32 pick_request;  // 0: none
     b8 pick_adds;
 
@@ -56,6 +62,8 @@ void panel_viewport_scene_close(struct EDITOR* editor);
 void panel_viewport_build(struct EDITOR* editor);
 /** @brief The same for a game's own view, before the editor's panel. */
 void panel_viewport_game_build(struct EDITOR* editor);
+/** @brief Puts a new entity where the pointer was, on a surface or above it, as one step to undo. */
+ENTITY_HANDLE panel_viewport_create(struct EDITOR* editor, E_EDIT_PRESET preset, const EDITOR_PLACE* place);
 /** @brief Takes assets that are dropped on the game's view, after all panels, which are in front of it. */
 void panel_viewport_game_drop_update(struct EDITOR* editor);
 /** @brief The buttons for the tools, a row. */

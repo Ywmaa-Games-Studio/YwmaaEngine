@@ -13,6 +13,7 @@
 #include <renderer/render_scene.h>
 #include <renderer/views/render_view_pick.h>
 #include <scene/collider_lines.h>
+#include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <systems/performance_overlay.h>
 #include <ui/ui_icons.h>
@@ -488,6 +489,52 @@ static void quick_begin(EDITOR* editor, u64 focus, E_EDITOR_TOOL tool, Vector2 p
     ui_focus_set(focus);
 }
 
+//START Add menu
+ENTITY_HANDLE panel_viewport_create(EDITOR* editor, E_EDIT_PRESET preset, const EDITOR_PLACE* place) {
+    editor_edits_finish(editor);
+    Vector3 position = place->position;
+    Extents3D box;
+    // A box stands on the surface. Lights and the like would be half in it, and light nothing.
+    if (preset == EDIT_PRESET_MESH && editor_place_box_get(editor, SCENE_BOX_MESH, &box)) position = editor_place_stand(place, &box);
+    else if (preset != EDIT_PRESET_EMPTY && preset != EDIT_PRESET_MESH) position = Vector3_add(position, Vector3_multiply_scalar(place->normal, YMIN(1.0f, place->room * 0.5f)));
+    const ENTITY_HANDLE entity = edit_create_at(&editor->edit, preset, editor->edit.root, &position);
+    if (entity_handle_is_valid(entity)) editor->assets.is_active = false;  // the Inspector shows it, not a file
+    engine_request_redraw();
+    return entity;
+}
+
+static void add_menu_open(EDITOR* editor, Vector2 pointer) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    state->add_place = editor_place_find(editor, &state->view, pointer, editor->gizmo.is_snapping);
+    editor_place_models_free(editor);
+    ui_popup_open(ui_id_from_label("##viewport_add"));
+}
+
+static void add_menu_build(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (!ui_menu_begin("##viewport_add", state->add_anchor)) return;
+    E_EDIT_PRESET preset;
+    const char* path = 0;
+    const b8 is_chosen = panel_scene_tree_presets_build(0, &preset);
+    if (editor->has_project && ui_submenu_begin("Scene or Model")) {
+        if (!editor->dialog) editor->dialog_entity = editor->edit.root;
+        path = editor_scene_items_build(editor, EDITOR_DIALOG_SCENE_ADD);
+        ui_submenu_end();
+    }
+    ui_menu_end();
+    if (is_chosen) panel_viewport_create(editor, preset, &state->add_place);
+    if (path) {
+        ASSET_INFO info;
+        ASSET_REGISTRY* registry = resource_system_registry();
+        f32 way = 0.0f;
+        Vector3 position = state->add_place.position;
+        if (registry && asset_registry_find(registry, path, "", &info)) position = editor_assets_place_next(editor, &info, &state->add_place, Vector3_zero(), &way);
+        editor_scene_add_at(editor, path, editor->edit.root, ENTITY_HANDLE_INVALID, &position);
+        editor_place_models_free(editor);
+    }
+}
+//END Add menu
+
 static const E_KEYS quick_keys[EDITOR_TOOL_COUNT] = {(E_KEYS)0, KEY_G, KEY_R, KEY_S};
 
 // As in Blender, for the editor's own viewport: in a game, letters move its camera.
@@ -502,7 +549,6 @@ static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
     const f32 yaw = (f32)input_is_key_just_pressed(KEY_NUMPAD6) - (f32)input_is_key_just_pressed(KEY_NUMPAD4);
     const f32 pitch = (f32)input_is_key_just_pressed(KEY_NUMPAD2) - (f32)input_is_key_just_pressed(KEY_NUMPAD8);
     if (yaw != 0.0f || pitch != 0.0f) panel_viewport_orbit(state, yaw * turn, pitch * turn);
-    if (input_is_key_just_pressed(KEY_DECIMAL)) panel_viewport_focus(editor);
 
     const b8 is_alt = editor->key_alt, is_shift = editor->key_shift;
     for (u32 i = EDITOR_TOOL_MOVE; i < EDITOR_TOOL_COUNT; ++i) {
@@ -512,17 +558,16 @@ static void blender_keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
         else if (i == EDITOR_TOOL_MOVE) state->hides_grid = !state->hides_grid;
         return;
     }
-    if (input_is_key_just_pressed(KEY_A) && !is_shift) {
-        if (is_alt) edit_selection_set(&editor->edit, ENTITY_HANDLE_INVALID);
-        else panel_viewport_select_all(editor);
-    }
-    if (input_is_key_just_pressed(KEY_H) && !is_shift) {
-        if (is_alt) panel_viewport_show_all(editor);
-        else panel_viewport_hide_selected(editor);
-    }
-    if (is_alt) return;
-    if (input_is_key_just_pressed(KEY_X) && !is_shift && editor->edit.selection.count) edit_selection_delete(&editor->edit);
-    if (input_is_key_just_pressed(KEY_D) && is_shift && editor->edit.journal && editor->edit.selection.count) {
+    // Moving is above: it has the numbers and axes of a quick action.
+    const E_PANE_KEY key = editor_pane_key_pressed(editor);
+    if (key == PANE_KEY_FOCUS) panel_viewport_focus(editor);
+    else if (key == PANE_KEY_SELECT_ALL) panel_viewport_select_all(editor);
+    else if (key == PANE_KEY_SELECT_NONE) edit_selection_set(&editor->edit, ENTITY_HANDLE_INVALID);
+    else if (key == PANE_KEY_HIDE) panel_viewport_hide_selected(editor);
+    else if (key == PANE_KEY_SHOW_ALL) panel_viewport_show_all(editor);
+    else if (key == PANE_KEY_ADD && editor->edit.undo) add_menu_open(editor, pointer);
+    else if (key == PANE_KEY_DELETE && editor->edit.selection.count) edit_selection_delete(&editor->edit);
+    if (key == PANE_KEY_DUPLICATE && editor->edit.journal && editor->edit.selection.count) {
         // The copy and its move are one step. If the move is taken back, the copy stays where the first one is.
         editor_edits_finish(editor);
         if (!yundo_group_begin(editor->edit.journal, "Duplicate")) return;
@@ -572,7 +617,7 @@ static void keys_update(EDITOR* editor, u64 focus, Vector2 pointer) {
     }
     if (input_is_key_just_pressed(KEY_T)) gizmo->is_local = !gizmo->is_local;
     if (input_is_key_just_pressed(KEY_Y)) gizmo->is_snapping = !gizmo->is_snapping;
-    if (input_is_key_just_pressed(KEY_F)) panel_viewport_focus(editor);
+    if (editor->is_embedded && input_is_key_just_pressed(KEY_F)) panel_viewport_focus(editor);
     if (!editor->is_embedded) nudge_update(editor);  // a game turns its camera with the arrows
 }
 
@@ -781,7 +826,11 @@ void panel_viewport_build(EDITOR* editor) {
         // The keys belong to the viewport while the pointer is over it, or after it was clicked.
         const Vector2 at = ui_box_local_pointer(box);
         if (editor->gizmo.is_quick) quick_keys_update(editor);
-        else if ((signal.hovered || signal.focused) && !state->drag) keys_update(editor, box->id, (Vector2){{{at.x * scale, at.y * scale}}});
+        else if ((signal.hovered || (signal.focused && !editor_pane_key_is_elsewhere(editor))) && !state->drag && ui_popup_top() == UI_ID_NONE) {
+            state->add_anchor = (Vector2){{{rect.x + at.x, rect.y + at.y}}};
+            keys_update(editor, box->id, (Vector2){{{at.x * scale, at.y * scale}}});
+        }
+        add_menu_build(editor);
         // With where the camera is now.
         state->view = editor_view_create(&state->camera, state->view.size);
         state->is_shown = true;

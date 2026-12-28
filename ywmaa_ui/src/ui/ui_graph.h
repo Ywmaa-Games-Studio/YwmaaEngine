@@ -58,6 +58,13 @@ typedef struct UI_GRAPH_STATE {
     b8 has_link_event;
     UI_GRAPH_LINK link_event;
 
+    // Nodes that follow the pointer after G (ui_graph_keys).
+    b8 is_moving;
+    u32 move_axis;         // 0: both, 1: only sideways, 2: only up and down
+    Vector2 move_from;     // the pointer in the world, when it began
+    Vector2 move_applied;  // how far they are from their places
+    b8 ignores_press;      // this frame's press ended that, and isn't for the node below it
+
     // Active node context between ui_graph_node_begin and ui_graph_node_end.
     u32 current_node_id;
     Vector2 current_node_world_pos;
@@ -65,6 +72,24 @@ typedef struct UI_GRAPH_STATE {
     u32 current_node_row_idx;
     b8 current_node_collapsed;
 } UI_GRAPH_STATE;
+
+// What ui_graph_keys moves, selects and shows.
+typedef struct UI_GRAPH_NODE {
+    Vector2* position;  // in the world. 0: this one doesn't exist now
+    Vector2 size;
+    b8* is_selected;
+} UI_GRAPH_NODE;
+
+typedef enum E_UI_GRAPH_KEY {
+    UI_GRAPH_KEY_NONE = 0,
+    // Done already, for programs that keep steps for undo:
+    UI_GRAPH_KEY_SELECTED,   // A: all, and again: none
+    UI_GRAPH_KEY_MOVED,      // G, then a click or Enter. Escape takes the way back, and tells nothing
+    // For the program:
+    UI_GRAPH_KEY_ADD,        // Shift+A: a menu with nodes, at the pointer
+    UI_GRAPH_KEY_DUPLICATE,  // Shift+D: copy the selected ones, select the copies and call ui_graph_move_begin
+    UI_GRAPH_KEY_DELETE      // X or Delete
+} E_UI_GRAPH_KEY;
 
 #define UI_GRAPH_MIN_ZOOM 0.45f
 #define UI_GRAPH_MAX_ZOOM 1.65f
@@ -87,6 +112,17 @@ YAPI void ui_graph_node_end(void);
 // Typed socket row inside an open node. Reports world-space anchor in *out_world_pos (even when collapsed).
 // Returns true if the socket was clicked/interacted with.
 YAPI b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos);
+
+// Keys as in Blender, while the pointer is over the graph and nothing is typed: A, G (then X or Y for one axis), Shift+A,
+// Shift+D, X, F (shows the selected nodes, or all) and Home (all). Call it after ui_graph_begin, before the nodes, so that
+// they are drawn where they are. The graph has the focus while the pointer is over it, so that keys come here. HTML panels don't report letters without a text field.
+YAPI E_UI_GRAPH_KEY ui_graph_keys(UI_GRAPH_STATE* state, UI_BOX* graph, const UI_GRAPH_NODE* nodes, u32 count);
+// The selected nodes follow the pointer until a click or Enter, as after G.
+YAPI void ui_graph_move_begin(UI_GRAPH_STATE* state);
+// The pointer in the graph's world, for placing a new node.
+YAPI Vector2 ui_graph_pointer_world(const UI_GRAPH_STATE* state);
+// Pans and zooms so that this part of the world is in the middle.
+YAPI void ui_graph_show(UI_GRAPH_STATE* state, UI_RECT world_rect);
 
 // Polls and clears the most recent link/disconnect event.
 YAPI b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link);

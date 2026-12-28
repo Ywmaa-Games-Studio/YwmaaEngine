@@ -316,18 +316,30 @@ static const char* entity_icon(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     return UI_ICON_CIRCLE_DOT;
 }
 
-static void create_menu_items_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config, ENTITY_HANDLE parent) {
+void panel_scene_tree_add_open(PANEL_SCENE_TREE_STATE* state) { state->wants_add = true; }
+void panel_scene_tree_selection_show(PANEL_SCENE_TREE_STATE* state) { state->wants_selection_shown = true; }
+
+b8 panel_scene_tree_presets_build(u32 presets, E_EDIT_PRESET* out_preset) {
     static const char* const icons[EDIT_PRESET_COUNT] = {
         [EDIT_PRESET_EMPTY] = UI_ICON_CIRCLE_DOT, [EDIT_PRESET_MESH] = UI_ICON_BOX, [EDIT_PRESET_DIR_LIGHT] = UI_ICON_SUN,
         [EDIT_PRESET_POINT_LIGHT] = UI_ICON_LIGHTBULB, [EDIT_PRESET_CAMERA] = UI_ICON_CAMERA, [EDIT_PRESET_SOUND] = UI_ICON_VOLUME_2, [EDIT_PRESET_TEXT] = UI_ICON_TEXT,
     };
+    b8 is_chosen = false;
     for (u32 i = 0; i < EDIT_PRESET_COUNT; ++i) {
-        if (config->presets && !(config->presets & EDIT_PRESET_BIT(i))) continue;
-        if (ui_menu_item_ex(edit_preset_name((E_EDIT_PRESET)i), &(UI_MENU_ITEM_CONFIG){.icon = icons[i]})) {
-            state->pending.creates = true;
-            state->pending.preset = i;
-            state->pending.create_parent = parent;
-        }
+        if (presets && !(presets & EDIT_PRESET_BIT(i))) continue;
+        if (!ui_menu_item_ex(edit_preset_name((E_EDIT_PRESET)i), &(UI_MENU_ITEM_CONFIG){.icon = icons[i]})) continue;
+        *out_preset = (E_EDIT_PRESET)i;
+        is_chosen = true;
+    }
+    return is_chosen;
+}
+
+static void create_menu_items_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const PANEL_SCENE_TREE_CONFIG* config, ENTITY_HANDLE parent) {
+    E_EDIT_PRESET preset;
+    if (panel_scene_tree_presets_build(config->presets, &preset)) {
+        state->pending.creates = true;
+        state->pending.preset = preset;
+        state->pending.create_parent = parent;
     }
     if (config->create_menu_build) config->create_menu_build(context, parent, config->user);
 }
@@ -593,7 +605,8 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
     panel_scene_tree_sync(context, state);
     edit_selection_prune(context);
     const b8 can_change = !config->is_readonly && context->undo;
-    const b8 has_new_selection = context->selection.count > 0 && !entity_handle_equals(state->shown_selection, context->selection.primary);
+    const b8 has_new_selection = context->selection.count > 0 && (state->wants_selection_shown || !entity_handle_equals(state->shown_selection, context->selection.primary));
+    state->wants_selection_shown = false;
     state->shown_selection = context->selection.count > 0 ? context->selection.primary : ENTITY_HANDLE_INVALID;
     if (has_new_selection) selection_unfold(context, state);
     panel_scene_tree_refresh(context, state, config);
@@ -613,6 +626,12 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##tree_add_menu"));
     }
+    if (state->wants_add && can_change) {
+        const Vector2 at = ui_box_local_pointer(root);
+        state->add_popup_anchor = (Vector2){{{root->rect.x + at.x, root->rect.y + at.y}}};
+        ui_popup_open(ui_id_from_label("##tree_add_menu"));
+    }
+    state->wants_add = false;
 
     if (can_change && ui_menu_begin("##tree_add_menu", state->add_popup_anchor)) {
         ENTITY_HANDLE parent = context->selection.count == 1u ? context->selection.primary : context->root;

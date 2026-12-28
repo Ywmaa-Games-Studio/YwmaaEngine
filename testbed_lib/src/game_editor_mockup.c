@@ -185,7 +185,7 @@ static void mockup_init(EDITOR_MOCKUP_STATE* state) {
     ui_color_picker_init(&state->color_picker, state->brush_color);
 
     ui_graph_init(&state->graph);
-    state->selected_node = 4;  // Principled BSDF selected by default
+    state->node_selected[4] = true;  // Principled BSDF selected by default
 
     // Main Blender shader chain (nodes 0..5).
     state->node_pos[0] = (Vector2){{{20.0f,  40.0f}}};
@@ -383,9 +383,41 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     }
 }
 
+// A deleted math node is where the pointer is, and is the only selected one. False if none was deleted.
+static b8 node_bring_back(EDITOR_MOCKUP_STATE* state) {
+    for (u32 i = 6; i < MOCKUP_NODE_COUNT; ++i) {
+        if (!state->node_is_gone[i]) continue;
+        for (u32 n = 0; n < MOCKUP_NODE_COUNT; ++n) state->node_selected[n] = n == i;
+        state->node_is_gone[i] = false;
+        state->node_pos[i] = ui_graph_pointer_world(&state->graph);
+        return true;
+    }
+    ui_toast(UI_TOAST_INFO, "This example only has room for 200 nodes. Delete one with X first.", 0.0f);
+    return false;
+}
+
+static void graph_keys_update(EDITOR_MOCKUP_STATE* state, UI_BOX* graph) {
+    static UI_GRAPH_NODE nodes[MOCKUP_NODE_COUNT];
+    for (u32 i = 0; i < MOCKUP_NODE_COUNT; ++i) nodes[i] = (UI_GRAPH_NODE){.position = state->node_is_gone[i] ? 0 : &state->node_pos[i], .size = {{{node_desc_get(i)->width, 90.0f}}}, .is_selected = &state->node_selected[i]};
+    const E_UI_GRAPH_KEY key = ui_graph_keys(&state->graph, graph, nodes, MOCKUP_NODE_COUNT);
+    if (key == UI_GRAPH_KEY_ADD) {
+        node_bring_back(state);
+    } else if (key == UI_GRAPH_KEY_DUPLICATE) {
+        if (node_bring_back(state)) ui_graph_move_begin(&state->graph);
+    } else if (key == UI_GRAPH_KEY_DELETE) {
+        for (u32 i = 0; i < MOCKUP_NODE_COUNT; ++i) {
+            if (!state->node_selected[i] || state->node_is_gone[i]) continue;
+            state->node_is_gone[i] = true;
+            state->node_selected[i] = false;
+            for (u32 l = state->link_count; l-- > 0u;) if (state->links[l].from_node == i || state->links[l].to_node == i) state->links[l] = state->links[--state->link_count];
+        }
+    }
+}
+
 static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
     UI_BOX* graph = ui_graph_begin("node_graph", &state->graph, 0.0f, 0.0f);
     if (!graph) return;
+    graph_keys_update(state, graph);
     UI_RECT vp = state->graph.viewport_rect;
 
     // Clamp pan/zoom so nodes always remain reachable and visible.
@@ -433,6 +465,7 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
 
     // Draw only visible nodes out of 200.
     for (u32 i = 0; i < MOCKUP_NODE_COUNT; ++i) {
+        if (state->node_is_gone[i]) continue;
         const MOCKUP_NODE_DESC* desc = node_desc_get(i);
         char title_buf[48];
         const char* title = desc->title;
@@ -441,10 +474,11 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
             title = title_buf;
         }
         b8 clicked = false;
-        if (!ui_graph_node_begin(&state->graph, i, title, desc->header_color, &state->node_pos[i], desc->width, &state->node_collapsed[i], state->selected_node == (i32)i, &clicked)) {
+        if (!ui_graph_node_begin(&state->graph, i, title, desc->header_color, &state->node_pos[i], desc->width, &state->node_collapsed[i], state->node_selected[i], &clicked)) {
             continue;
         }
-        if (clicked) state->selected_node = (i32)i;
+        if (clicked && (input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT))) state->node_selected[i] = true;
+        else if (clicked) for (u32 n = 0; n < MOCKUP_NODE_COUNT; ++n) state->node_selected[n] = n == i;
 
         for (u32 s = 0; s < desc->socket_count; ++s) {
             const MOCKUP_SOCKET_DEF* sd = &desc->sockets[s];

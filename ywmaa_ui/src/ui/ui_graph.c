@@ -53,6 +53,7 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
 
     if (state && context) {
         if (state->zoom <= 0.0f) state->zoom = 1.0f;
+        state->ignores_press = false;
         state->viewport_rect = box->rect;
         if (state->viewport_rect.w <= 0.0f) state->viewport_rect.w = 600.0f;
         if (state->viewport_rect.h <= 0.0f) state->viewport_rect.h = 300.0f;
@@ -102,7 +103,7 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
         }
 
         // Pan via dragging graph background (skip while dragging a node or linking a wire).
-        if (!state->dragging_node && !state->linking) {
+        if (!state->dragging_node && !state->linking && !state->is_moving) {
             f32 dx = 0.0f, dy = 0.0f;
             if (ui_box_external_drag(box, &dx, &dy)) {
                 state->pan.x += dx;
@@ -134,6 +135,147 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
     }
     return box;
 }
+
+//START Keys
+Vector2 ui_graph_pointer_world(const UI_GRAPH_STATE* state) {
+    const UI_CONTEXT* context = ui_context_get_current();
+    if (!state || !context) return (Vector2){{{0.0f, 0.0f}}};
+    const f32 z = state->zoom > 0.0f ? state->zoom : 1.0f;
+    return (Vector2){{{(context->pointer.position.x - state->graph_screen_origin.x - state->pan.x) / z, (context->pointer.position.y - state->graph_screen_origin.y - state->pan.y) / z}}};
+}
+
+void ui_graph_show(UI_GRAPH_STATE* state, UI_RECT world_rect) {
+    if (!state || state->viewport_rect.w <= 0.0f || state->viewport_rect.h <= 0.0f) return;
+    const f32 margin = 40.0f;
+    const f32 x = (state->viewport_rect.w - margin * 2.0f) / (world_rect.w > 1.0f ? world_rect.w : 1.0f);
+    const f32 y = (state->viewport_rect.h - margin * 2.0f) / (world_rect.h > 1.0f ? world_rect.h : 1.0f);
+    f32 z = x < y ? x : y;
+    if (z > 1.0f) z = 1.0f;  // one small node isn't blown up
+    if (z < UI_GRAPH_MIN_ZOOM) z = UI_GRAPH_MIN_ZOOM;
+    state->zoom = z;
+    state->pan.x = state->viewport_rect.w * 0.5f - (world_rect.x + world_rect.w * 0.5f) * z;
+    state->pan.y = state->viewport_rect.h * 0.5f - (world_rect.y + world_rect.h * 0.5f) * z;
+}
+
+void ui_graph_move_begin(UI_GRAPH_STATE* state) {
+    if (!state) return;
+    state->is_moving = true;
+    state->move_axis = 0;
+    state->move_from = ui_graph_pointer_world(state);
+    state->move_applied = (Vector2){{{0.0f, 0.0f}}};
+}
+
+static void nodes_move_to(UI_GRAPH_STATE* state, const UI_GRAPH_NODE* nodes, u32 count, f32 x, f32 y) {
+    for (u32 i = 0; i < count; ++i) {
+        if (!nodes[i].position || !nodes[i].is_selected || !*nodes[i].is_selected) continue;
+        nodes[i].position->x += x - state->move_applied.x;
+        nodes[i].position->y += y - state->move_applied.y;
+    }
+    state->move_applied = (Vector2){{{x, y}}};
+}
+
+static void nodes_show(UI_GRAPH_STATE* state, const UI_GRAPH_NODE* nodes, u32 count, b8 only_selected) {
+    f32 left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+    b8 has_any = false;
+    for (u32 i = 0; i < count; ++i) {
+        const UI_GRAPH_NODE* node = &nodes[i];
+        if (!node->position || (only_selected && !(node->is_selected && *node->is_selected))) continue;
+        const f32 x = node->position->x, y = node->position->y;
+        if (!has_any || x < left) left = x;
+        if (!has_any || y < top) top = y;
+        if (!has_any || x + node->size.x > right) right = x + node->size.x;
+        if (!has_any || y + node->size.y > bottom) bottom = y + node->size.y;
+        has_any = true;
+    }
+    if (has_any) ui_graph_show(state, (UI_RECT){left, top, right - left, bottom - top});
+    else if (only_selected) nodes_show(state, nodes, count, false);
+}
+
+// Not when a window that is in front of the graph has the pointer.
+static b8 pointer_is_over(const UI_CONTEXT* context, const UI_BOX* graph) {
+    const Vector2 at = ui_box_local_pointer(graph);
+    if (!context->pointer_present || at.x < 0.0f || at.y < 0.0f || at.x >= graph->rect.w || at.y >= graph->rect.h) return false;
+    const UI_BOX* box = context->hot_id == UI_ID_NONE ? graph : ui_box_from_id(context->hot_id);
+    while (box && box != graph) box = box->parent == UI_INDEX_NONE ? 0 : &context->boxes[box->parent];
+    return box == graph;
+}
+
+static E_UI_GRAPH_KEY move_update(UI_CONTEXT* context, UI_GRAPH_STATE* state, const UI_GRAPH_NODE* nodes, u32 count) {
+    b8 is_kept = context->press_started, is_dropped = false;
+    u32 event_count = 0;
+    const UI_KEY_EVENT* events = ui_key_events_get(&event_count);
+    for (u32 i = 0; i < event_count; ++i) {
+        if (events[i].type == UI_KEY_EVENT_KEY) {
+            is_kept |= events[i].key == UI_KEY_ENTER || events[i].key == UI_KEY_SPACE;
+            is_dropped |= events[i].key == UI_KEY_ESCAPE;
+        } else if (events[i].type == UI_KEY_EVENT_CHAR) {
+            const u32 axis = events[i].codepoint == 'x' ? 1 : events[i].codepoint == 'y' ? 2 : 0;
+            if (axis) state->move_axis = state->move_axis == axis ? 0 : axis;  // again: both
+        }
+    }
+    const Vector2 at = ui_graph_pointer_world(state);
+    if (is_dropped) nodes_move_to(state, nodes, count, 0.0f, 0.0f);
+    else nodes_move_to(state, nodes, count, state->move_axis == 2 ? 0.0f : at.x - state->move_from.x, state->move_axis == 1 ? 0.0f : at.y - state->move_from.y);
+    if (!is_kept && !is_dropped) return UI_GRAPH_KEY_NONE;
+    state->is_moving = state->panning = false;
+    if (context->press_started) {
+        state->ignores_press = true;
+        ui_pointer_cancel();
+    }
+    return is_dropped || (state->move_applied.x == 0.0f && state->move_applied.y == 0.0f) ? UI_GRAPH_KEY_NONE : UI_GRAPH_KEY_MOVED;
+}
+
+E_UI_GRAPH_KEY ui_graph_keys(UI_GRAPH_STATE* state, UI_BOX* graph, const UI_GRAPH_NODE* nodes, u32 count) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !state || !graph || (count && !nodes)) return UI_GRAPH_KEY_NONE;
+    if (state->is_moving) return move_update(context, state, nodes, count);
+    const UI_BOX* focused = ui_box_from_id(ui_focus_get());
+    graph->flags |= UI_BOX_FLAG_FOCUSABLE;
+    if (context->nav_active || (focused && focused->role == UI_ROLE_TEXT_INPUT) || ui_popup_top() != UI_ID_NONE || ui_modal_is_active()) return UI_GRAPH_KEY_NONE;
+    if (!pointer_is_over(context, graph)) {
+        if (focused == graph && !context->pointer_down) ui_focus_set(UI_ID_NONE);
+        return UI_GRAPH_KEY_NONE;
+    }
+    // Keys only come to something with the focus.
+    if (focused != graph && !context->pointer_down) ui_focus_set(graph->id);
+    if (state->linking || state->dragging_node) return UI_GRAPH_KEY_NONE;
+    b8 has_selected = false, has_all = true;
+    for (u32 i = 0; i < count; ++i) {
+        if (!nodes[i].position || !nodes[i].is_selected) continue;
+        has_selected |= *nodes[i].is_selected;
+        has_all &= *nodes[i].is_selected;
+    }
+    u32 event_count = 0;
+    const UI_KEY_EVENT* events = ui_key_events_get(&event_count);
+    for (u32 i = 0; i < event_count; ++i) {
+        const UI_KEY_EVENT* event = &events[i];
+        if (event->type == UI_KEY_EVENT_KEY) {
+            if (event->key == UI_KEY_HOME) nodes_show(state, nodes, count, false);
+            else if (event->key == UI_KEY_DELETE && has_selected) return UI_GRAPH_KEY_DELETE;
+            continue;
+        }
+        if (event->type != UI_KEY_EVENT_CHAR) continue;
+        switch (event->codepoint) {
+            case 'a':
+                for (u32 n = 0; n < count; ++n) if (nodes[n].position && nodes[n].is_selected) *nodes[n].is_selected = !has_all;
+                return UI_GRAPH_KEY_SELECTED;
+            case 'g':
+                if (has_selected) ui_graph_move_begin(state);
+                return UI_GRAPH_KEY_NONE;
+            case 'f': nodes_show(state, nodes, count, true); break;
+            case 'A': return UI_GRAPH_KEY_ADD;
+            case 'D':
+                if (has_selected) return UI_GRAPH_KEY_DUPLICATE;
+                break;
+            case 'x':
+                if (has_selected) return UI_GRAPH_KEY_DELETE;
+                break;
+            default: break;
+        }
+    }
+    return UI_GRAPH_KEY_NONE;
+}
+//END Keys
 
 UI_RECT ui_graph_world_to_local(const UI_GRAPH_STATE* state, UI_RECT world_rect) {
     f32 z = state && state->zoom > 0.0f ? state->zoom : 1.0f;
@@ -342,7 +484,7 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
             node->layout.float_offset = (Vector2){{{world_pos->x * z + state->pan.x, world_pos->y * z + state->pan.y}}};
             if (out_clicked) *out_clicked = true;
         } else if (context) {
-            if (hsig.press_started) {
+            if (hsig.press_started && !state->ignores_press) {
                 state->dragging_node = true;
                 state->drag_node_id = node_id;
                 state->node_drag_last = context->pointer.position;
@@ -451,7 +593,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
             (void)pointer_down;
 
             // Start linking on press_started (RENDERED drag-to-connect).
-            if (sig.press_started && !state->linking) {
+            if (sig.press_started && !state->linking && !state->ignores_press) {
                 state->linking = true;
                 state->link_from_node = node_id;
                 state->link_from_socket = socket_id;

@@ -111,7 +111,25 @@ static b8 drop_build(EDIT_CONTEXT* context, SCENE_TREE_DROP* drop, void* user) {
     return is_over && editor_assets_dragged_fits_scene(editor);
 }
 
+static void scene_tree_keys_update(EDITOR* editor) {
+    EDIT_CONTEXT* edit = &editor->edit;
+    const E_PANE_KEY key = editor_pane_key_get(editor, ui_box_parent(), 0);
+    if (key == PANE_KEY_NONE || !edit->tree) return;
+    if (key == PANE_KEY_FOCUS) panel_scene_tree_selection_show(&editor->scene_tree_panel);
+    else if (key == PANE_KEY_SELECT_ALL) panel_viewport_select_all(editor);
+    else if (key == PANE_KEY_SELECT_NONE) edit_selection_set(edit, ENTITY_HANDLE_INVALID);
+    else if (key == PANE_KEY_ADD) panel_scene_tree_add_open(&editor->scene_tree_panel);
+    else if (key == PANE_KEY_HIDE) panel_viewport_hide_selected(editor);
+    else if (key == PANE_KEY_SHOW_ALL) panel_viewport_show_all(editor);
+    else if (key == PANE_KEY_DELETE && edit->selection.count) edit_selection_delete(edit);
+    else if (key == PANE_KEY_DUPLICATE) {
+        editor->assets.is_active = false;
+        if (editor_can_duplicate(editor)) editor_duplicate(editor);
+    }
+}
+
 void editor_scene_tree_pane_build(EDITOR* editor) {
+    scene_tree_keys_update(editor);
     panel_scene_tree_build(&editor->edit, &editor->scene_tree_panel, &(PANEL_SCENE_TREE_CONFIG){.create_menu_build = create_menu_build, .drop_build = drop_build, .user = editor});
 }
 //END Scene Tree

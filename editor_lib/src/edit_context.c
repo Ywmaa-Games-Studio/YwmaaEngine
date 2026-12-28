@@ -7,6 +7,7 @@
 #include <core/yname.h>
 #include <core/ystring.h>
 #include <data_structures/darray.h>
+#include <math/ymath.h>
 #include <ui/ui_core.h>
 
 #include <ctype.h>
@@ -260,6 +261,10 @@ const char* edit_preset_name(E_EDIT_PRESET preset) {
 }
 
 ENTITY_HANDLE edit_create(EDIT_CONTEXT* context, E_EDIT_PRESET preset, ENTITY_HANDLE parent) {
+    return edit_create_at(context, preset, parent, 0);
+}
+
+ENTITY_HANDLE edit_create_at(EDIT_CONTEXT* context, E_EDIT_PRESET preset, ENTITY_HANDLE parent, const Vector3* position) {
     if (!can_change(context)) return ENTITY_HANDLE_INVALID;
     if ((u32)preset >= EDIT_PRESET_COUNT) return ENTITY_HANDLE_INVALID;
     SCENE_TREE* tree = context->tree;
@@ -269,6 +274,10 @@ ENTITY_HANDLE edit_create(EDIT_CONTEXT* context, E_EDIT_PRESET preset, ENTITY_HA
     if (context->is_document && !entity_handle_is_valid(parent)) parent = context->root;
 
     TRANSFORM_COMP transform = TRANSFORM_COMP_DEFAULT;
+    if (position) {
+        const WORLD_TRANSFORM_COMP* above = entity_handle_is_valid(parent) ? yworld_get(world, parent, tree->world_transform) : 0;
+        transform.position = above ? Vector3_transform(*position, Matrice4_inverse(above->matrix)) : *position;
+    }
     NAME_COMP name = {yname_create(preset_names[preset])};
     COMPONENT_VALUE values[4] = {
         {tree->name, &name},

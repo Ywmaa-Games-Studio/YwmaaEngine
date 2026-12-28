@@ -2513,6 +2513,26 @@ u8 ui_cursor_shapes() {
     return true;
 }
 
+static Vector2 graph_places[3];
+static b8 graph_selected[3];
+
+static E_UI_GRAPH_KEY graph_keys_frame(UI_GRAPH_STATE* graph, f32 x, f32 y, b8 is_down, u32* clicked) {
+    test_pointer_set(&(TEST_POINTER){.pointer = {{{x, y}}}, .pointer_present = true, .pointer_down = is_down, .delta_time = 0.016f});
+    ui_begin_frame(800.0f, 600.0f);
+    const UI_GRAPH_NODE nodes[] = {{&graph_places[0], {{{100.0f, 60.0f}}}, &graph_selected[0]}, {&graph_places[1], {{{100.0f, 60.0f}}}, &graph_selected[1]}, {0, {{{100.0f, 60.0f}}}, &graph_selected[2]}};
+    UI_BOX* box = ui_graph_begin("graph", graph, 600.0f, 400.0f);
+    const E_UI_GRAPH_KEY key = ui_graph_keys(graph, box, nodes, 3);
+    for (u32 i = 0; i < 2; ++i) {
+        b8 is_clicked;
+        if (!ui_graph_node_begin(graph, i, "Node", (Color){{{0.0f, 0.0f, 0.0f, 1.0f}}}, &graph_places[i], 100.0f, 0, graph_selected[i], &is_clicked)) continue;
+        if (is_clicked && clicked) *clicked = i + 1;
+        ui_graph_node_end();
+    }
+    ui_graph_end();
+    ui_end_frame();
+    return key;
+}
+
 static b8 color_window_frame(b8* is_open, f32 x, f32 y, b8 is_down) {
     static UI_COLOR_PICKER_STATE picker;
     static Color color = {{{1.0f, 0.5f, 0.2f, 1.0f}}};
@@ -2539,8 +2559,91 @@ static u8 ui_color_window_closes(void) {
     return true;
 }
 
+static u8 ui_graph_keys_as_in_blender(void) {
+    UI_CONTEXT context;
+    ui_context_create(&(UI_CONFIG){.measure_text = mock_measure_text, .default_backend = UI_BACKEND_RENDERED}, &context);
+    ui_context_set_current(&context);
+    UI_GRAPH_STATE graph;
+    ui_graph_init(&graph);
+    graph_places[0] = (Vector2){{{50.0f, 50.0f}}};
+    graph_places[1] = (Vector2){{{300.0f, 200.0f}}};
+    graph_selected[0] = graph_selected[1] = graph_selected[2] = false;
+    u32 clicked = 0;
+    for (u32 i = 0; i < 3; ++i) graph_keys_frame(&graph, 200.0f, 150.0f, false, 0);
+    // Nothing is selected: nothing to move or delete.
+    ui_event_char('x');
+    expect_should_be(UI_GRAPH_KEY_NONE, graph_keys_frame(&graph, 200.0f, 150.0f, false, 0));
+    ui_event_char('g');
+    graph_keys_frame(&graph, 200.0f, 150.0f, false, 0);
+    expect_to_be_false(graph.is_moving);
+    // All, and none. The one that doesn't exist stays out of it.
+    ui_event_char('a');
+    expect_should_be(UI_GRAPH_KEY_SELECTED, graph_keys_frame(&graph, 200.0f, 150.0f, false, 0));
+    expect_to_be_true(graph_selected[0] && graph_selected[1] && !graph_selected[2]);
+    ui_event_char('a');
+    graph_keys_frame(&graph, 200.0f, 150.0f, false, 0);
+    expect_to_be_false(graph_selected[0] || graph_selected[1]);
+
+    // Moved, on one axis, and back with Escape.
+    graph_selected[0] = true;
+    ui_event_char('g');
+    graph_keys_frame(&graph, 200.0f, 150.0f, false, 0);
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);
+    expect_float_to_be(90.0f, graph_places[0].x);
+    expect_float_to_be(80.0f, graph_places[0].y);
+    ui_event_char('x');
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);
+    expect_float_to_be(90.0f, graph_places[0].x);
+    expect_float_to_be(50.0f, graph_places[0].y);
+    ui_event_key(UI_KEY_ESCAPE, 0);
+    expect_should_be(UI_GRAPH_KEY_NONE, graph_keys_frame(&graph, 240.0f, 180.0f, false, 0));
+    expect_float_to_be(50.0f, graph_places[0].x);
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);  // Escape takes the focus away, the pointer gives it back
+    // A click keeps it, and isn't for the node that is under it, nor does it move the graph.
+    const Vector2 pan = graph.pan;
+    ui_event_char('g');
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);
+    graph_keys_frame(&graph, 340.0f, 210.0f, false, 0);
+    expect_should_be(UI_GRAPH_KEY_MOVED, graph_keys_frame(&graph, 340.0f, 210.0f, true, &clicked));
+    graph_keys_frame(&graph, 360.0f, 230.0f, true, &clicked);
+    graph_keys_frame(&graph, 360.0f, 230.0f, false, &clicked);
+    graph_keys_frame(&graph, 360.0f, 230.0f, false, &clicked);
+    expect_should_be(0, clicked);
+    expect_float_to_be(150.0f, graph_places[0].x);
+    expect_float_to_be(80.0f, graph_places[0].y);
+    expect_float_to_be(300.0f, graph_places[1].x);
+    expect_to_be_true(graph.pan.x == pan.x && graph.pan.y == pan.y && !graph.dragging_node && !graph.is_moving);
+    graph_keys_frame(&graph, 340.0f, 210.0f, true, &clicked);
+    expect_should_be(2, clicked);  // the next one is for it
+    graph_keys_frame(&graph, 340.0f, 210.0f, false, 0);
+
+    // The selected one is in the middle, also from far away, and then all.
+    graph.pan = (Vector2){{{-900.0f, 700.0f}}};
+    ui_event_char('f');
+    graph_keys_frame(&graph, 200.0f, 380.0f, false, 0);
+    expect_float_to_be(300.0f, (graph_places[0].x + 50.0f) * graph.zoom + graph.pan.x);
+    expect_float_to_be(200.0f, (graph_places[0].y + 30.0f) * graph.zoom + graph.pan.y);
+    ui_event_key(UI_KEY_HOME, 0);
+    graph_keys_frame(&graph, 200.0f, 380.0f, false, 0);
+    expect_float_to_be(300.0f, (150.0f + 400.0f) * 0.5f * graph.zoom + graph.pan.x);
+
+    // For the program, and only while the pointer is there.
+    ui_event_char('A');
+    expect_should_be(UI_GRAPH_KEY_ADD, graph_keys_frame(&graph, 200.0f, 380.0f, false, 0));
+    ui_event_char('D');
+    expect_should_be(UI_GRAPH_KEY_DUPLICATE, graph_keys_frame(&graph, 200.0f, 380.0f, false, 0));
+    ui_event_key(UI_KEY_DELETE, 0);
+    expect_should_be(UI_GRAPH_KEY_DELETE, graph_keys_frame(&graph, 200.0f, 380.0f, false, 0));
+    graph_keys_frame(&graph, 700.0f, 500.0f, false, 0);
+    ui_event_char('A');
+    expect_should_be(UI_GRAPH_KEY_NONE, graph_keys_frame(&graph, 700.0f, 500.0f, false, 0));
+    ui_context_destroy(&context);
+    return true;
+}
+
 void ui_layout_register_tests() {
     test_manager_register_test(ui_color_window_closes, "UI color window: a press elsewhere closes it");
+    test_manager_register_test(ui_graph_keys_as_in_blender, "UI graph: keys as in Blender move, select and show nodes");
     test_manager_register_test(ui_double_right_middle_click, "UI: double, right and middle clicks");
     test_manager_register_test(ui_context_menu_opens, "UI context menu: right click and Menu key");
     test_manager_register_test(ui_long_press, "UI: long press with a finger");

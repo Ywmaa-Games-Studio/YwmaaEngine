@@ -39,11 +39,17 @@ void ui_popup_style(UI_BOX* box) {
     box->style.shadow = theme->popup_shadow;
 }
 
-Color ui_quiet_background(const UI_BOX* box) {
-    const UI_THEME* theme = ui_theme_get();
-    Color none = theme->button_hot;
+static Color hot_background(const UI_BOX* box, Color hot) {
+    Color none = hot;
     none.a = 0.0f;
-    return ui_color_lerp(ui_color_lerp(none, theme->button_hot, box->hot_t), theme->button_active, box->active_t);
+    return ui_color_lerp(ui_color_lerp(none, hot, box->hot_t), ui_theme_get()->button_active, box->active_t);
+}
+
+Color ui_quiet_background(const UI_BOX* box) { return hot_background(box, ui_theme_get()->button_hot); }
+
+Color ui_item_background(const UI_BOX* box) {
+    const UI_THEME* theme = ui_theme_get();
+    return hot_background(box, ui_color_or(theme->item_hot, theme->button_hot));
 }
 
 Color ui_selected_background(void) {
@@ -309,7 +315,7 @@ b8 ui_collapsible_begin_key(const char* key, const char* label, b8* open) {
     header->layout.gap = ui_size_or(theme->gap_small, 6.0f);
     header->layout.padding = ui_control_padding(theme, 8.0f, 4.0f);
     header->size[UI_AXIS_X] = UI_GROW(1);
-    header->style.background = ui_color_lerp(ui_color_lerp(theme->button, theme->button_hot, header->hot_t), theme->button_active, header->active_t);
+    header->style.background = ui_color_lerp(ui_color_lerp(ui_color_or(theme->section, theme->button), theme->button_hot, header->hot_t), theme->button_active, header->active_t);
     header->style.corner_radius = theme->corner_radius;
     if (*open) ui_part_icon(UI_ICON_CHEVRON_DOWN, "v", theme->text_muted, theme->font_size);
     else ui_part_icon(is_rtl ? UI_ICON_CHEVRON_LEFT : UI_ICON_CHEVRON_RIGHT, is_rtl ? "<" : ">", theme->text_muted, theme->font_size);

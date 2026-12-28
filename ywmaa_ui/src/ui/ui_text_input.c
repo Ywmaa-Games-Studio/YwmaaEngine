@@ -520,6 +520,12 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
     if (!context || !box || box->id == UI_ID_NONE) return false;
     UI_SIGNAL signal = ui_box_signal(box);
     input_style(box);
+    const UI_THEME* theme = ui_theme_get();
+    if (theme->number.a > 0.0f && context->focused_id != box->id) {
+        box->style.background = ui_color_lerp(theme->number, theme->button_hot, box->hot_t);
+        box->style.text_align = UI_TEXT_ALIGN_CENTER;
+        box->value.is_filled = min == 0.0 && max == 1.0;
+    }
     box->value.kind = UI_VALUE_RANGE;
     if (step <= 0.0) step = 0.01;
     u32 decimals = step_decimals(step);

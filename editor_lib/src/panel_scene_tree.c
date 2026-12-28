@@ -770,9 +770,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         ui_menu_end();
     }
 
-    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
-    ui_text_input("##scene_search", state->search, sizeof(state->search));
-    ui_accessible_name("Search entities");
+    editor_search_build("##scene_search", state->search, sizeof(state->search), "Search entities");
     if (state->search[0] && editor_icon_button("##scene_search_clear", UI_ICON_X, "Clear search")) state->search[0] = 0;
     char count_buf[24];
     YWORLD_STATS stats;
@@ -797,11 +795,13 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
     if (rows_box) {
         rows_box->aria = UI_ARIA_TREE;
         rows_box->aria_label = "Scene Tree";
+        editor_tree_style(rows_box);
     }
     for (u32 i = range.first; i < range.last; ++i) {
         const SCENE_TREE_ROW row = state->rows[i];
         if (!yworld_is_alive(tree->world, row.entity)) continue;  // something in a row before removed it
         const b8 is_selected = edit_selection_contains(context, row.entity);
+        const b8 is_active = is_selected && entity_handle_equals(context->selection.primary, row.entity);
         const b8 is_renaming = state->rename_active && entity_handle_equals(state->rename_entity, row.entity);
         edit_entity_name(tree, row.entity, name_buf, sizeof(name_buf));
 
@@ -820,8 +820,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
             row_box->size[UI_AXIS_X] = UI_GROW(1);
             row_box->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
             row_box->layout.padding = (UI_EDGES){(f32)row.depth * sizes->indent, 0.0f, sizes->gap_small, 0.0f};
-            row_box->style.background = is_selected ? ui_selected_background() : (sig.hovered && !ui_drag_active() ? theme->button_hot : (Color){{{0, 0, 0, 0}}});
-            row_box->style.corner_radius = theme->corner_radius;
+            editor_tree_row_style(row_box, is_selected, is_active, sig.hovered && !ui_drag_active());
 
             // Where something that is dragged would go.
             SCENE_TREE_DROP drop = drop_find(context, state, i, row_box);
@@ -846,7 +845,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
             // Entity type icon.
             // The first entity of another scene has its own.
             const b8 is_instance = context->is_document && entity_handle_equals(scene_instance_root(tree, context->root, row.entity), row.entity);
-            editor_row_icon(is_instance ? UI_ICON_PACKAGE : entity_icon(tree, row.entity), is_selected ? theme->button_text : theme->text_muted);
+            editor_row_icon(is_instance ? UI_ICON_PACKAGE : entity_icon(tree, row.entity), editor_icon_color(EDITOR_ICON_ENTITY, is_selected ? theme->button_text : theme->text_muted));
             if (is_instance) ui_tooltip(scene_instance_path(tree, context->root, row.entity));
 
 
@@ -879,7 +878,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
                     }
                 }
             } else {
-                editor_row_name(name_buf, is_selected ? theme->button_text : (row.has_mesh && row.is_hidden ? theme->text_muted : theme->text));
+                editor_row_name(name_buf, !is_selected && row.has_mesh && row.is_hidden ? theme->text_muted : editor_tree_text_color(is_selected, is_active));
             }
 
             b8 eye_clicked = is_instance && scene_button_build(context, row.entity, is_selected ? theme->button_text : theme->text_muted);

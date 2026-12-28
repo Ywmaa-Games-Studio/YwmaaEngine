@@ -156,9 +156,7 @@ const char* editor_console_build(EDITOR_CONSOLE* console, b8 can_open) {
     UI_BOX* search = ui_row_begin("search");
     search->layout.cross_align = UI_ALIGN_CENTER;
     search->size[UI_AXIS_X] = UI_GROW(1);
-    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
-    if (ui_text_input("##search", console->search, sizeof(console->search)) & UI_TEXT_INPUT_CHANGED) console->is_changed = true;
-    ui_accessible_name("Search the log");
+    if (editor_search_build("##search", console->search, sizeof(console->search), "Search the log") & UI_TEXT_INPUT_CHANGED) console->is_changed = true;
     ui_tooltip("Show only lines with this text");
     if (editor_icon_button("##clear", UI_ICON_TRASH_2, "Clear")) lines_clear(console);
     ui_row_end();

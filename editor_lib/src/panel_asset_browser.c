@@ -1116,10 +1116,8 @@ static void toolbar_build(EDITOR* editor, ACTIONS* actions, b8 fits_tree, b8 is_
     if (is_narrow) tools->size[UI_AXIS_X] = UI_GROW(1);
     tools->layout.cross_align = UI_ALIGN_CENTER;
     tools->layout.gap = sizes->gap_small;
-    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
-    ui_text_input("##asset_search", state->search, sizeof(state->search));
+    editor_search_build("##asset_search", state->search, sizeof(state->search), "Search assets");
     if (ui_last_box()) ui_last_box()->size[UI_AXIS_X] = is_narrow ? UI_GROW(1) : UI_FIXED(SEARCH_WIDTH * sizes->font_size);
-    ui_accessible_name("Search assets");
     if (state->search[0] && icon_button("asset_search_clear", UI_ICON_X, "Clear the search", false)) state->search[0] = 0;
     if (is_very_narrow) {
         ui_row_end();
@@ -1339,20 +1337,19 @@ static void tree_row_build(EDITOR* editor, u32 index, ACTIONS* actions, const ch
         row->layout.padding = (UI_EDGES){(f32)folder.depth * sizes->indent, 0, sizes->gap_small, 0};
         row->size[UI_AXIS_X] = UI_GROW(1);
         row->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
-        row->style.background = is_shown ? ui_selected_background() : signal.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}};
-        row->style.corner_radius = theme->corner_radius;
+        editor_tree_row_style(row, is_shown, true, signal.hovered);
         // The one that its menu is for.
         if (!is_title && !is_shown && editor->assets.is_active && editor_assets_is_selected(editor, path)) {
             row->style.border_color = theme->accent;
             row->style.border_width = 1.0f;
         }
-        const Color color = is_shown ? theme->button_text : theme->text;
+        const Color color = is_shown ? theme->button_text : editor_tree_text_color(false, false);
         editor_tree_lines_build(folder.depth, folder.lines, folder.has_children);
         b8 is_toggled = (signal.double_clicked || (is_title && signal.clicked)) && folder.has_children;
         is_toggled |= editor_row_button(folder.has_children ? "##arrow" : 0, folder.is_expanded ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, color);
         if (folder.has_children) ui_accessible_name(folder.is_expanded ? "Close" : "Open");
         const char* icon = is_title ? UI_ICON_STAR : folder.is_file ? editor_code_is_path(path) ? UI_ICON_FILE_CODE : editor_assets_icon(editor_assets_type(path)) : is_shown ? UI_ICON_FOLDER_OPEN : UI_ICON_FOLDER;
-        editor_row_icon(icon, is_shown || is_title || folder.is_file ? color : editor_folder_color());
+        editor_row_icon(icon, folder.is_file && !editor_code_is_path(path) ? editor_assets_icon_color(editor_assets_type(path), color) : is_title || folder.is_file ? color : is_shown ? editor_folder_color_on_row(color) : editor_folder_color());
         if (is_renaming) {
             rename_build(editor);
         } else {
@@ -1426,6 +1423,7 @@ static void tree_build(EDITOR* editor, ACTIONS* actions, b8 is_above, Vector2 pa
     UI_BOX* list = ui_box_parent();
     list->aria = UI_ARIA_TREE;
     list->aria_label = "Folders";
+    editor_tree_style(list);
     if (state->rename_in_tree) state->rename_list = list->id;
     tree_keys_update(editor, list, actions, &toggled);
     for (u32 i = range.first; i < range.last; ++i) tree_row_build(editor, i, actions, &toggled);
@@ -1525,7 +1523,7 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
         const Color color = is_selected ? theme->button_text : theme->text;
         UI_BOX* icon = ui_label(row.is_copy ? UI_ICON_ALERT_TRIANGLE : row.is_folder ? UI_ICON_FOLDER : editor_code_is_path(path) ? UI_ICON_FILE_CODE : editor_assets_icon(row.type));
         icon->style.font_size = is_grid ? sizes->icon_size * 2.0f * state->places.cell_scale : sizes->icon_size;
-        icon->style.text_color = row.is_folder || row.is_copy ? (is_selected ? color : row.is_folder ? editor_folder_color() : theme->accent) : is_selected ? color : theme->text_muted;
+        icon->style.text_color = row.is_folder || row.is_copy ? (is_selected ? color : row.is_folder ? editor_folder_color() : theme->accent) : is_selected ? color : editor_code_is_path(path) ? theme->text_muted : editor_assets_icon_color(row.type, theme->text_muted);
         if (row.is_copy) ui_tooltip("Another file has the same ID");
         if (is_renaming) {
             rename_build(editor);

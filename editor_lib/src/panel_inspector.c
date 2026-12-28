@@ -227,18 +227,31 @@ static UI_BOX* name_build(const PANE* pane, const char* name) {
     return box;
 }
 
+static f32 axis_name_width(void) { return ceilf(editor_sizes()->font_size * 0.8f); }
+
 // Around the fields of a vector.
 static void axes_begin(const PANE* pane, const char* key) {
-    const b8 is_stacked = is_layout(pane, INSPECTOR_LAYOUT_STACKED);
-    UI_BOX* box = is_stacked ? ui_column_begin(key) : ui_row_begin(key);
+    const UI_THEME *theme = ui_theme_get(), *sizes = editor_sizes();
+    UI_BOX* box = ui_row_begin(key);
     box->size[UI_AXIS_X] = UI_GROW(1);
-    box->layout.gap = is_stacked ? 1.0f : editor_sizes()->gap_small;
-    if (!is_stacked) box->layout.cross_align = UI_ALIGN_CENTER;
+    box->layout.gap = sizes->gap_small;
+    if (!is_layout(pane, INSPECTOR_LAYOUT_STACKED)) {
+        box->layout.cross_align = UI_ALIGN_CENTER;
+        return;
+    }
+    // One block with lines between the fields. The letters are to the left of it.
+    box->layout.gap = sizes->gap;
+    ui_box_make("##axis_names", 0)->size[UI_AXIS_X] = UI_FIXED(axis_name_width());
+    UI_BOX* fields = ui_column_begin("##axis_fields");
+    fields->size[UI_AXIS_X] = UI_GROW(1);
+    fields->layout.gap = 0.0f;
+    fields->style.background = theme->number.a > 0.0f ? theme->number : theme->input;
+    fields->style.corner_radius = theme->corner_radius;
 }
 
 static void axes_end(const PANE* pane) {
     if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) ui_column_end();
-    else ui_row_end();
+    ui_row_end();
 }
 
 // Before the field of one axis, with what says which one it is.
@@ -248,17 +261,27 @@ static void axis_begin(const PANE* pane, u32 axis, b8 is_mixed) {
     const UI_THEME* sizes = editor_sizes();
     const b8 is_table = is_layout(pane, INSPECTOR_LAYOUT_TABLE);
     if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) {
-        UI_BOX* row = ui_row_begin("##axis_row");
-        row->size[UI_AXIS_X] = UI_GROW(1);
-        row->layout.gap = sizes->gap;
-        row->layout.cross_align = UI_ALIGN_CENTER;
+        if (axis) {
+            UI_BOX* line = ui_box_make("##axis_line", 0);
+            line->size[UI_AXIS_X] = UI_GROW(1);
+            line->size[UI_AXIS_Y] = UI_FIXED(1.0f);
+            line->style.background = editor_card_color();
+        }
+        UI_BOX* name = ui_box_begin("##axis_name", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
+        name->layout.float_offset = (Vector2){{{-axis_name_width() - sizes->gap, (sizes->control_height + 1.0f) * (f32)axis}}};
+        name->size[UI_AXIS_X] = UI_FIXED(axis_name_width());
+        name->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
+        name->layout.cross_align = UI_ALIGN_CENTER;
+        name->layout.main_align = UI_ALIGN_END;
+        ui_label(is_mixed ? "—" : names[axis]);
+        ui_box_end();
+        return;
     }
     if (is_mixed || !is_table || pane->config->has_axis_letters) {
         UI_BOX* name = ui_label(is_mixed ? "—" : names[axis]);
         name->style.text_color = ui_theme_get()->text_muted;
         static const Color light[4] = {{{{0.88f, 0.38f, 0.47f, 1.0f}}}, {{{0.76f, 0.93f, 0.40f, 1.0f}}}, {{{0.42f, 0.67f, 0.96f, 1.0f}}}, {{{0.79f, 0.79f, 0.79f, 1.0f}}}};
         if (!is_mixed && is_layout(pane, INSPECTOR_LAYOUT_BARS)) name->style.text_color = light[axis];
-        if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) name->size[UI_AXIS_X] = UI_FIXED(sizes->font_size);
         if (is_table) name->size[UI_AXIS_X] = UI_FIXED(ceilf(sizes->font_size * 0.7f));  // all as wide, so that the fields are below each other
         // Nearer to the color of text, so that they can be read on dark and on light.
         if (is_table && !is_mixed) for (u32 i = 0; i < 3; ++i) name->style.text_color.elements[i] = colors[axis].elements[i] * 0.8f + ui_theme_get()->text.elements[i] * 0.2f;
@@ -271,8 +294,11 @@ static void axis_begin(const PANE* pane, u32 axis, b8 is_mixed) {
     mark->style.corner_radius = 1.5f;
 }
 
-static void axis_end(const PANE* pane) {
-    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) ui_row_end();
+// Of the field, which has no frame in a block.
+static void axis_end(const PANE* pane, UI_BOX* field) {
+    if (!field || !is_layout(pane, INSPECTOR_LAYOUT_STACKED)) return;
+    field->style.border_width = 0.0f;
+    if (ui_focus_get() != field->id) field->style.background.a *= field->hot_t;
 }
 
 // One row of a component. In a table they have the pane's color, and the lines between them are what is behind.
@@ -542,7 +568,9 @@ static void reset_button_build(const PANE* pane, const PROP_PATH* path, const ch
         const char* from = scene_instance_path(pane->context->tree, pane->context->root, pane->context->selection.entities[0]);
         snprintf(text, sizeof(text), "Revert to %s", from ? from : "the other scene");
     }
-    if (editor_icon_button("##reset", UI_ICON_ROTATE_CCW, text)) {
+    const b8 resets = editor_icon_button("##reset", UI_ICON_ROTATE_CCW, text);
+    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) editor_quiet_style(ui_last_box());
+    if (resets) {
         if (is_revert) revert_top_property(pane, path->comp_id, path->top_prop_name);
         else reset_top_property(pane, path->comp_id, path->top_prop_name, display_name);
     }
@@ -721,7 +749,7 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                     if (changed) apply_vec_axis(pane, path, a, v, label, in_group);
                     edit_drag_commit(pane->context, box);
                 }
-                axis_end(pane);
+                axis_end(pane, box);
                 ui_pop_id();
             }
             axes_end(pane);
@@ -765,7 +793,7 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                     }
                     edit_drag_commit(pane->context, box);
                 }
-                axis_end(pane);
+                axis_end(pane, box);
                 ui_pop_id();
             }
             axes_end(pane);

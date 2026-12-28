@@ -34,6 +34,7 @@ typedef struct LOOK {
     Color tab, title, tip;
     b8 is_light;
     b8 is_angular;  // no round corners
+    Color number, choice, section, checkbox_on, check, item_hot;  // see UI_THEME. Alpha 0: as there
 } LOOK;
 
 // As the default of Unreal 5: neutral, so that nothing tints how colors in the Viewport and in materials are seen. Muted is lighter
@@ -68,13 +69,15 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
         .button = RGB(0x0F2C38), .button_hot = RGB(0x15495A), .button_active = RGB(0x0A2029), .button_line = RGBA(0x00F0FF, 0.35f),
         .field = RGB(0x08070D), .field_line = RGBA(0x00F0FF, 0.28f), .tab = RGB(0x2A0E22), .title = RGB(0x1A0C18), .tip = RGB(0x08070D), .is_angular = true},
     [EDITOR_THEME_UNREAL] = {UNREAL_COLORS},
-    // As the dark default of Blender 5. The accent is lighter than its #4772B3, which fills things there and can't be read as text.
+    // Read from the dark default of Blender 5.3 (userdef_default_theme.c). Only the accent is lighter than its #4772B3, which fills
+    // things there and can't be read as text.
     [EDITOR_THEME_BLENDER] = {
         .backdrop = RGB(0x161616), .pane = RGB(0x303030), .line = RGBA(0xFFFFFF, 0.08f), .text = RGB(0xE6E6E6), .muted = RGB(0xA0A0A0),
         .accent = RGB(0x7FA8E0), .accent_hot = RGB(0x9ABCEB), .accent_active = RGB(0x4772B3), .filled = RGB(0x4772B3),
         .selected = RGB(0x4772B3), .on_selected = RGB(0xFFFFFF),
         .button = RGB(0x545454), .button_hot = RGB(0x656565), .button_active = RGB(0x474747), .button_line = RGB(0x3D3D3D),
-        .field = RGB(0x1D1D1D), .field_line = RGB(0x3D3D3D), .tab = RGB(0x4B4B4B), .title = RGB(0x303030), .tip = RGB(0x181818)},
+        .field = RGB(0x1D1D1D), .field_line = RGB(0x3D3D3D), .tab = RGB(0x4B4B4B), .title = RGB(0x181818), .tip = RGB(0x181818),
+        .number = RGB(0x545454), .choice = RGB(0x282828), .section = RGB(0x3D3D3D), .checkbox_on = RGB(0x4772B3), .check = RGB(0xFFFFFF), .item_hot = RGB(0x4772B3)},
     // Read from the theme of Godot 4.8 (style Modern, preset Default). Its text is white with an alpha of 0.75.
     [EDITOR_THEME_GODOT] = {
         .backdrop = RGB(0x141414), .pane = RGB(0x292929), .line = RGB(0x1D1D1D), .text = RGB(0xCACACA), .muted = RGB(0x9E9E9E),
@@ -115,10 +118,13 @@ static const EDITOR_ARRANGEMENT arrangements[EDITOR_THEME_COUNT] = {
     [EDITOR_THEME_DARK] = {OWN_ARRANGEMENT, .has_axis_letters = true}, [EDITOR_THEME_YWMAA] = {OWN_ARRANGEMENT, .has_axis_letters = true},
     [EDITOR_THEME_CYBERPUNK] = {OWN_ARRANGEMENT, .folder = RGB(0xFCEE0A)},
     [EDITOR_THEME_UNREAL] = {UNREAL_ARRANGEMENT},
-    [EDITOR_THEME_BLENDER] = {.tabs = UI_DOCK_TABS_FLAT, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_STACKED, .tree_lines = TREE_LINES_LEVELS},
+    [EDITOR_THEME_BLENDER] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_STACKED, .tree_lines = TREE_LINES_LEVELS, .folder = RGB(0xCCAD63),
+                              .card = RGB(0x3D3D3D), .tree = RGB(0x282828), .row = RGB(0x1D314D), .row_active = RGB(0x334D80), .row_name = RGB(0xFFAF29), .row_text = RGB(0xC3C3C3),
+                              .tool = RGB(0x282828), .tab_strip = RGB(0x1D1D1D), .has_icon_colors = true, .has_search_inside = true, .has_names_at_field = true},
     [EDITOR_THEME_GODOT] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_BARS, .has_quiet_tools = true, .tree_lines = TREE_LINES_BRANCHES, .folder = RGB(0x7AA7E4)},
 };
 static EDITOR_ARRANGEMENT used;
+static b8 is_in_tools;
 
 void editor_theme_arrangement_use(const EDITOR_ARRANGEMENT* arrangement) {
     used = arrangement ? *arrangement : (EDITOR_ARRANGEMENT){0};
@@ -152,6 +158,15 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
     theme.button_border = from->button_line;
     theme.input = theme.checkbox_bg = from->field;
     theme.input_border = from->field_line;
+    theme.number = from->number;
+    theme.choice = from->choice;
+    theme.section = from->section;
+    theme.item_hot = from->item_hot;
+    theme.checkbox_on = from->checkbox_on;
+    if (from->checkbox_on.a > 0.0f) {
+        theme.checkbox_check = from->check;
+        theme.checkbox_bg = from->number;
+    }
     theme.slider_track = from->is_light ? from->button_active : from->field;
     theme.slider_thumb = from->is_light ? from->filled : from->on_selected;
     theme.tab_active = from->tab;
@@ -199,6 +214,7 @@ const UI_THEME* editor_sizes(void) {
 
 Color editor_card_color(void) {
     const UI_THEME* theme = ui_theme_get();
+    if (used.card.a > 0.0f) return used.card;
     Color color;
     for (u32 i = 0; i < 4; ++i) color.elements[i] = theme->panel_background.elements[i] + (theme->button.elements[i] - theme->panel_background.elements[i]) * 0.55f;
     return color;
@@ -215,13 +231,95 @@ b8 editor_icon_button(const char* key, const char* icon, const char* tip) {
     box->style.font_size = sizes->icon_size;
     box->style.text_align = UI_TEXT_ALIGN_CENTER;
     if (used.has_quiet_tools) editor_quiet_style(box);
+    editor_tool_style(box);
     ui_tooltip(tip);
     ui_accessible_name(tip);
     return is_clicked;
 }
 
+void editor_tool_style(UI_BOX* box) {
+    if (!box || used.tool.a <= 0.0f) return;
+    const UI_THEME* theme = ui_theme_get();
+    for (u32 i = 0; i < 3; ++i) box->style.background.elements[i] = used.tool.elements[i] + (theme->button_hot.elements[i] - used.tool.elements[i]) * box->hot_t;
+    if (!is_in_tools) return;
+    box->style.background.a *= box->hot_t;
+    box->style.border_width = 0.0f;
+}
+
+void editor_tools_begin(const char* key) {
+    if (used.tool.a <= 0.0f) return;
+    UI_BOX* row = ui_row_begin(key);
+    row->layout.gap = 1.0f;
+    row->style.background = used.tool;
+    row->style.corner_radius = ui_theme_get()->corner_radius;
+    is_in_tools = true;
+}
+
+void editor_tools_end(void) {
+    if (!is_in_tools) return;
+    is_in_tools = false;
+    ui_row_end();
+}
+
+Color editor_icon_color(E_EDITOR_ICON_COLOR kind, Color otherwise) {
+    static const Color colors[EDITOR_ICON_COLOR_COUNT] = {
+        [EDITOR_ICON_ENTITY] = RGB(0xE19658), [EDITOR_ICON_DATA] = RGB(0x00D4A3), [EDITOR_ICON_SHADING] = RGB(0xCC6670), [EDITOR_ICON_SCENE] = RGB(0xCCCCCC)};
+    return used.has_icon_colors ? colors[kind] : otherwise;
+}
+
+void editor_tree_style(UI_BOX* list) {
+    if (list && used.tree.a > 0.0f) list->style.background = used.tree;
+}
+
+void editor_tree_row_style(UI_BOX* row, b8 is_selected, b8 is_active, b8 is_hovered) {
+    const UI_THEME* theme = ui_theme_get();
+    const Color none = {{{0.0f, 0.0f, 0.0f, 0.0f}}}, light = RGBA(0xFFFFFF, 0.06f);
+    row->style.corner_radius = theme->corner_radius;
+    if (used.row.a <= 0.0f) {
+        row->style.background = is_selected ? ui_selected_background() : is_hovered ? theme->button_hot : none;
+        return;
+    }
+    row->style.background = is_selected ? is_active ? used.row_active : used.row : is_hovered ? light : none;
+}
+
+Color editor_tree_text_color(b8 is_selected, b8 is_active) {
+    const UI_THEME* theme = ui_theme_get();
+    if (is_selected) return is_active && used.row_name.a > 0.0f ? used.row_name : theme->button_text;
+    return used.row_text.a > 0.0f ? used.row_text : theme->text;
+}
+
+u32 editor_search_build(const char* key, char* buffer, u32 capacity, const char* name) {
+    const UI_THEME *theme = ui_theme_get(), *sizes = editor_sizes();
+    if (!used.has_search_inside) editor_row_icon(UI_ICON_SEARCH, theme->text_muted);
+    const u32 result = ui_text_input(key, buffer, capacity);
+    UI_BOX *field = ui_last_box(), *parent = ui_box_parent();
+    if (field && parent && used.has_search_inside) {
+        const f32 before = sizes->gap_small * 2.0f, icon = sizes->icon_size;
+        field->layout.padding.left = before + icon + sizes->gap_small;
+        ui_push_id_str(key);
+        UI_BOX* sign = ui_box_begin("##search_sign", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
+        // Where the field was in the last frame.
+        const f32 from = ui_direction_get() == UI_DIRECTION_RTL ? parent->rect.x + parent->rect.w - field->rect.x - field->rect.w : field->rect.x - parent->rect.x;
+        sign->layout.float_offset = (Vector2){{{from + before, field->rect.y - parent->rect.y}}};
+        sign->layout.gap = sizes->gap_small;
+        sign->layout.cross_align = UI_ALIGN_CENTER;
+        sign->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
+        if (field->rect.w > 0.0f) editor_row_icon(UI_ICON_SEARCH, theme->text_muted);
+        if (field->rect.w > sizes->font_size * 8.0f && !buffer[0] && ui_focus_get() != field->id) editor_muted(ui_label("Search"));
+        ui_box_end();
+        ui_pop_id();
+        ui_last_box_set(field);
+    }
+    ui_accessible_name(name);
+    return result;
+}
+
 Color editor_folder_color(void) {
     return used.folder.a > 0.0f ? used.folder : ui_theme_get()->accent;
+}
+
+Color editor_folder_color_on_row(Color otherwise) {
+    return used.has_icon_colors ? editor_folder_color() : otherwise;
 }
 
 u32 editor_tree_lines_next(u32* below, u32 depth) {
@@ -327,7 +425,9 @@ b8 editor_default_button(b8 is_shown, const char* key) {
         ui_box_make(key, 0);
         return false;
     }
-    return editor_icon_button(key, UI_ICON_ROTATE_CCW, "Back to the default");
+    const b8 is_clicked = editor_icon_button(key, UI_ICON_ROTATE_CCW, "Back to the default");
+    if (used.has_names_at_field) editor_quiet_style(ui_last_box());
+    return is_clicked;
 }
 
 UI_BOX* editor_name_label(const char* text) {
@@ -336,6 +436,10 @@ UI_BOX* editor_name_label(const char* text) {
     box->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->font_size * 8.0f);
     box->style.text_max_lines = 1;
     return box;
+}
+
+void editor_property_name_style(UI_BOX* box) {
+    if (box && used.has_names_at_field) box->style.text_align = UI_TEXT_ALIGN_END;
 }
 
 // Its first letter decides, as in the text's own layout.

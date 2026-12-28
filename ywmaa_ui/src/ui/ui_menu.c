@@ -70,7 +70,7 @@ static UI_BOX* item_build(const char* id, const char* label, u32 label_length, c
     item->layout.gap = ui_size_or(theme->gap_small, theme->gap);
     item->layout.padding = ui_icon_row_padding(theme, 8.0f, 4.0f);
     const f32 icon_size = ui_size_or(theme->icon_size, theme->font_size);
-    item->style.background = ui_quiet_background(item);
+    item->style.background = ui_item_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
     if (config->is_checked) ui_part_icon(UI_ICON_CHECK, "*", color, icon_size);
     else if (config->icon) ui_part_icon(config->icon, "", color, icon_size);
@@ -217,7 +217,7 @@ static UI_BOX* bar_item_build(const char* label, b8 is_open) {
     item->aria = UI_ARIA_MENU_ITEM;
     ui_control_height_set(item);
     item->layout.padding = ui_control_padding(theme, 10.0f, 3.0f);
-    item->style.background = is_open ? theme->button_hot : ui_quiet_background(item);
+    item->style.background = is_open ? ui_color_or(theme->item_hot, theme->button_hot) : ui_item_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
     item->style.text_color = theme->text;
     item->style.font_size = theme->font_size;
@@ -386,7 +386,7 @@ b8 ui_combo_details(const char* label, i32* selected, const char* const* items, 
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->size[UI_AXIS_Y] = UI_FIXED(row);
             item->layout.padding = ui_control_padding(theme, 8.0f, 1.0f);
-            item->style.background = (i32)matches[i] == *selected ? ui_selected_background() : i == *highlight ? theme->button_hot : ui_quiet_background(item);
+            item->style.background = (i32)matches[i] == *selected ? ui_selected_background() : i == *highlight ? ui_color_or(theme->item_hot, theme->button_hot) : ui_item_background(item);
             item->style.corner_radius = theme->corner_radius * 0.6f;
             item->style.text_color = theme->button_text;
             item->style.font_size = theme->font_size;

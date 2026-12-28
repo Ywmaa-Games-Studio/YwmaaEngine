@@ -65,6 +65,7 @@ static void field_begin(const char* key, const char* label, const char* tip) {
     UI_BOX* name = ui_label(label);
     name->size[UI_AXIS_X] = UI_GROW(1);
     name->style.text_max_lines = 1;
+    editor_property_name_style(name);
     ui_tooltip(tip ? tip : label);
 }
 

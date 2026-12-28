@@ -751,6 +751,16 @@ What the owner missed after using the editor for a while.
 - `ui_list_key` in the UI gives a list the focus and its keys, and `ui_list_step` says which row is next, also in a grid.
 - [editor_keys.{h,c}](../editor_lib/src/editor_keys.h) has the keys that mean the same everywhere.
 
+**Like Blender, in detail:** Its first version had only the colors and sizes, and didn't look much like Blender. Beside the running 5.3, it now also has:
+
+- number fields that are gray with the number in the middle; X, Y and Z are one block; one between 0 and 1 is filled as far as its number goes
+- dark dropdowns and icon buttons, those that belong together joined
+- blue checkboxes with a check mark, blue rows in menus, and the search icon inside its field
+- a darker Scene Tree with icons colored by what they are, and the name of the active entity in orange
+- tabs as those of its workspaces, for panes and scenes
+
+Not taken: the column of icons beside the properties, the grips of panels, and units in number fields.
+
 **Where the looks are from:** Godot's sizes were read from the running 4.8, Blender's from its source and the running 5.3. Unreal's are from memory.
 
 **Decided** (owner): the X of panes stays hidden, and can become a setting later.

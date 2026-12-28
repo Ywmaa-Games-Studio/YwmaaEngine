@@ -383,8 +383,9 @@ static void tab_build(EDITOR* editor, u32 index) {
         tab->size[UI_AXIS_X] = UI_FIT();
         tab->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
         tab->style.corner_radius = theme->corner_radius;
-        tab->style.background = is_shown ? ui_selected_background() : signal.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}};
-        const Color color = is_shown ? theme->button_text : theme->text;
+        const b8 is_plain = editor_theme_arrangement_get(editor->settings.theme)->tab_strip.a > 0.0f;
+        tab->style.background = is_shown ? is_plain ? theme->panel_background : ui_selected_background() : signal.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}};
+        const Color color = is_shown ? theme->button_text : is_plain ? theme->text_muted : theme->text;
         UI_BOX* label = ui_label(name);
         label->style.text_color = color;
         label->style.text_max_lines = 1;
@@ -415,6 +416,11 @@ void editor_scene_tabs_build(EDITOR* editor) {
     row->flags |= UI_BOX_FLAG_SCROLL_X;
     row->layout.gap = sizes->gap_small * 0.5f;
     row->layout.cross_align = UI_ALIGN_CENTER;
+    const EDITOR_ARRANGEMENT* arrangement = editor_theme_arrangement_get(editor->settings.theme);
+    if (arrangement->tab_strip.a > 0.0f) {
+        row->style.background = arrangement->tab_strip;
+        row->style.corner_radius = ui_theme_get()->corner_radius;
+    }
     const u32 count = editor_scene_tabs_count(editor);
     for (u32 i = 0; i < count; ++i) tab_build(editor, i);
     if (editor_row_button("##scene_new", UI_ICON_PLUS, ui_theme_get()->text)) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);

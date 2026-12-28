@@ -712,7 +712,7 @@ static b8 tool_button(const char* key, const char* icon, const char* tip, b8 is_
     UI_BOX* box = ui_last_box();
     if (box && is_on) {
         box->style.background = ui_selected_background();
-        box->style.border_color = ui_theme_get()->accent;
+        box->style.border_color = box->style.border_width > 0.0f ? ui_theme_get()->accent : box->style.border_color;
         box->style.text_color = ui_theme_get()->button_text;
     }
     return is_clicked;
@@ -731,12 +731,15 @@ void panel_viewport_tools_build(EDITOR* editor) {
         row->layout.cross_align = UI_ALIGN_CENTER;
         row->layout.wrap = 1;
     }
+    editor_tools_begin("tools_gizmo");
     for (u32 i = 0; i < EDITOR_TOOL_COUNT; ++i) {
         if (!tool_button(keys[i], icons[i], editor->is_embedded ? game_tips[i] : tips[i], gizmo->tool == i)) continue;
         editor_gizmo_finish(editor);
         gizmo->tool = (E_EDITOR_TOOL)i;
     }
+    editor_tools_end();
     if (ui_button_key("tool_space", gizmo->is_local ? UI_ICON_BOX " Local" : UI_ICON_GLOBE " World")) gizmo->is_local = !gizmo->is_local;
+    editor_tool_style(ui_last_box());
     ui_tooltip("Along the entity's own axes or the world's (T)");
     if (tool_button("tool_snap", UI_ICON_MAGNET, "In steps (Y). Ctrl turns it around while dragging", gizmo->is_snapping)) gizmo->is_snapping = !gizmo->is_snapping;
     // The step of the tool that is chosen.
@@ -746,9 +749,11 @@ void panel_viewport_tools_build(EDITOR* editor) {
     UI_BOX* field = ui_last_box();
     if (field) field->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->font_size * 6.0f);
     ui_tooltip(gizmo->tool == EDITOR_TOOL_ROTATE ? "Step in degrees" : "Step");
+    editor_tools_begin("tools_view");
     if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (Shift+G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
     if (!editor->is_embedded && tool_button("tool_performance", UI_ICON_GAUGE, "How fast it runs (F3): frame rate, detailed, hidden. While it is shown, the editor draws all the time", performance_overlay_get() != PERFORMANCE_OVERLAY_HIDDEN)) performance_overlay_next();
     if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
+    editor_tools_end();
     ui_row_end();
 }
 

@@ -1,4 +1,5 @@
 #include "ui_draw.h"
+#include "ui_icons.h"
 #include "ui_layout.h"
 #include "ui_paint.h"
 #include "ui_text_box.h"
@@ -494,6 +495,25 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
 
 // One line scrolled sideways, or several scrolled up and down, so that the caret stays in view. The
 // focused input also gets its selection and a blinking caret.
+// How far a number is between its ends, behind it.
+static void draw_number_fill(UI_DRAW_LIST* list, const UI_BOX* box, const UI_THEME* theme, f32 scale, UI_RECT scissor) {
+    const UI_VALUE* value = &box->value;
+    if (!value->is_filled || value->max <= value->min) return;
+    const UI_RECT rect = box_pixels(box, scale);
+    const f32 border = border_pixels(box->style.border_width, scale);
+    f32 part = (value->value - value->min) / (value->max - value->min);
+    part = part > 1.0f ? 1.0f : part;
+    if (part <= 0.0f) return;
+    const f32 x0 = rect.x + border, x1 = floor_f(x0 + (rect.w - border * 2.0f) * part + 0.5f);
+    // All of it is drawn, and cut off where it ends: so its corners fit the field's.
+    const UI_RECT shown = rect_intersect((UI_RECT){x0, rect.y, x1 - x0, rect.h}, scissor);
+    if (shown.w <= 0.0f || shown.h <= 0.0f) return;
+    UI_VERTEX* v = quad_push(list, 0, shown);
+    if (!v) return;
+    const Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}}, params = {{{corner_radius_get(box, rect, scale) * 0.75f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    quad_write(v, x0, rect.y + border, rect.x + rect.w - border, rect.y + rect.h - border, 0.0f, 0.0f, 0.0f, 0.0f, theme->slider_fill, params, none);
+}
+
 static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!config->fonts || !config->text_arena) return;
     f32 border = box->style.border_width;
@@ -541,6 +561,7 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
     } else if (focused) {
         caret_x = ui_text_layout_caret_x(&layout, container, cursor);
     }
+    if (!multiline && !focused && box->style.text_align == UI_TEXT_ALIGN_CENTER && layout.width < content_w) left = -floor_f((content_w - layout.width) * 0.5f);
     f32 origin_x = content_x - left;
     f32 origin_y = multiline ? content_y - box->scroll[UI_AXIS_Y] * scale : content_y + (content_h - layout.height) * 0.5f;  // one line is centred
     Vector4 color = text_color(box);
@@ -605,7 +626,7 @@ static void draw_files_over(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, co
     box_fade(list);
 }
 
-static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_CONTEXT* context, const UI_BOX* box, const UI_THEME* theme, f32 scale, UI_RECT scissor) {
     f32 indicator = edge_pixels(ui_checkbox_mark_size(box) * scale);
     f32 border = box->style.border_width * scale;
     f32 pad_t = box->layout.padding.top * scale;
@@ -617,6 +638,9 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     f32 x0 = edge_pixels(is_rtl ? content_right - indicator : content_left);
     f32 y0 = edge_pixels(box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f);
 
+    // Filled, with a check mark in it, if the theme has a color for that.
+    const b8 has_mark = box->value.checked && theme->checkbox_on.a > 0.0f && context->has_icons && config->fonts && config->text_arena;
+
     // Outer box
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (v) {
@@ -624,11 +648,21 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
         f32 bw = border_pixels(box->style.border_width > 0.0f ? box->style.border_width : 1.0f, scale);
         Vector4 bg = box->style.background.a > 0.0f ? box->style.background : (Color){{{0.07f, 0.08f, 0.10f, 1.0f}}};
         Vector4 bc = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
-        Vector4 params = {{{radius, bw, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        Vector4 params = {{{radius, has_mark ? 0.0f : bw, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
         quad_write(v, x0, y0, x0 + indicator, y0 + indicator, 0.0f, 0.0f, 0.0f, 0.0f, bg, params, bc);
     }
+    if (has_mark) {
+        const UI_TEXT_DESC desc = {.text = UI_ICON_CHECK, .length = sizeof(UI_ICON_CHECK) - 1u, .font_size = indicator / scale * 0.9f, .max_lines = 1};
+        const u64 mark = config->text_arena->allocated;
+        UI_TEXT_LAYOUT layout;
+        if (ui_text_box_layout(config->fonts, &desc, UI_TEXT_ALIGN_START, scale, 0.0f, config->text_arena, &layout)) {
+            draw_layout_glyphs(list, config->text_arena, &layout, 0, layout.width, floor_f(x0 + (indicator - layout.width) * 0.5f + 0.5f), floor_f(y0 + (indicator - layout.height) * 0.5f + 0.5f),
+                               box->style.border_color, scissor);
+        }
+        config->text_arena->allocated = mark;
+    }
     // Inner check mark fill
-    if (box->value.checked) {
+    if (box->value.checked && !has_mark) {
         f32 inset = edge_pixels(indicator * 0.22f);
         UI_VERTEX* cv = quad_push(list, 0, scissor);
         if (cv) {
@@ -898,7 +932,7 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
             continue;
         }
         if (box->role == UI_ROLE_CHECKBOX) {
-            draw_checkbox(list, config, box, scale, scissor);
+            draw_checkbox(list, config, context, box, theme, scale, scissor);
         } else if (box->role == UI_ROLE_SLIDER) {
             draw_slider(list, box, scale, scissor);
         } else if (box->role == UI_ROLE_IMAGE) {
@@ -914,6 +948,7 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         } else {
             draw_box(list, box, scale, scissor);
             if (box->role == UI_ROLE_TEXT_INPUT) {
+                draw_number_fill(list, box, theme, scale, scissor);
                 draw_text_input(list, config, context, box, scale, scissor);
             } else {
                 draw_text(list, config, context, box, scale, scissor);

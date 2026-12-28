@@ -515,6 +515,7 @@ static const SCREEN screens[] = {
     {"events-compact", 420, 640, COMPACT, events_begin, events_use},
     {"events-touch", 560, 1000, TOUCH, events_begin, events_use},
     {"material-compact", 400, 960, COMPACT, material_begin},
+    {"material-blender-compact", 400, 960, COMPACT, material_begin, .theme = EDITOR_THEME_BLENDER},
     {"material-touch", 520, 1500, TOUCH, material_begin},
     {"material-color-compact", 760, 640, COMPACT, material_begin, material_use},
     {"material-below-compact", 400, 960, COMPACT, material_below_begin, material_below_use},

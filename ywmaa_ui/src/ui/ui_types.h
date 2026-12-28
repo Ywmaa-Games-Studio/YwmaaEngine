@@ -265,6 +265,13 @@ typedef struct UI_THEME {
     Color window_title_bg;
     Color focus_ring;
     Color selected;            // background of what is chosen in a list, see ui_selected_background. Alpha 0: between panel_background and accent
+    //START Alpha 0: as most programs have it, without a color of its own
+    Color number;              // background of number fields, otherwise input. With it, the number is in the middle, and one between 0 and 1 fills its field with slider_fill
+    Color choice;              // background of dropdowns, otherwise button
+    Color section;             // background of the headers of ui_collapsible_begin, otherwise button
+    Color checkbox_on;         // background of a checked checkbox, with a check mark in checkbox_check. Otherwise checkbox_bg, with a square
+    Color item_hot;            // background of an item in a menu, otherwise button_hot
+    //END Alpha 0
     //START Sizes, which a density sets. 0 for one of the later ones: each widget has a size of its own
     f32 font_size;
     f32 padding;               // of panels and windows
@@ -324,6 +331,7 @@ typedef struct UI_VALUE {
     f32 max;
     f32 step;  // of a slider; 0: smooth
     b8 checked;
+    b8 is_filled;  // a number field shows how far it is, with the theme's slider_fill
     u8 mark_size;  // of the square of a checkbox and the thumb of a slider, in whole units. 0: by the text, and 16
 } UI_VALUE;
 

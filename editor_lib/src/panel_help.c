@@ -496,10 +496,8 @@ static void hits_build(EDITOR* editor) {
 
 static void search_build(EDITOR* editor) {
     PANEL_HELP_STATE* state = &editor->help;
-    editor_row_icon(UI_ICON_SEARCH, ui_theme_get()->text_muted);
-    const u32 result = ui_text_input("##help_search", state->search, sizeof(state->search));
+    const u32 result = editor_search_build("##help_search", state->search, sizeof(state->search), "Search the help");
     UI_BOX* input = ui_last_box();
-    ui_accessible_name("Search the help");
     if (!input) return;
     input->size[UI_AXIS_X] = UI_GROW(1);
     if (state->wants_focus) {

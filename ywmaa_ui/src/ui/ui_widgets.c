@@ -340,7 +340,7 @@ b8 ui_checkbox_key(const char* key, const char* label, b8* value) {
     ui_control_height_set(box);
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->layout.padding = (UI_EDGES){0.0f, 2.0f, 0.0f, 2.0f};
-    box->style.background = theme->checkbox_bg;
+    box->style.background = *value ? ui_color_or(theme->checkbox_on, theme->checkbox_bg) : theme->checkbox_bg;
     box->style.border_color = *value ? theme->checkbox_check : theme->input_border;
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius * 0.5f;
@@ -518,7 +518,7 @@ UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
     trigger->layout.cross_align = UI_ALIGN_CENTER;
     trigger->layout.gap = ui_size_or(theme->gap_small, 6.0f);
     trigger->layout.padding = ui_control_padding(theme, theme->padding * 0.75f, theme->padding * 0.45f);
-    Color bg = ui_color_lerp(theme->button, theme->button_hot, trigger->hot_t);
+    Color bg = ui_color_lerp(ui_color_or(theme->choice, theme->button), theme->button_hot, trigger->hot_t);
     trigger->style.background = ui_color_lerp(bg, theme->button_active, trigger->active_t);
     trigger->style.border_color = is_open ? theme->accent : theme->button_border;
     trigger->style.border_width = theme->border_width;
@@ -584,7 +584,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)i == *selected ? UI_ARIA_SELECTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->layout.padding = ui_control_padding(theme, 8.0f, 5.0f);
-            Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, theme->button_hot, item->hot_t);
+            Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, ui_color_or(theme->item_hot, theme->button_hot), item->hot_t);
             item->style.background = ibg;
             item->style.corner_radius = theme->corner_radius * 0.6f;
             item->style.text_color = theme->button_text;

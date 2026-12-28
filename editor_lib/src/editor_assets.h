@@ -112,4 +112,8 @@ void editor_assets_folder_of(const char* path, char out_folder[VFS_PATH_MAX]);
 b8 editor_assets_path_join(const char* folder, const char* name, char out_path[VFS_PATH_MAX]);
 b8 editor_assets_is_inside(const char* path, const char* folder);
 const char* editor_assets_icon(E_ASSET_TYPE type);
+#ifdef YUI_YWMAA
+/** @brief Of that icon, if the theme has colors for them. */
+Color editor_assets_icon_color(E_ASSET_TYPE type, Color otherwise);
+#endif
 E_ASSET_TYPE editor_assets_type(const char* path);

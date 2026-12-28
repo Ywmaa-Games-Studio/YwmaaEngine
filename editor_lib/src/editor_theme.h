@@ -36,6 +36,18 @@ typedef struct EDITOR_ARRANGEMENT {
     b8 has_quiet_tools;  // buttons with only an icon have no background until they are hovered
     E_TREE_LINES tree_lines;
     Color folder;        // of folders in lists. Alpha 0: the accent
+    //START As in Blender. Alpha 0 or false: as the other themes have it
+    Color card;             // editor_card_color
+    Color tree;             // behind trees
+    Color row, row_active;  // of what is chosen in a tree, and the one of these that the Inspector shows
+    Color row_name;         // on row_active
+    Color row_text;         // in trees
+    Color tool;             // buttons with only an icon. Those that belong together are joined
+    Color tab_strip;        // behind the tabs of scenes. The chosen one has the pane's color
+    b8 has_icon_colors;     // icons say by their color what something is
+    b8 has_search_inside;   // the search icon is in the field
+    b8 has_names_at_field;  // names of properties end at their fields
+    //END As in Blender
 } EDITOR_ARRANGEMENT;
 const EDITOR_ARRANGEMENT* editor_theme_arrangement_get(E_EDITOR_THEME look);
 /** @brief For the parts below, from now on. 0: as always. Panes in a program of its own don't need it. */
@@ -47,6 +59,15 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
 Color editor_theme_backdrop(E_EDITOR_THEME look, b8 is_light);
 /** @brief What Automatic means here: Touch on phones, tablets and headsets, otherwise Compact. A touch never changes it. */
 E_UI_DENSITY editor_density_get(E_EDITOR_DENSITY chosen);
+
+/** @brief What an icon stands for, see has_icon_colors. */
+typedef enum E_EDITOR_ICON_COLOR {
+    EDITOR_ICON_ENTITY = 0,
+    EDITOR_ICON_DATA,      // models, sounds, animations
+    EDITOR_ICON_SHADING,   // materials, textures, skies
+    EDITOR_ICON_SCENE,
+    EDITOR_ICON_COLOR_COUNT
+} E_EDITOR_ICON_COLOR;
 
 /** @brief The current theme. If it has no density, as in a program of its own, the sizes are those of Compact. */
 const UI_THEME* editor_sizes(void);
@@ -64,10 +85,29 @@ UI_BOX* editor_row_icon(const char* icon, Color color);
 u32 editor_tree_lines_next(u32* below, u32 depth);
 /** @brief In a row whose padding is depth * indent, before its arrow. */
 void editor_tree_lines_build(u32 depth, u32 lines, b8 has_children);
+/** @brief Of the list that the rows of a tree are in. */
+void editor_tree_style(UI_BOX* list);
+/** @brief Colors of a row in a tree. @param is_active The one of those that are chosen that the Inspector shows. */
+void editor_tree_row_style(UI_BOX* row, b8 is_selected, b8 is_active, b8 is_hovered);
+/** @brief Of the text in such a row. */
+Color editor_tree_text_color(b8 is_selected, b8 is_active);
+/** @brief The theme's color for this kind of thing, or the other one. */
+Color editor_icon_color(E_EDITOR_ICON_COLOR kind, Color otherwise);
+/** @brief Around buttons that belong together, such as the tools. End it with editor_tools_end. */
+void editor_tools_begin(const char* key);
+void editor_tools_end(void);
+/** @brief The last box, a button with text, looks as those with only an icon do. */
+void editor_tool_style(UI_BOX* box);
+/** @brief A text field with the search icon, for what is searched right away. It is the last box. @returns As ui_text_input. */
+u32 editor_search_build(const char* key, char* buffer, u32 capacity, const char* name);
 /** @brief Of a folder's icon. */
 Color editor_folder_color(void);
+/** @brief The same in a row that is chosen, where the other color is the one of its text. */
+Color editor_folder_color_on_row(Color otherwise);
 /** @brief Text beside a field, all of them as wide, in one line. */
 UI_BOX* editor_name_label(const char* text);
+/** @brief Of the name of a property that isn't in the Inspector's own layout. */
+void editor_property_name_style(UI_BOX* box);
 /** @brief Of a row in a list: beside its icon, also if it is written in the other direction. */
 UI_BOX* editor_row_name(const char* text, Color color);
 /** @brief The last box becomes a button that looks like text until it is hovered. */

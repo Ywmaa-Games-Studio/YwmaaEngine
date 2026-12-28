@@ -61,11 +61,18 @@ static u8 editor_themes_can_be_read(void) {
         for (u32 is_light = 0; is_light < 2; ++is_light) {
             const UI_THEME theme = editor_theme_get((E_EDITOR_THEME)look, is_light, UI_DENSITY_COMPACT);
             const Color backdrop = editor_theme_backdrop((E_EDITOR_THEME)look, is_light);
+            const EDITOR_ARRANGEMENT* parts = editor_theme_arrangement_get((E_EDITOR_THEME)look);
             const struct { const char* what; Color color, behind; f32 least; } pairs[] = {
                 {"text", theme.text, theme.panel_background, 4.5f}, {"text on the backdrop", theme.text, backdrop, 4.5f}, {"text in fields", theme.text, theme.input, 4.5f},
                 {"muted text", theme.text_muted, theme.panel_background, 4.5f}, {"links", theme.accent, theme.panel_background, 4.5f}, {"buttons", theme.button_text, theme.button, 4.5f},
-                {"chosen rows", theme.button_text, theme.selected, 4.5f}, {"menus", theme.text, theme.tooltip_bg, 4.5f}, {"checks", theme.checkbox_check, theme.input, 3.0f}};
+                {"chosen rows", theme.button_text, theme.selected, 4.5f}, {"menus", theme.text, theme.tooltip_bg, 4.5f}, {"checks", theme.checkbox_check, theme.input, 3.0f},
+                // Those that a theme can be without.
+                {"numbers", theme.text, theme.number, 4.5f}, {"numbers over how far they are", theme.text, theme.number.a > 0.0f ? theme.slider_fill : theme.number, 3.5f}, {"dropdowns", theme.button_text, theme.choice, 4.5f},
+                {"items of menus", theme.button_text, theme.item_hot, 4.5f}, {"sections", theme.button_text, theme.section, 4.5f}, {"check marks", theme.checkbox_check, theme.checkbox_on, 3.0f},
+                {"text in cards", theme.text, parts->card, 4.5f}, {"text in trees", parts->row_text, parts->tree, 4.5f}, {"chosen rows of trees", theme.button_text, parts->row, 4.5f},
+                {"the name in the row of the Inspector", parts->row_name, parts->row_active, 4.5f}, {"tools", theme.button_text, parts->tool, 4.5f}, {"tabs", theme.text_muted, parts->tab_strip, 4.5f}};
             for (u32 i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+                if (pairs[i].behind.a <= 0.0f) continue;
                 const f32 found = contrast(pairs[i].color, pairs[i].behind);
                 if (found < pairs[i].least) PRINT_ERROR("Theme %u: %s have a contrast of only %.2f.", look, pairs[i].what, found);
                 expect_to_be_true(found >= pairs[i].least);

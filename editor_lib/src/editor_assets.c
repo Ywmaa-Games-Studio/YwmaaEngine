@@ -62,6 +62,16 @@ const char* editor_assets_icon(E_ASSET_TYPE type) {
     return (u32)type < ASSET_TYPE_COUNT ? icons[type] : icons[0];
 }
 
+Color editor_assets_icon_color(E_ASSET_TYPE type, Color otherwise) {
+    switch (type) {
+        case ASSET_TYPE_TEXTURE: case ASSET_TYPE_SHADER: case ASSET_TYPE_MATERIAL: case ASSET_TYPE_SKY: return editor_icon_color(EDITOR_ICON_SHADING, otherwise);
+        case ASSET_TYPE_MODEL: case ASSET_TYPE_FONT: case ASSET_TYPE_MESH: case ASSET_TYPE_SKELETON: case ASSET_TYPE_ANIMATION: case ASSET_TYPE_AUDIO: return editor_icon_color(EDITOR_ICON_DATA, otherwise);
+        case ASSET_TYPE_SCENE: return editor_icon_color(EDITOR_ICON_SCENE, otherwise);
+        case ASSET_TYPE_PREFAB: return editor_icon_color(EDITOR_ICON_ENTITY, otherwise);
+        default: return otherwise;
+    }
+}
+
 static void paths_clear(char** paths) {
     for (u32 i = 0; i < darray_length(paths); ++i) string_free(paths[i]);
     darray_clear(paths);

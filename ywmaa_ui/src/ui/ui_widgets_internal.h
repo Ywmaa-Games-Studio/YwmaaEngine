@@ -92,7 +92,11 @@ typedef struct UI_DRAG_LABEL {
 void ui_drag_label_build(void* data);
 // The background of something clickable that has none until the pointer is on it.
 Color ui_quiet_background(const UI_BOX* box);
+/** @brief The same for what is in a menu. */
+Color ui_item_background(const UI_BOX* box);
 // The closed part of a dropdown.
+/** @brief A color of a theme that can be without one. */
+static inline Color ui_color_or(Color color, Color otherwise) { return color.a > 0.0f ? color : otherwise; }
 UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open);
 // A small button with only an icon. Hidden from screen readers: give them another way to do the same.
 b8 ui_icon_button(const char* label, const char* icon, const char* letter);

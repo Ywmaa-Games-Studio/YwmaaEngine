@@ -1,10 +1,16 @@
 #include "game_run.h"
 
+#include "assets/asset_registry.h"
 #include "core/logger.h"
 #include "core/plugin_schedule.h"
+#include "core/ymemory.h"
+#include "core/ystring.h"
+#include "io/vfs_pak.h"
+#include "renderer/render_commands.h"
 #include "scene/scene_file.h"
 #include "scene/scene_switch.h"
 #include "scene/scene_tree.h"
+#include "systems/resource_system.h"
 
 #include <stdio.h>
 
@@ -16,6 +22,11 @@ static void clear(GAME_RUN* run) {
     scene_physics_destroy(run->game.physics);
     scene_surroundings_destroy(&run->surroundings);
     if (run->game.tree) scene_tree_destroy(run->game.tree);
+    if (run->has_level_arena) {
+        if (run->game.render_scene) render_retired_run_all();
+        linear_allocator_destroy(&run->level_arena);
+        run->has_level_arena = false;
+    }
     *run = (GAME_RUN){0};
 }
 
@@ -53,7 +64,37 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     GAME* game = &run->game;
     game->render_scene = config->render_scene;
     game->camera = config->camera;
-    game->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = config->render_scene, .camera = config->camera});
+
+    LEVEL_MEMORY_MANIFEST manifest;
+    ALLOCATOR tree_alloc = {0};
+    b8 has_manifest = config->scene_path && vfs_pak_manifest_find_path(config->scene_path, &manifest);
+    if (!has_manifest && config->scene_path && resource_system_registry()) {
+        ASSET_INFO sinfo;
+        if (asset_registry_find(resource_system_registry(), config->scene_path, "", &sinfo)) {
+            has_manifest = vfs_pak_manifest_find(sinfo.id, &manifest);
+        }
+    }
+    if (has_manifest && manifest.level_cpu_bytes > 0) {
+        LEVEL_MEMORY_BUDGETS budgets;
+        LEVEL_PREFLIGHT_RESULT preflight;
+        asset_level_budgets_query(&budgets);
+        if (!asset_level_preflight_check(&manifest, &budgets, &preflight)) {
+            PRINT_ERROR("[LEVEL] Pre-flight check failed for '%s': %s", config->scene_path, preflight.message);
+            clear(run);
+            return false;
+        }
+        linear_allocator_create(manifest.level_cpu_bytes, 0, &run->level_arena);
+        if (!run->level_arena.memory) {
+            PRINT_ERROR("[LEVEL] Failed to allocate %llu B level arena for '%s'.", (unsigned long long)manifest.level_cpu_bytes, config->scene_path);
+            clear(run);
+            return false;
+        }
+        run->has_level_arena = true;
+        run->level_manifest = manifest;
+        tree_alloc = allocator_linear(&run->level_arena);
+    }
+
+    game->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.allocator = tree_alloc, .render_scene = config->render_scene, .camera = config->camera});
     game->schedule = plugin_schedule_create(0);
     game->fixed_schedule = plugin_schedule_create(0);
     SCENE_PHYSICS_CONFIG physics = config->physics;
@@ -74,6 +115,16 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     }
     if (!problem) {
         snprintf(game->scene_path, sizeof(game->scene_path), "%s", config->scene_path);
+        if (run->has_level_arena) {
+            MEMORY_HEAP_STATS heap = {0};
+            ymemory_heap_stats(&heap);
+            PRINT_INFO("[LEVEL] '%s' loaded into level arena: used=%llu/%llu B, arena_growths=%u, heap_growths=%u",
+                       config->scene_path,
+                       (unsigned long long)linear_allocator_allocated(&run->level_arena),
+                       (unsigned long long)linear_allocator_reserved(&run->level_arena),
+                       run->level_arena.growth_count,
+                       heap.growth_count);
+        }
         // `start` can already ask where things are.
         scene_tree_update(game->tree);
         if (run->library->start && !run->library->start(game)) problem = "its library's start said no";

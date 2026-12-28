@@ -337,6 +337,37 @@ static void console_begin(void) {
 
 static void help_begin(void) { panes_show(EDITOR_PANE_HELP, EDITOR_PANE_HELP, 0.0f); }
 
+static void export_begin(void) {
+    panes_show(EDITOR_PANE_EXPORT, EDITOR_PANE_EXPORT, 0.0f);
+    PANEL_EXPORT_STATE* state = &editor->export_panel;
+    state->selected_target = EXPORT_TARGET_ANDROID;
+    state->status_scanned = true;
+    state->template_found[EXPORT_TARGET_LINUX] = true;
+    snprintf(state->template_paths[EXPORT_TARGET_LINUX], VFS_PATH_MAX, "templates/linux/ywmaa-template-linux");
+    state->template_found[EXPORT_TARGET_ANDROID] = true;
+    snprintf(state->template_paths[EXPORT_TARGET_ANDROID], VFS_PATH_MAX, "templates/android/ywmaa-template-android.apk");
+    state->zig_found = false;
+    state->has_manifest = true;
+    state->manifest_target = EXPORT_TARGET_ANDROID;
+    state->manifest = (LEVEL_MEMORY_MANIFEST){
+        .version = LEVEL_MEMORY_MANIFEST_VERSION,
+        .target = ASSET_TARGET_ANDROID,
+        .level_cpu_bytes = 2 * 1024 * 1024,
+        .scene_ecs_bytes = 512 * 1024,
+        .shared_cpu_bytes = 256 * 1024,
+        .level_scratch_peak_bytes = 4 * 1024 * 1024,
+        .gpu_texture_bytes = 24 * 1024 * 1024,
+        .gpu_vertex_bytes = 3 * 1024 * 1024,
+        .gpu_index_bytes = 1 * 1024 * 1024,
+        .level_vram_bytes = 28 * 1024 * 1024,
+        .unique_asset_count = 18,
+        .geometry_count = 12,
+        .light_count = 2,
+    };
+    snprintf(state->manifest.scene_path, VFS_PATH_MAX, MAIN);
+    state->preflight = (LEVEL_PREFLIGHT_RESULT){.ok = true, .cpu_ok = true, .vram_ok = true, .slots_ok = true};
+}
+
 static void help_search_use(u32 now, UI_INPUT* input) {
     (void)input;
     if (now == 5) snprintf(editor->help.search, sizeof(editor->help.search), "world");  // the first page has been opened
@@ -536,6 +567,8 @@ static const SCREEN screens[] = {
     {"project-console-touch", 1200, 640, TOUCH, console_begin},
     {"help-compact", 760, 760, COMPACT, help_begin},
     {"help-touch", 900, 1000, TOUCH, help_begin},
+    {"export-compact", 820, 880, COMPACT, export_begin},
+    {"export-touch", 960, 1460, TOUCH, export_begin},
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},
     {"help-search-touch", 700, 340, TOUCH, help_begin, help_search_use},
     {"profiler-compact", 640, 480, COMPACT, profiler_begin},

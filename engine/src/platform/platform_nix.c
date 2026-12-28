@@ -33,14 +33,25 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
     for (const char *c = filename; *c; ++c) {
         if (*c == '/') base_name = c + 1;
     }
+    const char *loaded_path = filename;
     void* library = dlopen(base_name, RTLD_NOW | RTLD_NOLOAD);
-    if (!library) library = dlopen(filename, RTLD_NOW);  // "libtestbed_lib_loaded.dylib"
+    if (library) {
+        loaded_path = base_name;
+    } else {
+        library = dlopen(filename, RTLD_NOW);  // "libtestbed_lib_loaded.dylib"
+    }
+    if (!library && base_name != filename) {
+        // Bare soname lets the dynamic linker search DT_RUNPATH ($ORIGIN/lib, etc.).
+        library = dlopen(base_name, RTLD_NOW);
+        if (library) loaded_path = base_name;
+    }
 
     // try ../lib/ path
     if (!library) {
         yzero_memory(filename, sizeof(char) * 260);
         string_format(filename, "../lib/%s%s%s", prefix, name, extension);
         library = dlopen(filename, RTLD_NOW);  // "libtestbed_lib_loaded.dylib"
+        loaded_path = filename;
     }
     if (!library) {
         PRINT_ERROR("Error opening library: %s", dlerror());
@@ -48,7 +59,7 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
     }
 
     out_library->name = string_duplicate(name);
-    out_library->filename = string_duplicate(filename);
+    out_library->filename = string_duplicate(loaded_path);
 
     out_library->internal_data_size = 8;
     out_library->internal_data = library;

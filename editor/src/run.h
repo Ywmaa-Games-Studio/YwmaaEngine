@@ -12,6 +12,11 @@ struct APPLICATION;
  * @returns The project's renderer (E_RENDERER_BACKEND_API), or -1 with an error in the log.
  */
 i32 run_prepare(const char* project, const char* scene, const char* view);
+/**
+ * @brief Prepares running strictly from a `.ypak` archive (and optional bundle dir holding `lib/`).
+ * @returns The project's renderer (E_RENDERER_BACKEND_API), or -1 with an error in the log.
+ */
+i32 run_prepare_pak(const char* pak_path, const char* bundle_dir, const char* scene, const char* view);
 b8 run_is_wanted(void);
 void run_application_set(struct APPLICATION* application);
 

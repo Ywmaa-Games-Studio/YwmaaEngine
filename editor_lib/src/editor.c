@@ -31,7 +31,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help", "Export"};
 
 //START Scene lifecycle & undo
 // At once, not when they are built: what is folded can be asked for before that.
@@ -176,6 +176,7 @@ static void layout_load(EDITOR* editor) {
     // Panes that this editor has got since the layout was saved. Afterwards they stay closed if somebody closes them.
     const b8 has_new = pane_count < EDITOR_PANE_COUNT;
     for (u32 pane = pane_count; pane < EDITOR_PANE_COUNT; ++pane) {
+        if (pane == EDITOR_PANE_EXPORT) continue;  // opened from File -> Export Project... or View -> Export
         const u32 console = ui_dock_find(&editor->dock, EDITOR_PANE_CONSOLE);
         if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
         // Long texts need room. It stays behind the pane that is there.
@@ -205,8 +206,19 @@ static void layout_save(EDITOR* editor) {
 //START Project
 // Compared by value: what is behind the end of a text can differ.
 static b8 project_is_same(const PROJECT* a, const PROJECT* b) {
-    return asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && a->physics_steps_per_second == b->physics_steps_per_second && strcmp(a->name, b->name) == 0 &&
-           strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0 && strcmp(a->entry_scene_path, b->entry_scene_path) == 0;
+    if (!(asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && a->physics_steps_per_second == b->physics_steps_per_second && strcmp(a->name, b->name) == 0 &&
+          strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0 && strcmp(a->entry_scene_path, b->entry_scene_path) == 0)) return false;
+    for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) {
+        const PROJECT_EXPORT_PRESET* pa = &a->exports[t];
+        const PROJECT_EXPORT_PRESET* pb = &b->exports[t];
+        if (pa->enabled != pb->enabled || pa->cooked_only != pb->cooked_only || pa->compress_pak != pb->compress_pak ||
+            pa->embed_editor != pb->embed_editor || pa->aot_on_export != pb->aot_on_export || pa->version_code != pb->version_code ||
+            pa->keep_original_images != pb->keep_original_images || !asset_id_equal(pa->icon, pb->icon) ||
+            strcmp(pa->output_path, pb->output_path) != 0 || strcmp(pa->package_name, pb->package_name) != 0 ||
+            strcmp(pa->app_label, pb->app_label) != 0 || strcmp(pa->version_name, pb->version_name) != 0 ||
+            strcmp(pa->icon_path, pb->icon_path) != 0 || strcmp(pa->keystore_path, pb->keystore_path) != 0) return false;
+    }
+    return true;
 }
 
 void editor_title_update(EDITOR* editor) {
@@ -277,6 +289,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor_materials_clear(editor);
     panel_asset_browser_reset(&editor->asset_browser);
     panel_asset_inspector_reset(&editor->asset_inspector);
+    panel_export_reset(&editor->export_panel);
     editor_assets_project_opened(editor);
     editor_code_files_open(editor);
     if (!editor->is_embedded) {
@@ -536,6 +549,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
     panel_help_init(&editor->help);
+    panel_export_init(&editor->export_panel);
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
@@ -572,6 +586,7 @@ void editor_destroy(EDITOR* editor) {
     panel_inspector_destroy(&editor->inspector_panel);
     panel_viewport_destroy(&editor->viewport);
     panel_help_destroy(&editor->help);
+    panel_export_destroy(&editor->export_panel);
     editor_gizmo_destroy(&editor->gizmo);
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
@@ -626,6 +641,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
     else if (pane == EDITOR_PANE_ASSETS) panel_asset_browser_build(editor);
     else if (pane == EDITOR_PANE_HELP) panel_help_build(editor);
+    else if (pane == EDITOR_PANE_EXPORT) panel_export_build(editor);
 }
 
 static void look_menus_build(EDITOR* editor) {
@@ -677,6 +693,9 @@ static void menus_build(EDITOR* editor) {
             ui_separator(0);
             if (ui_menu_item_ex("New Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS})) editor_new_project_open(editor);
             if (ui_menu_item_ex("Open Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN, .shortcut = "Ctrl+Shift+O"})) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_OPEN);
+#ifndef YASSETS_COOKED_ONLY
+            if (ui_menu_item_ex("Export Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_ARCHIVE, .shortcut = "Ctrl+Shift+E", .is_disabled = !has_scene})) ui_dock_show(&editor->dock, EDITOR_PANE_EXPORT);
+#endif
             ui_separator(0);
             if (ui_menu_item_ex("Quit", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_LOG_OUT, .shortcut = "Ctrl+Q"})) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
         }
@@ -717,6 +736,9 @@ static void menus_build(EDITOR* editor) {
     if (ui_submenu_begin("View")) {
         for (u32 i = 0; i < EDITOR_PANE_COUNT && has_dock; ++i) {
             if (i == EDITOR_PANE_VIEWPORT && editor->is_embedded) continue;
+#ifdef YASSETS_COOKED_ONLY
+            if (i == EDITOR_PANE_EXPORT) continue;
+#endif
             const b8 is_shown = ui_dock_find(&editor->dock, i) != UI_DOCK_NONE;
             if (!ui_menu_item_ex(pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
             if (is_shown) ui_dock_close(&editor->dock, i);
@@ -815,6 +837,9 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_N && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
         if (editor->shortcut == KEY_S && has_scene) editor_request(editor, shift ? EDITOR_REQUEST_SAVE_AS : EDITOR_REQUEST_SAVE, 0);
         if (editor->shortcut == KEY_W && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
+#ifndef YASSETS_COOKED_ONLY
+        if (editor->shortcut == KEY_E && shift && has_scene) ui_dock_show(&editor->dock, EDITOR_PANE_EXPORT);
+#endif
         if (editor->shortcut == KEY_TAB && has_scene) editor_scene_tabs_step(editor, shift ? -1 : 1);
         if (editor->shortcut == KEY_B && has_scene) editor_game_lib_build(editor);
         if (editor->shortcut == KEY_Q) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
@@ -908,6 +933,7 @@ static void parts_build(EDITOR* editor) {
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);
         editor_game_lib_update(editor);
+        panel_export_update(editor);
         editor_new_project_build(editor);
         editor_text_editor_question_build(editor);
         editor_scene_io_build(editor);

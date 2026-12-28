@@ -23,6 +23,7 @@
 #include "editor_theme.h"
 #include "panel_asset_browser.h"
 #include "panel_asset_inspector.h"
+#include "panel_export.h"
 #include "panel_help.h"
 #include "panel_inspector.h"
 #include "panel_profiler.h"
@@ -46,6 +47,7 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_VIEWPORT,  // not inside a game, which shows its own view
     EDITOR_PANE_ASSETS,
     EDITOR_PANE_HELP,
+    EDITOR_PANE_EXPORT,
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
@@ -128,6 +130,7 @@ struct EDITOR {
     PANEL_ASSET_INSPECTOR_STATE asset_inspector;
     PANEL_VIEWPORT_STATE viewport;
     PANEL_HELP_STATE help;
+    PANEL_EXPORT_STATE export_panel;
     EDITOR_GIZMO gizmo;
 };
 

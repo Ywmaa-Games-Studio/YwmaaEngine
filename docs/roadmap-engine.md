@@ -5,7 +5,7 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
 1. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines); steps 1 and 3 when something needs them
-2. [Export](roadmap-editor.md) (step 8 of the editor); [Assets](roadmap-assets.md) step 5 (`.ypak`) is done
+2. [Export](roadmap-editor.md) (step 8 of the editor): **done** alongside [Assets](roadmap-assets.md) step 5 (`.ypak`)
 3. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots. Networking step 7 (snapshots of the world, the same result everywhere) can come earlier, also for [time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings)
 
 Done: [Gem Run](../games/gem_run/README.md), a small, complete game made in the editor ([how it went](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)), and [what it was missing](editor-history.md#what-the-first-game-was-missing-2026-12-28).

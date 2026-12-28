@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/asset_cooked.h"
 #include "core/uuid.h"
 #include "defines.h"
 #include "io/vfs.h"
@@ -41,6 +42,51 @@
 #define PROJECT_FILE_NAME "project.yproj"
 #define PROJECT_NAME_MAX 128
 
+typedef enum E_EXPORT_TARGET {
+    EXPORT_TARGET_LINUX = 0,
+    EXPORT_TARGET_WINDOWS,
+    EXPORT_TARGET_WEB,
+    EXPORT_TARGET_ANDROID,
+    EXPORT_TARGET_QUEST,
+    EXPORT_TARGET_COUNT
+} E_EXPORT_TARGET;
+
+typedef enum E_EXPORT_AOT_MODE {
+    EXPORT_AOT_AUTO = 0,
+    EXPORT_AOT_ON,
+    EXPORT_AOT_OFF
+} E_EXPORT_AOT_MODE;
+
+typedef struct PROJECT_EXPORT_PRESET {
+    /** @brief True when [export.<target>] exists in project.yproj or was enabled/edited. */
+    b8 enabled;
+    /** @brief Target output file or bundle directory. Empty: default under .ywmaa/export/<target>/. */
+    char output_path[VFS_PATH_MAX];
+    /** @brief Default true: omit raw source models/images from game.ypak. */
+    b8 cooked_only;
+    /** @brief Default true: LZ4-compress .ypak entries when smaller. */
+    b8 compress_pak;
+    /** @brief Default false: embed editor_lib when building with Tier 2 zig. */
+    b8 embed_editor;
+    /** @brief Default EXPORT_AOT_AUTO. */
+    E_EXPORT_AOT_MODE aot_on_export;
+    /** @brief Android/Quest applicationId / package name. Empty: derived from project name. */
+    char package_name[128];
+    /** @brief Display label for Android/Quest/Web. Empty: project name. */
+    char app_label[128];
+    /** @brief Android/Quest versionCode (0 = default 1). */
+    u32 version_code;
+    /** @brief Android/Quest versionName. Empty: default "1.0.0". */
+    char version_name[32];
+    /** @brief Optional launcher icon asset (res://... PNG). */
+    ASSET_ID icon;
+    char icon_path[VFS_PATH_MAX];
+    /** @brief Android/Quest: keep original uncompressed images alongside ASTC textures. */
+    b8 keep_original_images;
+    /** @brief Optional signing key file path for Android/Quest APK v2 signing. */
+    char keystore_path[VFS_PATH_MAX];
+} PROJECT_EXPORT_PRESET;
+
 typedef struct PROJECT {
     /** @brief Where it is: the folder without a slash at its end, and project.yproj in it. */
     char folder[VFS_PATH_MAX];
@@ -63,6 +109,8 @@ typedef struct PROJECT {
     /** @brief 0: the engine's default, for both. */
     u32 physics_steps_per_second;
     u32 physics_max_bodies;
+    /** @brief Per-target export presets stored in [export.<target>]. */
+    PROJECT_EXPORT_PRESET exports[EXPORT_TARGET_COUNT];
 } PROJECT;
 
 /**
@@ -72,11 +120,20 @@ typedef struct PROJECT {
  */
 YAPI b8 project_load(const char* path, PROJECT* out_project);
 
-/**
- * @brief Writes a project's values. Everything else in the file stays, also what was changed there since it was loaded.
- * @returns False, with an error in the log, if it can't be written, or the file that is there can't be read.
- */
+/** @brief Parses a project.yproj already in memory (e.g. embedded inside game.ypak). */
+YAPI b8 project_load_memory(const char* text, u64 size, const char* virtual_folder, PROJECT* out_project);
+
+/** @brief Peeks and parses "project.yproj" directly from a `.ypak` archive. */
+YAPI b8 project_load_from_pak(const char* pak_path, PROJECT* out_project);
+
+/** @brief Writes a project's values. Everything else in the file stays, also what was changed there since it was loaded. */
 YAPI b8 project_save(const PROJECT* project);
+
+YAPI const char* export_target_name(E_EXPORT_TARGET target);
+YAPI b8 export_target_from_name(const char* name, E_EXPORT_TARGET* out_target);
+YAPI E_ASSET_TARGET export_target_asset_target(E_EXPORT_TARGET target);
+YAPI void project_export_preset_defaults(PROJECT_EXPORT_PRESET* out_preset);
+YAPI void project_export_default_package_name(const PROJECT* project, char out_pkg[128]);
 
 /**
  * @brief Makes a project with an empty scene. Files that are in the folder already stay as they are.

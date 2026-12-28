@@ -1322,3 +1322,88 @@ b8 vfs_pak_peek_manifest_file(const char* pak_path, const char* scene_path, LEVE
     free(strings);
     return found;
 }
+
+b8 vfs_pak_peek_file(const char* pak_path, const char* rel_path, void** out_bytes, u64* out_size) {
+    if (out_bytes) *out_bytes = 0;
+    if (out_size) *out_size = 0;
+    if (!pak_path || !pak_path[0] || !rel_path || !rel_path[0] || !out_bytes) return false;
+    FILE* f = fopen(pak_path, "rb");
+    if (!f) return false;
+    const u64 file_size = stdio_file_size(f);
+    YPAK_HEADER h;
+    b8 ok = file_size >= sizeof(h) && stdio_seek(f, 0) && fread(&h, 1, sizeof(h), f) == sizeof(h) && header_validate(&h, file_size) && h.entry_count > 0;
+    YPAK_ENTRY* entries = 0;
+    char* strings = 0;
+    if (ok) {
+        entries = malloc(sizeof(YPAK_ENTRY) * h.entry_count);
+        strings = malloc(h.strings_size);
+        ok = entries && strings &&
+             stdio_seek(f, h.entries_offset) && fread(entries, sizeof(YPAK_ENTRY), h.entry_count, f) == h.entry_count &&
+             stdio_seek(f, h.strings_offset) && fread(strings, 1, h.strings_size, f) == h.strings_size &&
+             strings[h.strings_size - 1] == 0;
+    }
+
+    const YPAK_ENTRY* found = 0;
+    if (ok) {
+        u32 lo = 0;
+        u32 hi = h.entry_count;
+        while (lo < hi) {
+            const u32 mid = lo + (hi - lo) / 2u;
+            if (entries[mid].path_offset >= h.strings_size) {
+                ok = false;
+                break;
+            }
+            const int cmp = strcmp(strings + entries[mid].path_offset, rel_path);
+            if (cmp == 0) {
+                found = &entries[mid];
+                break;
+            }
+            if (cmp < 0) lo = mid + 1u;
+            else hi = mid;
+        }
+    }
+
+    u8* out_buf = 0;
+    u64 uncompressed_size = 0;
+    if (ok && found) {
+        uncompressed_size = found->uncompressed_size;
+        if (found->data_offset > file_size || found->stored_size > file_size - found->data_offset) {
+            ok = false;
+        } else {
+            out_buf = malloc((size_t)(uncompressed_size + 1u));
+            if (!out_buf) {
+                ok = false;
+            } else if (found->compression == YPAK_COMPRESS_NONE) {
+                ok = (found->stored_size == uncompressed_size) &&
+                     stdio_seek(f, found->data_offset) &&
+                     (uncompressed_size == 0 || fread(out_buf, 1, (size_t)uncompressed_size, f) == uncompressed_size);
+            } else if (found->compression == YPAK_COMPRESS_LZ4) {
+                u8* comp = found->stored_size ? malloc((size_t)found->stored_size) : 0;
+                ok = (!found->stored_size || comp != 0) &&
+                     stdio_seek(f, found->data_offset) &&
+                     (found->stored_size == 0 || fread(comp, 1, (size_t)found->stored_size, f) == found->stored_size) &&
+                     ypak_lz4_decompress(comp, found->stored_size, out_buf, uncompressed_size);
+                free(comp);
+            } else {
+                ok = false;
+            }
+            if (ok && found->crc32 != 0 && ypak_crc32(out_buf, uncompressed_size) != found->crc32) {
+                ok = false;
+            }
+            if (ok) out_buf[uncompressed_size] = 0;
+        }
+    } else {
+        ok = false;
+    }
+
+    fclose(f);
+    free(entries);
+    free(strings);
+    if (!ok) {
+        free(out_buf);
+        return false;
+    }
+    *out_bytes = out_buf;
+    if (out_size) *out_size = uncompressed_size;
+    return true;
+}

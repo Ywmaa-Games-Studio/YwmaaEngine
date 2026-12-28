@@ -54,11 +54,17 @@ static ASSET_ID resolve_material_ref(ASSET_REGISTRY* registry, const char* ref, 
     if (is_shader) {
         snprintf(path, sizeof(path), "res://shaders/%s%s", ref, ends_with(ref, ".shadercfg") ? "" : ".shadercfg");
         if (asset_registry_find(registry, path, "", &info)) return info.id;
+        snprintf(path, sizeof(path), "engine://shaders/%s%s", ref, ends_with(ref, ".shadercfg") ? "" : ".shadercfg");
+        if (asset_registry_find(registry, path, "", &info)) return info.id;
         return ASSET_ID_NONE;
     }
     static const char* const tex_exts[] = {".tga", ".png", ".jpg", ".bmp"};
     for (u32 i = 0; i < 4; ++i) {
         snprintf(path, sizeof(path), "res://textures/%s%s", ref, ends_with(ref, tex_exts[i]) ? "" : tex_exts[i]);
+        if (asset_registry_find(registry, path, "", &info)) return info.id;
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        snprintf(path, sizeof(path), "engine://textures/%s%s", ref, ends_with(ref, tex_exts[i]) ? "" : tex_exts[i]);
         if (asset_registry_find(registry, path, "", &info)) return info.id;
     }
     return ASSET_ID_NONE;
@@ -179,7 +185,8 @@ b8 asset_dependencies_collect_direct(ASSET_REGISTRY* registry, ASSET_ID id, E_AS
         if (scene) {
             if (ytext_has_box_mesh(scene)) {
                 ASSET_INFO cobble;
-                if (asset_registry_find(registry, "res://materials/cobblestone.y_material", "", &cobble)) {
+                if (asset_registry_find(registry, "res://materials/cobblestone.y_material", "", &cobble) ||
+                    asset_registry_find(registry, "engine://materials/cobblestone.y_material", "", &cobble)) {
                     id_list_add_unique(out_ids, cobble.id);
                 }
             }

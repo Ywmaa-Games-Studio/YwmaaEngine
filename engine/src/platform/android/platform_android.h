@@ -53,4 +53,10 @@ void platform_android_dialogs_resume(void);
 /** @brief Reads the screen's scale and safe area again. When the window changed. */
 void platform_android_display_update(void);
 
+/**
+ * @brief Extracts `assets/game.ypak` from the APK into internal storage (`game.ypak`) if present.
+ *        Returns false if `assets/game.ypak` does not exist or could not be extracted.
+ */
+YAPI b8 platform_android_extract_game_pak(void);
+
 #endif // defined(YPLATFORM_ANDROID)

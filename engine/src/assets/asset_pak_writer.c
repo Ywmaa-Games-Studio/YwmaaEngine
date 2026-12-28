@@ -181,6 +181,11 @@ static void scan_fnt_textures(const char* fnt_path, ASSET_REGISTRY* registry, AS
                     ASSET_INFO info;
                     if (asset_registry_find(registry, tex_path, "", &info)) {
                         id_push_unique(extra_tex_ids, info.id);
+                    } else {
+                        snprintf(tex_path, sizeof(tex_path), "engine://textures/%s", name);
+                        if (asset_registry_find(registry, tex_path, "", &info)) {
+                            id_push_unique(extra_tex_ids, info.id);
+                        }
                     }
                 }
             }
@@ -388,6 +393,23 @@ b8 asset_pak_write_from_registry(ASSET_REGISTRY* registry, const ASSET_PAK_CONFI
             ASSET_INFO info;
             if (asset_registry_find(registry, default_textures[i], "", &info)) id_push_unique(&baseline_ids, info.id);
         }
+        if (vfs_mount_has_folder("engine") && !vfs_mounts_same("res", "engine")) {
+            collect_folder_recursive("engine://shaders", true, &items, registry, &baseline_ids);
+            collect_folder_recursive("engine://fonts", true, &items, registry, &baseline_ids);
+            collect_folder_recursive("engine://languages", true, &items, registry, &baseline_ids);
+            static const char* const engine_default_textures[] = {"engine://textures/default.png", "engine://textures/defaultwhite.jpg"};
+            for (u32 i = 0; i < 2; ++i) {
+                ASSET_INFO info;
+                if (asset_registry_find(registry, engine_default_textures[i], "", &info)) id_push_unique(&baseline_ids, info.id);
+            }
+        }
+    }
+
+    if (config->project_file_path && config->project_file_path[0] && filesystem_exists(config->project_file_path)) {
+        u64 proj_size = 0;
+        u8* proj_bytes = filesystem_read_file(config->project_file_path, &proj_size);
+        if (proj_bytes && proj_size) items_add_memory(&items, "project.yproj", proj_bytes, proj_size);
+        else yfree(proj_bytes);
     }
 
     // Cook reachable models & textures for the requested target.
@@ -724,6 +746,9 @@ b8 asset_pak_write_from_registry(ASSET_REGISTRY* registry, const ASSET_PAK_CONFI
 b8 asset_pak_write(const ASSET_PAK_CONFIG* config, ASSET_PAK_RESULT* out_result) {
     if (!config || !config->assets_folder || !config->cooked_folder || !config->output_path) return false;
     if (!vfs_mount("res", config->assets_folder, false) || !vfs_mount(ASSET_COOKED_MOUNT, config->cooked_folder, false)) return false;
+    if (config->engine_assets_folder && config->engine_assets_folder[0] && filesystem_exists(config->engine_assets_folder)) {
+        vfs_mount("engine", config->engine_assets_folder, true);
+    }
 
     ASSET_REGISTRY* registry = asset_registry_create();
     asset_registry_target_set(registry, config->target);

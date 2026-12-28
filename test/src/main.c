@@ -96,6 +96,8 @@
 #include "resources/image_png_tests.h"
 #include "resources/text_model_tests.h"
 #include "resources/material_tests.h"
+#include "tools/apk_sign_tests.h"
+#include "tools/project_export_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -215,6 +217,8 @@ int main(int argument_count, char** arguments) {
     test_manager_group(image_png_register_tests);
     test_manager_group(text_model_register_tests);
     test_manager_group(material_register_tests);
+    test_manager_group(apk_sign_register_tests);
+    test_manager_group(project_export_register_tests);
 
 
     PRINT_DEBUG("Starting tests...");

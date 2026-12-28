@@ -49,6 +49,8 @@ pub fn build(b: *std.Build) !void {
     if (is_web) {
         std.debug.print("Building for the web...\n", .{});
     }
+    // Web only: build standalone export template (template/src/) instead of testbed.
+    const is_template = b.option(bool, "template", "Web: build standalone export template instead of testbed") orelse false;
     // Android is built for one ABI at a time, e.g. -Dtarget=aarch64-linux-android
     const is_android = target.result.abi.isAndroid();
     // Android only: an APK for standalone VR headsets (Meta Quest, ...) which always runs in OpenXR.
@@ -312,7 +314,7 @@ pub fn build(b: *std.Build) !void {
             .root_module = b.createModule(.{
                 .target = b.resolveTargetQuery(web_target),
                 .optimize = optimize,
-                .root_source_file = b.path("testbed/src/main.zig"),
+                .root_source_file = b.path(if (is_template) "template/src/main.zig" else "testbed/src/main.zig"),
                 .link_libc = true,
                 .sanitize_c = .off, // disable UBSan for emscripten
             }),
@@ -430,7 +432,10 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.addOptions("build_options", build_options);
     }
 
-    if (is_web) {
+    if (is_web and is_template) {
+        libengine.root_module.addIncludePath(b.path("template/src"));
+        libengine.root_module.addCSourceFile(.{ .file = b.path("template/src/runner.c"), .flags = testbed_flags.items });
+    } else if (is_web) {
         libengine.root_module.addIncludePath(.{ .cwd_relative = "testbed/src" });
     } else {
         exe.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
@@ -444,7 +449,7 @@ pub fn build(b: *std.Build) !void {
         exe.root_module.linkSystemLibrary("log", .{});
     }
     // Search for all C files in `src` and add them
-    {
+    if (!(is_web and is_template)) {
         var dir = try std.Io.Dir.cwd().openDir(io, "testbed/src", .{ .iterate = true });
 
         var walker = try dir.walk(b.allocator);
@@ -509,7 +514,7 @@ pub fn build(b: *std.Build) !void {
             .pic = true,
         }),
     });
-    {
+    if (!(is_web and is_template)) {
         const module = if (editor_lib) |library| library.root_module else libengine.root_module;
         module.addIncludePath(b.path("editor_lib/src"));
         module.addIncludePath(b.path("engine/src"));
@@ -573,7 +578,7 @@ pub fn build(b: *std.Build) !void {
         testbed_lib.root_module.addRPathSpecial("$ORIGIN");
         testbed_lib.root_module.addRPathSpecial("$ORIGIN/../lib");
     }
-    {
+    if (!(is_web and is_template)) {
         var dir = try std.Io.Dir.cwd().openDir(io, "testbed_lib/src", .{ .iterate = true });
 
         var walker = try dir.walk(b.allocator);
@@ -804,6 +809,68 @@ pub fn build(b: *std.Build) !void {
             if (imgui_ui_plugin) |plugin| apk.addArtifact(plugin);
             if (physics_plugin) |plugin| apk.addArtifact(plugin);
             apk.addArtifact(testbed_lib);
+
+            // Standalone Export Template APK (`zig build export-template -Dtarget=aarch64-linux-android [-Dopenxr=true] [-Druntime-importers=false]`).
+            const tpl_step = b.step("export-template", "Build standalone export template APK (no testbed assets)");
+            const tpl_lib = b.addLibrary(.{
+                .name = "ywmaa_template",
+                .linkage = .dynamic,
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("template/src/main.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                }),
+            });
+            tpl_lib.root_module.addOptions("build_options", build_options);
+            tpl_lib.root_module.addIncludePath(b.path("engine/src"));
+            tpl_lib.root_module.addIncludePath(b.path("template/src"));
+            if (ui_ywmaa) tpl_lib.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+            tpl_lib.root_module.addCSourceFile(.{ .file = b.path("template/src/runner.c"), .flags = testbed_flags.items });
+            tpl_lib.root_module.linkLibrary(libengine);
+            if (ywmaa_ui_plugin) |plugin| tpl_lib.root_module.linkLibrary(plugin);
+            if (native_app_glue_dir) |glue_dir| {
+                tpl_lib.root_module.addCSourceFile(.{ .file = glue_dir.path(b, "android_native_app_glue.c") });
+                tpl_lib.root_module.addSystemIncludePath(glue_dir);
+                tpl_lib.root_module.linkSystemLibrary("android", .{});
+                tpl_lib.root_module.linkSystemLibrary("log", .{});
+            }
+            const tpl_sdk = android.Sdk.create(b, .{});
+            const tpl_apk = tpl_sdk.createApk(.{
+                .name = if (openxr) "ywmaa-template-quest" else "ywmaa-template-android",
+                .api_level = .android15,
+                .build_tools_version = "35.0.0",
+                .ndk_version = "28.0.13004108",
+            });
+            tpl_apk.setKeyStore(tpl_sdk.createKeyStore(.example));
+            tpl_apk.setAndroidManifest(b.path(if (openxr) "android/AndroidManifest.template.openxr.xml" else "android/AndroidManifest.template.xml"));
+            if (openxr) {
+                switch (target.result.cpu.arch) {
+                    .aarch64 => tpl_apk.addLibraryFile(.arm64_v8a, b.path("engine/thirdparty/openxr/android/arm64-v8a/libopenxr_loader.so")),
+                    .arm => tpl_apk.addLibraryFile(.armeabi_v7a, b.path("engine/thirdparty/openxr/android/armeabi-v7a/libopenxr_loader.so")),
+                    .x86_64 => tpl_apk.addLibraryFile(.x86_64, b.path("engine/thirdparty/openxr/android/x86_64/libopenxr_loader.so")),
+                    else => {},
+                }
+            }
+            tpl_apk.addResourceDirectory(b.path("android/res"));
+            tpl_apk.addJavaSourceFile(.{ .file = b.path("android/src/TextInput.java") });
+            tpl_apk.addJavaSourceFile(.{ .file = b.path("android/src/Vibration.java") });
+            tpl_apk.addJavaSourceFile(.{ .file = b.path("android/src/Gamepads.java") });
+            tpl_apk.addJavaSourceFile(.{ .file = b.path("android/src/FileDialogs.java") });
+            tpl_apk.addArtifact(tpl_lib);
+            tpl_apk.addArtifact(vulkan_plugin);
+            tpl_apk.addArtifact(webgpu_plugin);
+            if (ywmaa_ui_plugin) |plugin| tpl_apk.addArtifact(plugin);
+            if (physics_plugin) |plugin| tpl_apk.addArtifact(plugin);
+            const tpl_variant = if (openxr)
+                (if (runtime_importers) "quest-importers" else "quest")
+            else
+                (if (runtime_importers) "android-importers" else "android");
+            const tpl_apk_name = if (openxr) "ywmaa-template-quest.apk" else "ywmaa-template-android.apk";
+            const tpl_apk_installed = tpl_apk.addInstallApk();
+            const install_tpl_apk = b.addInstallFileWithDir(tpl_apk_installed.source, .prefix, b.fmt("templates/{s}/{s}", .{ tpl_variant, tpl_apk_name }));
+            install_tpl_apk.step.dependOn(&tpl_apk_installed.step);
+            tpl_step.dependOn(&install_tpl_apk.step);
         } else {
             b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
             b.installArtifact(libengine); //use this when the engine is compiled as a shared library
@@ -852,6 +919,60 @@ pub fn build(b: *std.Build) !void {
                 run_editor.addPassthruArgs();
                 b.step("editor", "Run the editor, with this folder's project or another one (-- <folder>)").dependOn(&run_editor.step);
             };
+
+            // Standalone Desktop Export Template (`zig build export-template [-Druntime-importers=false] [-Dtarget=x86_64-windows]`).
+            {
+                const tpl_step = b.step("export-template", "Build standalone export template bundle in zig-out/templates/");
+                const is_win = target.result.os.tag == .windows;
+                const tpl_os = if (is_win) "windows" else if (target.result.os.tag == .macos) "macos" else "linux";
+                const tpl_variant = if (runtime_importers) b.fmt("{s}-importers", .{tpl_os}) else tpl_os;
+                const tpl_dir = b.fmt("templates/{s}", .{tpl_variant});
+                const tpl_lib_dir = if (is_win) tpl_dir else b.fmt("{s}/lib", .{tpl_dir});
+                const tpl_name = if (is_win) "ywmaa-template-windows" else if (target.result.os.tag == .macos) "ywmaa-template-macos" else "ywmaa-template-linux";
+
+                const tpl_exe = b.addExecutable(.{
+                    .name = tpl_name,
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("template/src/main.zig"),
+                        .target = target,
+                        .optimize = optimize,
+                    }),
+                });
+                tpl_exe.root_module.addOptions("build_options", build_options);
+                tpl_exe.root_module.addIncludePath(b.path("engine/src"));
+                tpl_exe.root_module.addIncludePath(b.path("template/src"));
+                if (ui_ywmaa) tpl_exe.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+                tpl_exe.root_module.addCSourceFile(.{ .file = b.path("template/src/runner.c"), .flags = testbed_flags.items });
+                tpl_exe.root_module.linkLibrary(libengine);
+                if (ywmaa_ui_plugin) |plugin| tpl_exe.root_module.linkLibrary(plugin);
+                tpl_exe.root_module.addRPathSpecial("$ORIGIN/lib");
+                tpl_exe.root_module.addRPathSpecial("$ORIGIN");
+
+                const install_tpl_exe = b.addInstallArtifact(tpl_exe, .{ .dest_dir = .{ .override = .{ .custom = tpl_dir } } });
+                tpl_step.dependOn(&install_tpl_exe.step);
+                for ([_]?*std.Build.Step.Compile{ libengine, vulkan_plugin, webgpu_plugin, ywmaa_ui_plugin, physics_plugin }) |maybe_lib| {
+                    const lib = maybe_lib orelse continue;
+                    const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = tpl_lib_dir } } });
+                    tpl_step.dependOn(&inst.step);
+                }
+                if (target.result.os.tag == .windows) {
+                    const inst_wgpu = b.addInstallDirectory(.{
+                        .source_dir = lib_file,
+                        .install_dir = .prefix,
+                        .install_subdir = tpl_lib_dir,
+                        .include_extensions = &.{".dll"},
+                    });
+                    tpl_step.dependOn(&inst_wgpu.step);
+                } else if (target.result.os.tag == .linux) {
+                    const inst_wgpu = b.addInstallDirectory(.{
+                        .source_dir = lib_file,
+                        .install_dir = .prefix,
+                        .install_subdir = tpl_lib_dir,
+                        .include_extensions = &.{".so"},
+                    });
+                    tpl_step.dependOn(&inst_wgpu.step);
+                }
+            }
         }
     }
 
@@ -991,11 +1112,13 @@ pub fn build(b: *std.Build) !void {
         emcc.setEnvironmentVariable("EMSDK", emsdk_dir);
         emcc.setEnvironmentVariable("EMSCRIPTEN_SYSROOT", emsdk_sysroot);
 
-        emcc.addArg("--preload-file");
-        const web_assets = b.addWriteFiles();
-        _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
-        _ = web_assets.addCopyDirectory(try addAppAssets(b, io, asset_tool, "web", runtime_importers, null), "", .{});
-        emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
+        if (!is_template) {
+            emcc.addArg("--preload-file");
+            const web_assets = b.addWriteFiles();
+            _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
+            _ = web_assets.addCopyDirectory(try addAppAssets(b, io, asset_tool, "web", runtime_importers, null), "", .{});
+            emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
+        }
 
         if (ui_ywmaa) {
             // The HTML UI backend's DOM side (UISystem.md, section 6); runs inside the module.
@@ -1021,9 +1144,29 @@ pub fn build(b: *std.Build) !void {
         emcc.step.dependOn(&mkdir_web.step);
 
         // Copy HTML template
-        const copy_html = b.addSystemCommand(&.{ "cp", "web/index.html", "zig-out/web/index.html" });
+        const copy_html = b.addSystemCommand(&.{ "cp", if (is_template) "web/template_index.html" else "web/index.html", "zig-out/web/index.html" });
         copy_html.step.dependOn(&mkdir_web.step);
         b.getInstallStep().dependOn(&copy_html.step);
+
+        if (is_template) {
+            const tpl_step = b.step("export-template", "Build standalone web export template zip in zig-out/templates/");
+            const zip_tool = b.addExecutable(.{
+                .name = "zip_tool",
+                .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
+            });
+            zip_tool.root_module.addCSourceFile(.{ .file = b.path("engine/tools/zip_tool.c") });
+            const tpl_variant = if (runtime_importers) "web-importers" else "web";
+            const out_zip = b.fmt("zig-out/templates/{s}/ywmaa-template-web.zip", .{tpl_variant});
+            const mkdir_tpl = b.addSystemCommand(&.{ "mkdir", "-p", b.fmt("zig-out/templates/{s}", .{tpl_variant}) });
+            const run_zip = b.addRunArtifact(zip_tool);
+            run_zip.setCwd(b.path("."));
+            run_zip.addArgs(&.{ out_zip, "zig-out/web/index.html=index.html", "zig-out/web/app.js=app.js", "zig-out/web/app.wasm=app.wasm" });
+            run_zip.step.dependOn(&mkdir_tpl.step);
+            run_zip.step.dependOn(&emcc.step);
+            run_zip.step.dependOn(&copy_html.step);
+            run_zip.has_side_effects = true;
+            tpl_step.dependOn(&run_zip.step);
+        }
     }
 
     if (android_apk) |apk| {
@@ -1434,7 +1577,7 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
 fn isImporterFile(path: []const u8, is_web: bool) bool {
     if (std.mem.startsWith(u8, path, "assets/importers/") or std.mem.startsWith(u8, path, "assets/asset_cook_")) return true;
     if (std.mem.eql(u8, path, "resources/image_decode.c")) return !is_web;
-    for ([_][]const u8{ "assets/asset_cooker.c", "assets/asset_doc.c", "assets/asset_model.c", "assets/asset_pak_writer.c", "assets/asset_pak_project.c", "resources/cgltf.c", "resources/texture_compress.c" }) |name| {
+    for ([_][]const u8{ "assets/asset_cooker.c", "assets/asset_doc.c", "assets/asset_model.c", "assets/asset_pak_writer.c", "assets/asset_pak_project.c", "tools/apk_sign.c", "tools/project_export.c", "resources/cgltf.c", "resources/texture_compress.c" }) |name| {
         if (std.mem.eql(u8, path, name)) return true;
     }
     return false;

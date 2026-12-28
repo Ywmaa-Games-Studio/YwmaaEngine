@@ -14,6 +14,10 @@ typedef struct ASSET_PAK_CONFIG {
     const char* assets_folder;
     const char* cooked_folder;
     const char* output_path;
+    /** @brief Optional engine assets folder mounted read-only as engine:// when packing external projects. */
+    const char* engine_assets_folder;
+    /** @brief Optional project.yproj file path to embed at the root of the archive as "project.yproj". */
+    const char* project_file_path;
     E_ASSET_TARGET target;
     /** @brief Optional list of root scenes (e.g. "res://scenes/tests/test_scene.y_scene"). NULL/0 packs all scenes. */
     const char* const* scene_paths;

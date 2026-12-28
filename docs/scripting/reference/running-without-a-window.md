@@ -43,6 +43,9 @@ typedef struct GAME_RUN {
     GAME game;
     const GAME_LIB* library;
     SCENE_SURROUNDINGS surroundings;  // of game.scene
+    LINEAR_ALLOCATOR level_arena;
+    b8 has_level_arena;
+    LEVEL_MEMORY_MANIFEST level_manifest;
 } GAME_RUN;
 ```
 

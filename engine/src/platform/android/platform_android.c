@@ -129,6 +129,52 @@ void platform_android_set_app(void* app) {
     }
 }
 
+b8 platform_android_extract_game_pak(void) {
+    if (!android_app_ptr || !android_app_ptr->activity || !android_app_ptr->activity->assetManager) return false;
+    AAsset* asset = AAssetManager_open(android_app_ptr->activity->assetManager, "game.ypak", AASSET_MODE_STREAMING);
+    if (!asset) return false;
+    const off64_t expected_len = AAsset_getLength64(asset);
+    u8 apk_head[128] = {0};
+    const i32 head_read = AAsset_read(asset, apk_head, sizeof(apk_head));
+
+    FILE* existing = fopen("game.ypak", "rb");
+    if (existing) {
+        fseeko(existing, 0, SEEK_END);
+        const off_t cur_len = ftello(existing);
+        u8 cur_head[128] = {0};
+        fseeko(existing, 0, SEEK_SET);
+        const size_t cur_read = fread(cur_head, 1, sizeof(cur_head), existing);
+        fclose(existing);
+        if (cur_len == (off_t)expected_len && head_read > 0 && cur_read == (size_t)head_read && memcmp(cur_head, apk_head, (size_t)head_read) == 0) {
+            AAsset_close(asset);
+            return true;
+        }
+    }
+
+    FILE* out = fopen("game.ypak", "wb");
+    if (!out) {
+        AAsset_close(asset);
+        return false;
+    }
+    b8 ok = (head_read <= 0) || (fwrite(apk_head, 1, (size_t)head_read, out) == (size_t)head_read);
+    const size_t buf_sz = 1024u * 1024u;
+    void* buf = malloc(buf_sz);
+    if (!buf) ok = false;
+    while (ok) {
+        const i32 n = AAsset_read(asset, buf, buf_sz);
+        if (n < 0) {
+            ok = false;
+            break;
+        }
+        if (n == 0) break;
+        if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) ok = false;
+    }
+    free(buf);
+    fclose(out);
+    AAsset_close(asset);
+    return ok;
+}
+
 void platform_android_jni_get(void** out_vm, void** out_activity) {
     *out_vm = android_app_ptr ? android_app_ptr->activity->vm : 0;
     *out_activity = android_app_ptr ? android_app_ptr->activity->clazz : 0;
@@ -973,6 +1019,11 @@ cleanup:
 // Copies the APK's assets into internal storage once per build, so the rest of the engine
 // can keep using plain file IO (including writing cached files next to the assets).
 static b8 extract_assets(AAssetManager* asset_manager) {
+    const char* pak = engine_pak_get();
+    if (pak && pak[0]) {
+        PRINT_INFO("Booting from archive '%s'; skipping loose asset extraction.", pak);
+        return true;
+    }
     AAsset* manifest_asset = AAssetManager_open(asset_manager, ASSET_MANIFEST_NAME, AASSET_MODE_BUFFER);
     if (!manifest_asset) {
         PRINT_ERROR("'%s' is missing from the APK.", ASSET_MANIFEST_NAME);

@@ -3,12 +3,67 @@
 #include "core/logger.h"
 #include "core/ytext.h"
 #include "io/filesystem.h"
+#include "io/vfs_pak.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define PROJECT_EXTENSION ".yproj"
 #define NEW_SCENE_PATH "scenes/main.y_scene"
+
+static const char* const s_export_target_names[EXPORT_TARGET_COUNT] = {"linux", "windows", "web", "android", "quest"};
+static const char* const s_aot_mode_names[3] = {"auto", "on", "off"};
+
+const char* export_target_name(E_EXPORT_TARGET target) {
+    return (target >= 0 && target < EXPORT_TARGET_COUNT) ? s_export_target_names[target] : "linux";
+}
+
+b8 export_target_from_name(const char* name, E_EXPORT_TARGET* out_target) {
+    if (!name || !name[0]) return false;
+    for (u32 i = 0; i < EXPORT_TARGET_COUNT; ++i) {
+        if (strcmp(name, s_export_target_names[i]) == 0) {
+            if (out_target) *out_target = (E_EXPORT_TARGET)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+E_ASSET_TARGET export_target_asset_target(E_EXPORT_TARGET target) {
+    switch (target) {
+        case EXPORT_TARGET_WEB: return ASSET_TARGET_WEB;
+        case EXPORT_TARGET_ANDROID: return ASSET_TARGET_ANDROID;
+        case EXPORT_TARGET_QUEST: return ASSET_TARGET_QUEST;
+        default: return ASSET_TARGET_PC;
+    }
+}
+
+void project_export_preset_defaults(PROJECT_EXPORT_PRESET* out_preset) {
+    if (!out_preset) return;
+    memset(out_preset, 0, sizeof(*out_preset));
+    out_preset->cooked_only = true;
+    out_preset->compress_pak = true;
+    out_preset->embed_editor = false;
+    out_preset->aot_on_export = EXPORT_AOT_AUTO;
+    out_preset->keep_original_images = false;
+}
+
+void project_export_default_package_name(const PROJECT* project, char out_pkg[128]) {
+    char slug[96];
+    u32 len = 0;
+    const char* name = (project && project->name[0]) ? project->name : "game";
+    for (const char* c = name; *c && len + 1 < sizeof(slug); ++c) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9')) {
+            slug[len++] = (char)tolower((unsigned char)*c);
+        }
+    }
+    slug[len] = 0;
+    if (!len) snprintf(slug, sizeof(slug), "game");
+    if (slug[0] >= '0' && slug[0] <= '9') snprintf(out_pkg, 128, "com.ywmaa.g%s", slug);
+    else snprintf(out_pkg, 128, "com.ywmaa.%s", slug);
+}
 
 static b8 text_copy(char* out, u64 size, const char* text) {
     const u64 length = strlen(text);
@@ -78,6 +133,68 @@ static u32 count_read(const YTEXT_TABLE* table, const char* key, i64 most) {
     return count < 0 || count > most ? 0 : (u32)count;
 }
 
+static b8 project_parse_ytext(YTEXT* text, PROJECT* project) {
+    const YTEXT_TABLE* root = ytext_root(text);
+    project->id = ytext_get_id(root, "id");
+    if (!asset_id_is_valid(project->id)) {
+        PRINT_ERROR("'%s' has no valid ID.", project->path);
+        return false;
+    }
+    value_read(project->name, sizeof(project->name), root, "name", "Unnamed");
+
+    const YTEXT_TABLE* app = section_values(text, "app");
+    value_read(project->renderer, sizeof(project->renderer), app, "renderer", "VULKAN");
+    if (!renderer_is_known(project->renderer)) {
+        PRINT_WARNING("'%s': there is no renderer '%s', so it is Vulkan.", project->path, project->renderer);
+        text_copy(project->renderer, sizeof(project->renderer), "VULKAN");
+    }
+    const YTEXT_VALUE* scene = ytext_get(app, "entry_scene");
+    YTEXT_ASSET asset;
+    if (scene && ytext_value_asset(text, scene, &asset) && text_copy(project->entry_scene_path, sizeof(project->entry_scene_path), asset.path)) {
+        project->entry_scene = asset.id;
+    } else if (scene) {
+        PRINT_WARNING("'%s': entry_scene isn't an asset of [ext_resource].", project->path);
+    }
+
+    project->initial_size_mib = count_read(section_values(text, "memory"), "initial_size_mib", 1024 * 1024);
+    value_read(project->game_lib, sizeof(project->game_lib), section_values(text, "plugins"), "game_lib", "");
+    const YTEXT_TABLE* physics = section_values(text, "physics");
+    project->has_gravity = ytext_get_f32s(physics, "gravity", project->gravity.elements, 3);
+    project->physics_steps_per_second = count_read(physics, "steps_per_second", 1000);
+    project->physics_max_bodies = count_read(physics, "max_bodies", 1000 * 1000);
+
+    for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) {
+        project_export_preset_defaults(&project->exports[t]);
+        char sec_name[64];
+        snprintf(sec_name, sizeof(sec_name), "export.%s", s_export_target_names[t]);
+        YTEXT_SECTION* sec = ytext_section(text, sec_name);
+        if (!sec) continue;
+        PROJECT_EXPORT_PRESET* p = &project->exports[t];
+        const YTEXT_TABLE* tbl = &sec->values;
+        p->enabled = true;
+        value_read(p->output_path, sizeof(p->output_path), tbl, "output_path", "");
+        p->cooked_only = ytext_get_b8(tbl, "cooked_only", true);
+        p->compress_pak = ytext_get_b8(tbl, "compress_pak", true);
+        p->embed_editor = ytext_get_b8(tbl, "embed_editor", false);
+        const char* aot = ytext_get_string(tbl, "aot_on_export", "auto");
+        if (strcmp(aot, "on") == 0) p->aot_on_export = EXPORT_AOT_ON;
+        else if (strcmp(aot, "off") == 0) p->aot_on_export = EXPORT_AOT_OFF;
+        else p->aot_on_export = EXPORT_AOT_AUTO;
+        value_read(p->package_name, sizeof(p->package_name), tbl, "package_name", "");
+        value_read(p->app_label, sizeof(p->app_label), tbl, "app_label", "");
+        p->version_code = count_read(tbl, "version_code", 2000000000);
+        value_read(p->version_name, sizeof(p->version_name), tbl, "version_name", "");
+        p->keep_original_images = ytext_get_b8(tbl, "keep_original_images", false);
+        value_read(p->keystore_path, sizeof(p->keystore_path), tbl, "keystore_path", "");
+        const YTEXT_VALUE* icon_val = ytext_get(tbl, "icon");
+        YTEXT_ASSET icon_asset;
+        if (icon_val && ytext_value_asset(text, icon_val, &icon_asset) && text_copy(p->icon_path, sizeof(p->icon_path), icon_asset.path)) {
+            p->icon = icon_asset.id;
+        }
+    }
+    return true;
+}
+
 b8 project_load(const char* path, PROJECT* out_project) {
     PROJECT project = {0};
     if (!paths_set(&project, path)) {
@@ -90,39 +207,38 @@ b8 project_load(const char* path, PROJECT* out_project) {
     }
     YTEXT* text = ytext_load(project.path, false);
     if (!text) return false;
-
-    const YTEXT_TABLE* root = ytext_root(text);
-    project.id = ytext_get_id(root, "id");
-    if (!asset_id_is_valid(project.id)) {
-        PRINT_ERROR("'%s' has no valid ID.", project.path);
-        ytext_destroy(text);
-        return false;
-    }
-    value_read(project.name, sizeof(project.name), root, "name", "Unnamed");
-
-    const YTEXT_TABLE* app = section_values(text, "app");
-    value_read(project.renderer, sizeof(project.renderer), app, "renderer", "VULKAN");
-    if (!renderer_is_known(project.renderer)) {
-        PRINT_WARNING("'%s': there is no renderer '%s', so it is Vulkan.", project.path, project.renderer);
-        text_copy(project.renderer, sizeof(project.renderer), "VULKAN");
-    }
-    const YTEXT_VALUE* scene = ytext_get(app, "entry_scene");
-    YTEXT_ASSET asset;
-    if (scene && ytext_value_asset(text, scene, &asset) && text_copy(project.entry_scene_path, sizeof(project.entry_scene_path), asset.path)) {
-        project.entry_scene = asset.id;
-    } else if (scene) {
-        PRINT_WARNING("'%s': entry_scene isn't an asset of [ext_resource].", project.path);
-    }
-
-    project.initial_size_mib = count_read(section_values(text, "memory"), "initial_size_mib", 1024 * 1024);
-    value_read(project.game_lib, sizeof(project.game_lib), section_values(text, "plugins"), "game_lib", "");
-    const YTEXT_TABLE* physics = section_values(text, "physics");
-    project.has_gravity = ytext_get_f32s(physics, "gravity", project.gravity.elements, 3);
-    project.physics_steps_per_second = count_read(physics, "steps_per_second", 1000);
-    project.physics_max_bodies = count_read(physics, "max_bodies", 1000 * 1000);
+    const b8 ok = project_parse_ytext(text, &project);
     ytext_destroy(text);
+    if (!ok) return false;
     *out_project = project;
     return true;
+}
+
+b8 project_load_memory(const char* text_buf, u64 size, const char* virtual_folder, PROJECT* out_project) {
+    if (!text_buf || !size || !out_project) return false;
+    PROJECT project = {0};
+    const char* folder = (virtual_folder && virtual_folder[0]) ? virtual_folder : ".";
+    if (!paths_set(&project, folder)) {
+        text_copy(project.folder, sizeof(project.folder), ".");
+        text_copy(project.path, sizeof(project.path), PROJECT_FILE_NAME);
+    }
+    YTEXT* text = ytext_parse(text_buf, size, project.path, false);
+    if (!text) return false;
+    const b8 ok = project_parse_ytext(text, &project);
+    ytext_destroy(text);
+    if (!ok) return false;
+    *out_project = project;
+    return true;
+}
+
+b8 project_load_from_pak(const char* pak_path, PROJECT* out_project) {
+    if (!pak_path || !pak_path[0] || !out_project) return false;
+    void* bytes = 0;
+    u64 size = 0;
+    if (!vfs_pak_peek_file(pak_path, PROJECT_FILE_NAME, &bytes, &size)) return false;
+    const b8 ok = project_load_memory((const char*)bytes, size, ".", out_project);
+    free(bytes);
+    return ok;
 }
 
 //START Saving
@@ -185,7 +301,6 @@ b8 project_save(const PROJECT* project) {
     } else {
         default_remove(text, "app", "entry_scene");
     }
-    unused_assets_remove(text);
 
     count_write(text, "memory", "initial_size_mib", project->initial_size_mib);
     if (project->game_lib[0]) {
@@ -197,6 +312,47 @@ b8 project_save(const PROJECT* project) {
     else default_remove(text, "physics", "gravity");
     count_write(text, "physics", "steps_per_second", project->physics_steps_per_second);
     count_write(text, "physics", "max_bodies", project->physics_max_bodies);
+
+    for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) {
+        const PROJECT_EXPORT_PRESET* p = &project->exports[t];
+        char sec_name[64];
+        snprintf(sec_name, sizeof(sec_name), "export.%s", s_export_target_names[t]);
+        if (!p->enabled) {
+            YTEXT_SECTION* existing = ytext_section(text, sec_name);
+            if (existing) ytext_section_remove(text, existing);
+            continue;
+        }
+        if (p->output_path[0]) ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "output_path", p->output_path);
+        else default_remove(text, sec_name, "output_path");
+        if (!p->cooked_only) ytext_set_b8(text, &ytext_section_ensure(text, sec_name)->values, "cooked_only", false);
+        else default_remove(text, sec_name, "cooked_only");
+        if (!p->compress_pak) ytext_set_b8(text, &ytext_section_ensure(text, sec_name)->values, "compress_pak", false);
+        else default_remove(text, sec_name, "compress_pak");
+        if (p->embed_editor) ytext_set_b8(text, &ytext_section_ensure(text, sec_name)->values, "embed_editor", true);
+        else default_remove(text, sec_name, "embed_editor");
+        if (p->aot_on_export == EXPORT_AOT_ON || p->aot_on_export == EXPORT_AOT_OFF) {
+            ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "aot_on_export", s_aot_mode_names[p->aot_on_export]);
+        } else {
+            default_remove(text, sec_name, "aot_on_export");
+        }
+        if (p->package_name[0]) ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "package_name", p->package_name);
+        else default_remove(text, sec_name, "package_name");
+        if (p->app_label[0]) ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "app_label", p->app_label);
+        else default_remove(text, sec_name, "app_label");
+        count_write(text, sec_name, "version_code", p->version_code);
+        if (p->version_name[0]) ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "version_name", p->version_name);
+        else default_remove(text, sec_name, "version_name");
+        if (asset_id_is_valid(p->icon) || p->icon_path[0]) {
+            ytext_set_asset(text, &ytext_section_ensure(text, sec_name)->values, "icon", p->icon, p->icon_path);
+        } else {
+            default_remove(text, sec_name, "icon");
+        }
+        if (p->keep_original_images) ytext_set_b8(text, &ytext_section_ensure(text, sec_name)->values, "keep_original_images", true);
+        else default_remove(text, sec_name, "keep_original_images");
+        if (p->keystore_path[0]) ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "keystore_path", p->keystore_path);
+        else default_remove(text, sec_name, "keystore_path");
+    }
+    unused_assets_remove(text);
     const b8 result = ytext_save(text, project->path, 0);
     ytext_destroy(text);
     if (!result) PRINT_ERROR("The project '%s' can't be written.", project->path);
@@ -226,6 +382,7 @@ b8 project_scene_create(const char* path, ASSET_ID* out_id) {
 
 b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
     PROJECT project = {.renderer = "VULKAN"};
+    for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) project_export_preset_defaults(&project.exports[t]);
     if (!paths_set(&project, folder)) {
         PRINT_ERROR("'%s' can't be the folder of a project.", folder ? folder : "");
         return false;

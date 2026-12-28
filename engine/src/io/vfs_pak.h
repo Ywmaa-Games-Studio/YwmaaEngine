@@ -150,4 +150,10 @@ YAPI b8 vfs_pak_manifest_at(const VFS_PAK* pak, u32 index, LEVEL_MEMORY_MANIFEST
  * @param scene_path Normalized scene path (e.g. "res://scenes/tests/test_scene.y_scene"), or NULL/"" for the first manifest.
  */
 YAPI b8 vfs_pak_peek_manifest_file(const char* pak_path, const char* scene_path, LEVEL_MEMORY_MANIFEST* out_manifest);
+/**
+ * @brief Reads a single entry directly from a `.ypak` file using plain stdio/malloc (zero ymemory calls),
+ *        safe to call before memory_system_init() (e.g. to load embedded project.yproj).
+ *        The returned buffer has a trailing NUL byte (`*out_size + 1` allocated). Free with `free()`.
+ */
+YAPI b8 vfs_pak_peek_file(const char* pak_path, const char* rel_path, void** out_bytes, u64* out_size);
 //END Level Memory Manifests

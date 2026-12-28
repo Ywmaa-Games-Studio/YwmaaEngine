@@ -6,6 +6,7 @@
 #include <core/ymemory.h>
 #include <core/ytext.h>
 #include <io/filesystem.h>
+#include <stdio.h>
 #include <string.h>
 
 #define FOLDER ".zig-cache/project_test"
@@ -79,6 +80,7 @@ static u8 project_keeps_its_file(void) {
         "[app]\nrenderer = \"WEBGPU\"\n\n[export.android]\nicon = @ext(2)\nkeep_original_images = true\n"));
 
     // Changed by someone else in between.
+    project_export_preset_defaults(&project.exports[EXPORT_TARGET_ANDROID]);
     expect_to_be_true(file_write("!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nname = \"My Game\"\nauthor = \"Me\"\n"));
     expect_to_be_true(project_save(&project));
     expect_to_be_true(file_is(FOLDER "/project.yproj", "!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nauthor = \"Me\"\nname = \"My Game\"\n\n[app]\nrenderer = \"WEBGPU\"\n"));
@@ -137,8 +139,85 @@ static u8 project_new_is_whole(void) {
     return true;
 }
 
+static u8 project_export_presets_roundtrip(void) {
+    PROJECT project, loaded;
+    filesystem_remove(FOLDER "/project.yproj");
+    expect_to_be_true(project_create(FOLDER, "Gem Run!", &project));
+
+    char pkg[128];
+    project_export_default_package_name(&project, pkg);
+    expect_to_be_true(strcmp(pkg, "com.ywmaa.gemrun") == 0);
+
+    E_EXPORT_TARGET parsed = EXPORT_TARGET_LINUX;
+    expect_to_be_true(export_target_from_name("quest", &parsed) && parsed == EXPORT_TARGET_QUEST);
+    expect_to_be_true(export_target_asset_target(EXPORT_TARGET_LINUX) == ASSET_TARGET_PC);
+    expect_to_be_true(export_target_asset_target(EXPORT_TARGET_WINDOWS) == ASSET_TARGET_PC);
+    expect_to_be_true(export_target_asset_target(EXPORT_TARGET_WEB) == ASSET_TARGET_WEB);
+    expect_to_be_true(export_target_asset_target(EXPORT_TARGET_ANDROID) == ASSET_TARGET_ANDROID);
+    expect_to_be_true(export_target_asset_target(EXPORT_TARGET_QUEST) == ASSET_TARGET_QUEST);
+
+    project.exports[EXPORT_TARGET_LINUX].enabled = true;
+    snprintf(project.exports[EXPORT_TARGET_LINUX].output_path, VFS_PATH_MAX, "dist/linux/gem_run");
+    project.exports[EXPORT_TARGET_LINUX].cooked_only = false;
+    project.exports[EXPORT_TARGET_LINUX].compress_pak = false;
+    project.exports[EXPORT_TARGET_LINUX].aot_on_export = EXPORT_AOT_ON;
+    project.exports[EXPORT_TARGET_LINUX].embed_editor = true;
+
+    ASSET_ID icon_id;
+    expect_to_be_true(asset_id_from_string("0b2a4c10-7e31-4f8a-9c12-3d4e5f607182", &icon_id));
+    project.exports[EXPORT_TARGET_ANDROID].enabled = true;
+    snprintf(project.exports[EXPORT_TARGET_ANDROID].package_name, 128, "com.example.gemrun");
+    snprintf(project.exports[EXPORT_TARGET_ANDROID].app_label, 128, "Gem Run Mobile");
+    project.exports[EXPORT_TARGET_ANDROID].version_code = 7;
+    snprintf(project.exports[EXPORT_TARGET_ANDROID].version_name, 32, "1.2.0");
+    project.exports[EXPORT_TARGET_ANDROID].icon = icon_id;
+    snprintf(project.exports[EXPORT_TARGET_ANDROID].icon_path, VFS_PATH_MAX, "res://textures/icon.png");
+    project.exports[EXPORT_TARGET_ANDROID].keep_original_images = true;
+    snprintf(project.exports[EXPORT_TARGET_ANDROID].keystore_path, VFS_PATH_MAX, ".ywmaa/release.key");
+
+    expect_to_be_true(project_save(&project));
+    expect_to_be_true(project_load(FOLDER, &loaded));
+
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_LINUX].enabled);
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_LINUX].output_path, "dist/linux/gem_run") == 0);
+    expect_to_be_false(loaded.exports[EXPORT_TARGET_LINUX].cooked_only);
+    expect_to_be_false(loaded.exports[EXPORT_TARGET_LINUX].compress_pak);
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_LINUX].embed_editor);
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_LINUX].aot_on_export == EXPORT_AOT_ON);
+
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_ANDROID].enabled);
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].package_name, "com.example.gemrun") == 0);
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].app_label, "Gem Run Mobile") == 0);
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_ANDROID].version_code == 7);
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].version_name, "1.2.0") == 0);
+    expect_to_be_true(asset_id_equal(loaded.exports[EXPORT_TARGET_ANDROID].icon, icon_id));
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].icon_path, "res://textures/icon.png") == 0);
+    expect_to_be_true(loaded.exports[EXPORT_TARGET_ANDROID].keep_original_images);
+    expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].keystore_path, ".ywmaa/release.key") == 0);
+
+    // Also test in-memory parsing.
+    u64 size = 0;
+    char* bytes = filesystem_read_file(FOLDER "/project.yproj", &size);
+    expect_to_be_true(bytes != 0);
+    PROJECT from_mem;
+    expect_to_be_true(project_load_memory(bytes, size, ".", &from_mem));
+    expect_to_be_true(strcmp(from_mem.exports[EXPORT_TARGET_ANDROID].package_name, "com.example.gemrun") == 0);
+    expect_to_be_true(from_mem.exports[EXPORT_TARGET_WEB].enabled == false && from_mem.exports[EXPORT_TARGET_WEB].cooked_only == true);
+    yfree(bytes);
+
+    // Canonical default omission: resetting Linux fields removes all keys from [export.linux].
+    project_export_preset_defaults(&loaded.exports[EXPORT_TARGET_LINUX]);
+    loaded.exports[EXPORT_TARGET_LINUX].enabled = true;
+    expect_to_be_true(project_save(&loaded));
+    char* after = filesystem_read_file(FOLDER "/project.yproj", &size);
+    expect_to_be_true(after && strstr(after, "[export.linux]") == 0 && strstr(after, "[export.android]") != 0);
+    yfree(after);
+    return true;
+}
+
 void project_register_tests(void) {
     test_manager_register_test(project_keeps_its_file, "A project is saved as it was, with what else is in its file");
     test_manager_register_test(project_notices_mistakes, "Projects with mistakes aren't opened or replaced");
     test_manager_register_test(project_new_is_whole, "A new project has a scene and can be opened");
+    test_manager_register_test(project_export_presets_roundtrip, "Export presets serialize canonically in project.yproj");
 }

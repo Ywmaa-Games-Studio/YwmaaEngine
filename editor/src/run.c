@@ -3,6 +3,7 @@
 #include <application_types.h>
 #include <assets/asset_registry.h>
 #include <core/event.h>
+#include <core/engine.h>
 #include <core/frame_data.h>
 #include <core/game_run.h>
 #include <core/logger.h>
@@ -19,10 +20,13 @@
 #include <systems/resource_system.h>
 #include <systems/ui_host_system.h>
 
+#include <stdint.h>
 #include <stdio.h>
 
 typedef struct RUN {
     b8 is_wanted;
+    b8 is_pak;
+    char bundle_dir[VFS_PATH_MAX];
     PROJECT project;
     char scene[VFS_PATH_MAX];
     char view[256];
@@ -30,6 +34,9 @@ typedef struct RUN {
     struct RENDER_SCENE* render_scene;
     Camera* camera;
     b8 has_library;
+    b8 has_raw_library;
+    DYNAMIC_LIBRARY raw_library;
+    GAME_LIB raw_functions;
     GAME_LIB_LOADED library;
     GAME_RUN run;
     b8 has_told_camera;
@@ -56,6 +63,35 @@ i32 run_prepare(const char* project, const char* scene, const char* view) {
     if (!is_loaded) return -1;
     snprintf(state.scene, sizeof(state.scene), "%s", scene);
     snprintf(state.view, sizeof(state.view), "%s", view);
+    state.is_wanted = true;
+    return strings_equal(state.project.renderer, "WEBGPU") ? RENDERER_BACKEND_API_WEBGPU : RENDERER_BACKEND_API_VULKAN;
+}
+
+i32 run_prepare_pak(const char* pak_path, const char* bundle_dir, const char* scene, const char* view) {
+#ifdef _WIN32
+    setvbuf(stdout, 0, _IONBF, 0);
+#else
+    setvbuf(stdout, 0, _IOLBF, BUFSIZ);
+#endif
+    platform_process_quit_listen();
+    engine_pak_set(pak_path);
+    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0})) return -1;
+    b8 is_loaded = false;
+    if (bundle_dir && bundle_dir[0] && project_exists(bundle_dir)) {
+        is_loaded = project_load(bundle_dir, &state.project);
+    }
+    if (!is_loaded) {
+        is_loaded = project_load_from_pak(pak_path, &state.project);
+    }
+    memory_system_shutdown(0);
+    if (!is_loaded) {
+        PRINT_ERROR("Failed to load project metadata from '%s'.", pak_path);
+        return -1;
+    }
+    snprintf(state.bundle_dir, sizeof(state.bundle_dir), "%s", (bundle_dir && bundle_dir[0]) ? bundle_dir : ".");
+    snprintf(state.scene, sizeof(state.scene), "%s", scene ? scene : "");
+    snprintf(state.view, sizeof(state.view), "%s", view ? view : "");
+    state.is_pak = true;
     state.is_wanted = true;
     return strings_equal(state.project.renderer, "WEBGPU") ? RENDERER_BACKEND_API_WEBGPU : RENDERER_BACKEND_API_VULKAN;
 }
@@ -106,6 +142,34 @@ static void library_load(void) {
     const char* name = state.project.game_lib;
     if (!name[0]) return;
     char path[VFS_PATH_MAX], problem[384];
+    if (state.is_pak) {
+        const char* prefix = platform_dynamic_library_prefix();
+        if (prefix[0] == '.' && prefix[1] == '/') prefix += 2;
+        char candidates[2][VFS_PATH_MAX];
+        snprintf(candidates[0], VFS_PATH_MAX, "%s/lib/%s%s%s", state.bundle_dir, prefix, name, platform_dynamic_library_extension());
+        snprintf(candidates[1], VFS_PATH_MAX, "%s/%s%s%s", state.bundle_dir, prefix, name, platform_dynamic_library_extension());
+        for (u32 i = 0; i < 2; ++i) {
+            if (!platform_dynamic_library_open(candidates[i], &state.raw_library, problem, sizeof(problem))) continue;
+            char fn[128];
+            snprintf(fn, sizeof(fn), "%s_create", name);
+            if (!platform_dynamic_library_load_function(fn, &state.raw_library)) {
+                platform_dynamic_library_unload(&state.raw_library);
+                continue;
+            }
+            union { GAME_LIB functions; u8 room[1024]; } made = {0};
+            if (!((PFN_game_lib_create)(uintptr_t)state.raw_library.functions[0].pfn)(&made.functions) ||
+                made.functions.api_version < GAME_LIB_API_VERSION_OLDEST ||
+                made.functions.api_version > GAME_LIB_API_VERSION) {
+                platform_dynamic_library_unload(&state.raw_library);
+                continue;
+            }
+            state.raw_functions = made.functions;
+            state.has_raw_library = true;
+            return;
+        }
+        PRINT_WARNING("Game library '%s' not found in bundle '%s'; running scenes only.", name, state.bundle_dir);
+        return;
+    }
     game_lib_copies_clean(&state.project, name);
     // The scene can still be looked at without it.
     if (!game_lib_find(&state.project, name, path)) {
@@ -118,6 +182,9 @@ static void library_load(void) {
 }
 
 static void library_unload(void) {
+    if (state.has_raw_library && state.raw_functions.unload) state.raw_functions.unload();
+    if (state.has_raw_library) platform_dynamic_library_unload(&state.raw_library);
+    state.has_raw_library = false;
     if (state.has_library && state.library.functions.unload) state.library.functions.unload();
     if (state.has_library) game_lib_unload(&state.library);
     state.has_library = false;
@@ -137,13 +204,14 @@ static void camera_place(void) {
 static b8 init(APPLICATION* application) {
     (void)application;
     char scene[VFS_PATH_MAX];
-    if (!assets_show() || !scene_find(scene)) return false;
+    if ((!state.is_pak && !assets_show()) || !scene_find(scene)) return false;
     state.render_scene = render_scene_create(true);
     state.camera = camera_system_get_default();
     if (!state.render_scene) return false;
     camera_place();
     library_load();
-    const GAME_RUN_CONFIG config = {.scene_path = scene, .library = state.has_library ? &state.library.functions : 0, .render_scene = state.render_scene, .camera = state.camera,
+    const GAME_LIB* active_lib = state.has_raw_library ? &state.raw_functions : (state.has_library ? &state.library.functions : 0);
+    const GAME_RUN_CONFIG config = {.scene_path = scene, .library = active_lib, .render_scene = state.render_scene, .camera = state.camera,
                                     .physics = {.has_gravity = state.project.has_gravity, .gravity = state.project.gravity, .steps_per_second = (f32)state.project.physics_steps_per_second, .max_bodies = state.project.physics_max_bodies}};
     if (!game_run_start(&state.run, &config)) {
         library_unload();

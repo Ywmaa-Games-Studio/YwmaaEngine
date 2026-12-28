@@ -17,7 +17,9 @@
 // 5. The systems of the last stages.
 // 6. Sounds, from where everything is now.
 
+#include "assets/asset_memory_analyzer.h"
 #include "core/game_lib.h"
+#include "memory/linear_allocator.h"
 #include "scene/scene_animation.h"
 #include "scene/scene_audio.h"
 #include "scene/scene_physics.h"
@@ -41,6 +43,9 @@ typedef struct GAME_RUN {
     GAME game;
     const GAME_LIB* library;
     SCENE_SURROUNDINGS surroundings;  // of game.scene
+    LINEAR_ALLOCATOR level_arena;
+    b8 has_level_arena;
+    LEVEL_MEMORY_MANIFEST level_manifest;
 } GAME_RUN;
 
 /** @brief `run` has to stay where it is until game_run_stop. False, with the reason in the log and nothing left behind, if the scene can't be loaded or the game doesn't want to start. */

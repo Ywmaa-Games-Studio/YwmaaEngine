@@ -12,6 +12,8 @@
 #include "core/ymutex.h"
 #include "core/ythread.h"
 #include <pthread.h>
+#else
+#include "core/ymutex.h"
 #endif
 
 #include <stdarg.h>
@@ -172,5 +174,24 @@ b8 ymutex_lock(YMUTEX* mutex) {
 
 b8 ymutex_unlock(YMUTEX* mutex) {
     return mutex && mutex->internal_data && pthread_mutex_unlock(mutex->internal_data) == 0;
+}
+#else
+b8 ymutex_create(YMUTEX* out_mutex) {
+    if (out_mutex) out_mutex->internal_data = 0;
+    return true;
+}
+
+void ymutex_destroy(YMUTEX* mutex) {
+    (void)mutex;
+}
+
+b8 ymutex_lock(YMUTEX* mutex) {
+    (void)mutex;
+    return true;
+}
+
+b8 ymutex_unlock(YMUTEX* mutex) {
+    (void)mutex;
+    return true;
 }
 #endif

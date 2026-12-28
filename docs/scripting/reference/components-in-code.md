@@ -415,6 +415,25 @@ typedef struct AUDIO_LISTENER_COMP {
 
 "AudioListener": hears in place of the camera, such as a character that the camera looks at from far away. Its right ear is at the entity's +X side. It needs a Transform.
 
+### ANIMATOR_CLIP_OVERRIDES_MAX
+
+```c
+#define ANIMATOR_CLIP_OVERRIDES_MAX 16U
+```
+
+Maximum dynamic clip remaps on one Animator component.
+
+### ANIMATOR_CLIP_OVERRIDE
+
+```c
+typedef struct ANIMATOR_CLIP_OVERRIDE {
+    // Clip name as referenced by the animation graph.
+    yname clip;
+    // Replacement clip name in the model (or clips set in code).
+    yname replacement;
+} ANIMATOR_CLIP_OVERRIDE;
+```
+
 ### ANIMATOR_COMP
 
 ```c
@@ -427,10 +446,14 @@ typedef struct ANIMATOR_COMP {
     b8 is_looping;
     // `clip` plays when the game starts, or when the entity is made.
     b8 plays_at_start;
+    // Optional .y_anim_graph asset. When set, replaces single-clip playback.
+    ASSET_ID graph;
+    // Optional clip remaps so one graph can drive multiple characters with different clip names.
+    YLIST(ANIMATOR_CLIP_OVERRIDE, ANIMATOR_CLIP_OVERRIDES_MAX) clip_overrides;
 } ANIMATOR_COMP;
 ```
 
-"Animator": plays the animations of the entity's MeshInstance ([`scene/scene_animation.h`](animation.md)), such as those of a character from a glTF file. One clip plays at the start, and the game's code plays others with [`scene_animation_play`](animation.md#scene_animation_play). The clip's events, such as steps, are in the model's import settings.
+"Animator": plays the animations of the entity's MeshInstance ([`scene/scene_animation.h`](animation.md)), such as those of a character from a glTF file. Either plays a single clip at the start, or runs an animation graph (.`y_anim_graph`) with state machines, blend trees, masks, additive layers, slots and optional clip overrides. The clip's events, such as steps, are in the model's import settings.
 
 ### TRANSFORM_COMP_DEFAULT
 

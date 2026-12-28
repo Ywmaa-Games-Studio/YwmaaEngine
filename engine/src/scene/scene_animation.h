@@ -24,6 +24,7 @@
 //
 // Everything here is for one thread at a time.
 
+#include "animation/yanim_graph.h"
 #include "scene_tree.h"
 #include "systems/animation_clip.h"
 #include "systems/animation_system.h"
@@ -143,3 +144,37 @@ YAPI const JOINT_POSE* scene_animation_pose_get(SCENE_ANIMATION* animation, ENTI
 /** @brief Where a joint is in the world, such as for a sword in a hand. False while the model is loading, or without such a joint. */
 YAPI b8 scene_animation_joint_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* joint, Matrice4* out_matrix);
 //END For own tools and movement
+
+//START Animation graphs (.y_anim_graph)
+/** @brief Returns the active compiled animation graph on an entity, or 0 if it uses single-clip playback or is still loading. */
+YAPI const YANIM_GRAPH* scene_animation_graph_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity);
+/** @brief Finds a graph parameter ID for fast updates, or YANIM_PARAM_INVALID if missing/loading. */
+YAPI YANIM_PARAM_ID scene_animation_param_find(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+
+YAPI b8 scene_animation_float_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, f32 value);
+YAPI b8 scene_animation_bool_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, b8 value);
+YAPI b8 scene_animation_int_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, i32 value);
+YAPI b8 scene_animation_trigger_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+YAPI b8 scene_animation_trigger_reset(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+
+YAPI b8 scene_animation_float_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, f32 value);
+YAPI b8 scene_animation_bool_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, b8 value);
+YAPI b8 scene_animation_int_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, i32 value);
+YAPI b8 scene_animation_trigger_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id);
+
+YAPI f32 scene_animation_float_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+YAPI b8 scene_animation_bool_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+YAPI i32 scene_animation_int_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name);
+
+/** @brief Plays a one-shot clip into a named slot node without cluttering the state machine. Pass negative blends for slot defaults. */
+YAPI b8 scene_animation_slot_play(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot, const char* clip, f32 blend_in, f32 blend_out, f32 speed);
+YAPI b8 scene_animation_slot_stop(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot, f32 blend_out);
+YAPI b8 scene_animation_slot_is_playing(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot);
+
+/** @brief Dynamically remaps a graph clip name to another clip on this entity without resetting playback state. */
+YAPI b8 scene_animation_clip_override_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* clip, const char* replacement);
+YAPI b8 scene_animation_clip_override_clear(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* clip);
+
+/** @brief Active state name of a state machine node in the entity's graph, or YNAME_NONE. */
+YAPI yname scene_animation_graph_state_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* machine);
+//END Animation graphs

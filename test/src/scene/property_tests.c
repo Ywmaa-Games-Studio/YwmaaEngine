@@ -54,7 +54,7 @@ static u8 builtin_tables(void) {
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
         {tree->trigger_area, &TRIGGER_AREA_COMP_DEFAULT, "TriggerArea", {"is_active", "detects_static", "reports_stay"}},
         {tree->audio_source, &AUDIO_SOURCE_COMP_DEFAULT, "AudioSource", {"sound", "volume", "pitch", "is_looping", "plays_at_start", "is_3d", "falloff", "min_distance", "max_distance", "max_voices"}},
-        {tree->animator, &ANIMATOR_COMP_DEFAULT, "Animator", {"clip", "speed", "is_looping", "plays_at_start"}},
+        {tree->animator, &ANIMATOR_COMP_DEFAULT, "Animator", {"clip", "speed", "is_looping", "plays_at_start", "graph", "clip_overrides"}},
         {tree->audio_listener, &AUDIO_LISTENER_COMP_DEFAULT, "AudioListener", {"is_active"}},
         {tree->character_controller, &CHARACTER_CONTROLLER_COMP_DEFAULT, "CharacterController", {"velocity", "motion", "height", "radius", "slope_limit", "step_height", "gravity_factor", "up", "mass", "push_force", "layer", "mask", "is_solid", "turns_with_ground", "is_on_ground", "air_time"}},
     };

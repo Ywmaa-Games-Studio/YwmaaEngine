@@ -1,10 +1,12 @@
 // Standalone parallel animation test runner (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
 
+#include "../src/animation/yanim_graph_tests.h"
 #include "../src/resources/animation_tests.h"
 #include "../src/test_manager.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
+#include <core/yname.h>
 #include <memory/scratch_arena.h>
 
 int main(void) {
@@ -13,12 +15,15 @@ int main(void) {
         PRINT_ERROR("Failed to initialize memory system.");
         return 1;
     }
+    yname_system_init();
 
     test_manager_init();
     animation_register_tests();
+    yanim_graph_register_tests();
     u32 failed = test_manager_run_tests();
 
     scratch_arena_shutdown();
+    yname_system_shutdown();
     memory_system_shutdown(0);
     return failed ? 1 : 0;
 }

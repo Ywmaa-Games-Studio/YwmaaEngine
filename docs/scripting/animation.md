@@ -104,7 +104,53 @@ A program that is about animations, or a game that works out movement itself, ge
 - **Each entity has its own Animator,** also those with the same model. A character made of several models needs one on each of them.
 - **Parts that hang on a joint without being skinned,** such as a sword in the file, stay where they are for now. Export them skinned.
 - **The animation doesn't move the entity.** Your code does, or a [CharacterController](characters.md).
-- **Not there yet:** mixing walking and running by speed, one animation for the legs and another for the arms, and feet that adapt to the ground.
+- **Not there yet:** procedural IK (feet, hands, look-at), root motion extraction, and morph targets (blend shapes).
+
+## Animation Graphs (`.y_anim_graph`)
+
+For characters that blend locomotion by speed/direction, transition smoothly between states, layer an upper-body animation over the legs, or fire one-shot actions (waves, attacks, hits), assign a `.y_anim_graph` asset to `Animator.graph` (leaving `graph` unset keeps single-clip `Animator.clip` playback unchanged).
+
+Graphs are canonical `ytext` files in `assets/animations/`:
+
+```toml
+!version = 1
+id = "c7b91e20-3a4f-4d5e-8b6c-1d2e3f4a5b6c"
+output = "upper_slot"
+
+[param name="speed"]
+type = "float"
+min = 0
+max = 4
+
+[mask name="UpperBody"]
+rules = [{ joint = "spine", weight = 1.0, fade_depth = 1, include_children = true }]
+
+[node name="loco" type="blend_1d"]
+param = "speed"
+sync_markers = ["step"]
+samples = [{ clip = "Idle", x = 0 }, { clip = "Walking_A", x = 1.5 }, { clip = "Running_A", x = 4.0 }]
+
+[node name="sm" type="state_machine"]
+entry = "ground"
+
+[state machine="sm" name="ground"]
+node = "loco"
+
+[node name="upper_slot" type="slot"]
+slot = "UpperBody"
+source = "sm"
+mask = "UpperBody"
+```
+
+Supported node types: `clip`, `blend_1d`, `blend_2d` (Cartesian or Directional gradient bands with optional `sync_markers`), `state_machine` (default **dead blending / inertialization** or optional `crossfade`), `layered` (feathered bone mask), `additive` (local-space or mesh-space), and `slot` (named one-shot / montage override).
+
+Drive a graph from code:
+
+- **Parameters (`float`, `bool`, `int`, `trigger`):** `scene_animation_float_set` / `_get`, `scene_animation_bool_set` / `_get`, `scene_animation_int_set` / `_get`, `scene_animation_trigger_set`. For hot loops, cache IDs with `scene_animation_param_find` and call the `*_id` variants.
+- **One-shot / montage slots:** `scene_animation_slot_play(animation, entity, "UpperBody", "Cheer", blend_in, blend_out, speed)`, `scene_animation_slot_stop`, and `scene_animation_slot_is_playing`.
+- **Dynamic clip overrides:** swap any clip name in a graph without duplicating the graph — either via `Animator.clip_overrides` in the `.y_scene` / Inspector (up to 16 entries) or at runtime with `scene_animation_clip_override_set` / `scene_animation_clip_override_clear`.
+- **Active state query:** `scene_animation_graph_state_get(animation, entity, "sm")`.
+- **Editor live preview:** press ▶ on an `Animator` with a `graph` in the Inspector to inspect live active states, drag parameter sliders, fire triggers, and test one-shot slots right in the Viewport.
 
 More: [Animation](reference/animation.md) has all functions.
 

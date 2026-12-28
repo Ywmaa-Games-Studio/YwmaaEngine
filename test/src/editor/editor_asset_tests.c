@@ -4,6 +4,7 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <animation/yanim_graph_system.h>
 #include <assets/asset_import.h>
 #include <assets/asset_registry.h>
 #include <core/event.h>
@@ -1156,6 +1157,57 @@ static u8 files_are_sorted_and_made(void) {
     return true;
 }
 
+static u8 graph_preview_in_editor(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    u64 size = 0;
+    void* bytes = filesystem_read_file("assets/models/Fox.glb", &size);
+    const char* graph_text =
+        "!version = 1\n"
+        "id = \"21111111-0000-4000-8000-000000000099\"\n"
+        "output = \"upper_slot\"\n"
+        "\n[param name=\"speed\"]\ntype = \"float\"\nmin = 0\nmax = 4\n"
+        "\n[param name=\"jump\"]\ntype = \"trigger\"\n"
+        "\n[node name=\"loco\" type=\"blend_1d\"]\nparam = \"speed\"\nsamples = [{ clip = \"Survey\", x = 0 }, { clip = \"Walk\", x = 1 }]\n"
+        "\n[node name=\"sm\" type=\"state_machine\"]\nentry = \"ground\"\n"
+        "\n[state machine=\"sm\" name=\"ground\"]\nnode = \"loco\"\n"
+        "\n[node name=\"upper_slot\" type=\"slot\"]\nslot = \"Upper\"\nsource = \"sm\"\n";
+    expect_to_be_true(bytes && filesystem_write_file("res://models/fox.glb", bytes, size));
+    yfree(bytes);
+    expect_to_be_true(text_write(FOLDER "/assets/animations/fox_preview.y_anim_graph", graph_text));
+    expect_to_be_true(editor_scene_open(editor, MAIN) && asset_registry_scan(resource_system_registry(), true, 0));
+    model_system_init();
+    anim_graph_system_init();
+
+    SCENE_TREE* tree = editor->edit.tree;
+    const ENTITY_HANDLE crate = named(editor, "Crate");
+    ((MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->mesh = id_of("res://models/fox.glb");
+    ANIMATOR_COMP anim = ANIMATOR_COMP_DEFAULT;
+    anim.graph = id_of("res://animations/fox_preview.y_anim_graph");
+    yworld_add(tree->world, crate, tree->animator, &anim);
+    scene_tree_update(tree);
+    edit_selection_set(&editor->edit, crate);
+
+    expect_to_be_true(editor_animation_can_show(editor) && editor_animation_show(editor, crate));
+    editor_animation_step(editor, 0.0f);
+    work_wait();
+    editor_animation_step(editor, 0.05f);
+    expect_to_be_true(editor_animation_is_shown(editor, crate));
+    expect_to_be_true(scene_animation_graph_get(editor->animation.scene, crate) != 0);
+    expect_to_be_true(scene_animation_float_set(editor->animation.scene, crate, "speed", 1.0f));
+    expect_to_be_true(scene_animation_slot_play(editor->animation.scene, crate, "Upper", "Run", 0.05f, 0.05f, 1.0f));
+    editor_animation_step(editor, 0.05f);
+    expect_float_to_be(1.0f, scene_animation_float_get(editor->animation.scene, crate, "speed"));
+    expect_to_be_true(scene_animation_slot_is_playing(editor->animation.scene, crate, "Upper"));
+    // Build Inspector preview UI (live state, param slider/trigger, slot selector).
+    frame(&test);
+    editor_animation_hide(editor);
+    expect_to_be_false(editor_animation_is_shown(editor, crate));
+    end(&test);
+    return true;
+}
+
 void editor_asset_register_tests(void) {
     test_manager_register_test(places_are_kept, "Asset Browser: typed paths, back and forward, favorites and the look are kept");
     test_manager_register_test(files_are_sorted_and_made, "Asset Browser: the order of files, new scenes, renaming in the tree, and who uses what");
@@ -1165,6 +1217,7 @@ void editor_asset_register_tests(void) {
     test_manager_register_test(assets_are_dropped, "Asset Browser: scenes, models and materials are dropped into the scene, with undo");
     test_manager_register_test(parts_get_materials, "Editor materials: each part of a model can have its own");
     test_manager_register_test(animations_are_shown, "Editor animation: clips are chosen and previewed, and their events are edited");
+    test_manager_register_test(graph_preview_in_editor, "Editor animation: .y_anim_graph live preview, parameters and slot controls");
     test_manager_register_test(drags_are_shown, "Editor preview: what is dragged is shown, and isn't in the scene");
     test_manager_register_test(entities_are_copied, "Editor clipboard: entities are copied, cut, pasted and duplicated, also into another scene");
     test_manager_register_test(files_are_copied, "Editor clipboard: files are copied and get their own IDs");

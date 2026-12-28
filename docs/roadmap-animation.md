@@ -25,7 +25,7 @@ Outputs
   └── Editor Panels (Animation Graph on ui_graph.c · Timeline/Curve Editor on existing curve canvas)
 ```
 
-Finished: the `Animator` component, events in clips, and poses and clips for own programs, in place of parts of steps 1 and 3 ([animation-history.md](animation-history.md)).
+Finished: the `Animator` component, events in clips, poses and clips for own programs, and **Step 2 — Compiled Flat `ANIM_GRAPH`** ([animation-history.md](animation-history.md)).
 
 ## Constraints
 
@@ -40,14 +40,17 @@ Finished: the `Animator` component, events in clips, and poses and clips for own
 |---|---|
 | [animation_system.h](../engine/src/systems/animation_system.h) | Caller-owned `JOINT_POSE`, `ANIMATION_LAYER`, and `ANIMATION_PLAYER` (2-clip crossfade, rest pose, clip sampling, pose blending, joint/skin matrix output) with zero per-frame allocations |
 | [animation_clip.h](../engine/src/systems/animation_clip.h) | Makes clips in code, copies them, and changes their keys and events |
-| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs the `Animator` components beside a scene tree, as `scene_audio.h` does for sounds: play by name, fade, stop, pause, events with sounds, poses that code changes, where joints are |
+| [yanim_blend.h](../engine/src/animation/yanim_blend.h) | Feathered bone masks with active-joint bitsets, masked sampling/blending, local & mesh-space additive, 1D/2D Cartesian & Directional gradient band weights, dead blending (inertialization), and event-marker phase sync |
+| [yanim_graph.h](../engine/src/animation/yanim_graph.h) | Compiled flat post-order pose DAG (`Clip`, `Blend1D`, `Blend2D`, `StateMachine`, `Layered`, `Additive`, `Slot`), greedy pose-register allocation, `.y_anim_graph` canonical `ytext` codec, dynamic clip overrides, zero-pointer relocatable `YANIM_INSTANCE` snapshots, lazy inactive-branch skipping, and parallel `yanim_graph_batch_evaluate` |
+| [yanim_graph_system.h](../engine/src/animation/yanim_graph_system.h) | `ASSET_TYPE_ANIM_GRAPH` (`.y_anim_graph`) background loading & hot-reload through `asset_system` |
+| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs `Animator` components (single-clip or `graph` with `clip_overrides`) beside a scene tree: parameters, slots, overrides, events with sounds, poses that code changes, and joint world transforms |
 | `.import` files of models | The events of each clip (`anim:Walk.events`), edited in the Inspector of the model and cooked into its `.y_model` |
-| `editor_lib/src/editor_animation.{h,c}` | Previews an Animator in the Viewport |
+| `editor_lib/src/editor_animation.{h,c}` | Previews an Animator (single-clip scrubber or live graph parameters, active states, and one-shot slot controls) in the Viewport |
 | `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
 | `mesh_loader.c` | Loads skeletons and animation clips of glTF files, cooked into `.y_model` files ([assets](roadmap-assets.md)) |
 | `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
 
-**Missing today:** multi-clip state machines, 1D/2D blend trees, bone masks & additive layers, procedural IK, root motion, morph targets (blend shapes), unified property/UI/camera timelines, animation compression, and Editor authoring tools.
+**Missing today:** unified `.y_anim` curve/property timelines, procedural IK, root motion, morph targets (blend shapes), animation compression, and Editor node-graph/timeline authoring panels.
 
 ## Core Design
 
@@ -95,13 +98,6 @@ Each step fits roughly one session.
 - **Watch out:** Keep `animation_system.h` backwards compatible while refactoring skeletal sampling onto the shared curve core; ensure zero per-frame allocations.
 - **Done when:** Unit tests verify curve accuracy, tweening reflected `YWORLD` properties, and zero allocations during playback.
 
-### 2. Compiled Flat `ANIM_GRAPH` (State Machines, 1D/2D Blend Trees, Masks & Additive)
-- **In scenes:** a new property `graph` of the `Animator`. Without one, it plays `clip` as now, so saved scenes stay as they are.
-- **Scope:** Implement `.y_anim_graph` parsing/compilation into flat runtime nodes, typed parameter block (`FLOAT`/`BOOL`/`INT`/`TRIGGER`), state machines with transitions/exit-time/crossfades, 1D/2D blend trees, bone masks (upper/lower body layers), and additive pose blending.
-- **Files:** `engine/src/animation/{yanim_graph,yanim_blend}.{h,c}`, tests in `test/src/animation/`.
-- **Watch out:** Guard against zero-length bones, degenerate 2D blend triangles, and cyclic instant transitions in one tick.
-- **Done when:** A character blends smoothly between idle/walk/run/strafe with an upper-body masked aim overlay and additive hit reaction, evaluated with zero heap allocations.
-
 ### 3. Root Motion Extraction & `YWORLD` ECS Integration
 - **Is there already:** the `Animator` component, poses on all cores, and skipping those of hidden entities (`mesh_instance.is_hidden`).
 - **Scope:** Add a `TimelinePlayer` component, fewer updates for characters that are far away or outside of the view, rigid parts that hang on a joint (now they stay where they are), and optional root-motion delta extraction forwarding to `CharacterController` / `RigidBody`.
@@ -143,6 +139,7 @@ Each step fits roughly one session.
 
 ## Decisions
 
+- **Compiled flat `ANIM_GRAPH` design** (owner, 2026-12-28): composable pose DAG compiled via Kahn topological sort into flat `eval_order[]` with greedy pose-register reuse (zero recursion, zero per-frame allocs); default **Dead Blending / Inertialization** + optional per-transition crossfade; **Gradient Band** 2D blend trees (Cartesian & Directional, top-4 pruned) with existing `ANIMATION_EVENT.name` sync markers; feathered bone masks compiled to active-joint bitsets; named one-shot/montage **Slots**; local-space & mesh-space **Additive**; dynamic **Clip Overrides** (`Animator.clip_overrides` + runtime API); flat zero-pointer relocatable `YANIM_INSTANCE`; and live parameter/slot preview in the Editor Inspector.
 - **Events belong to the clip** (owner, 2026-12-27): in the model's `.import`, so that all scenes have the same ones and none has to say anything. Not in the Animator.
 - **Own programs get poses and clips in code** (owner, 2026-12-27): files for them come with `.y_anim` in step 1.
 - **An Animator names its clip by text** (2026-12-27), so it survives another version of the model, and later things are new properties beside it.

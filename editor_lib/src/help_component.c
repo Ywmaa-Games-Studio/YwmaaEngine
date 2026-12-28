@@ -47,6 +47,7 @@ static const char* asset_text(u32 type) {
         case ASSET_TYPE_MODEL: return "Model";
         case ASSET_TYPE_MATERIAL: return "Material";
         case ASSET_TYPE_SKY: return "Sky";
+        case ASSET_TYPE_ANIM_GRAPH: return "Animation Graph";
         case ASSET_TYPE_SCENE: return "Scene";
         case ASSET_TYPE_TEXTURE: return "Texture";
         default: return "Any asset";

@@ -1,5 +1,6 @@
 #include "scene_animation.h"
 
+#include "animation/yanim_graph_system.h"
 #include "assets/asset_types.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -13,6 +14,12 @@
 #include <math.h>
 #include <string.h>
 
+typedef struct GRAPH_PARAM_CACHE {
+    yname name;
+    E_YANIM_PARAM_TYPE type;
+    YANIM_PARAM_VALUE value;
+} GRAPH_PARAM_CACHE;
+
 // An entity with an Animator, or for which something was asked before its first update.
 typedef struct ANIMATED {
     ENTITY_HANDLE entity;
@@ -24,6 +31,21 @@ typedef struct ANIMATED {
     u32 all_clips_capacity;
     const ANIMATION_CLIP* own_clips;
     u32 own_clip_count;
+
+    // Animation graph (.y_anim_graph) state; allocated only when Animator.graph is set.
+    ASSET_ID graph_id;
+    ANIM_GRAPH_HANDLE graph_handle;
+    u64 graph_revision;
+    YANIM_BINDING* binding;
+    YANIM_INSTANCE* instance;
+    u64 overrides_hash;
+    YANIM_CLIP_OVERRIDE* runtime_overrides;
+    u32 runtime_override_count;
+    u32 runtime_override_capacity;
+    GRAPH_PARAM_CACHE* param_cache;
+    u32 param_cache_count;
+    u32 param_cache_capacity;
+    b8 overrides_dirty;
 
     ANIMATION_PLAYER player;
     yname clip, previous_clip;  // Those of the player, as the numbers can change.
@@ -59,6 +81,8 @@ struct SCENE_ANIMATION {
     ANIMATED* items;
     ANIMATION_BATCH_ITEM* batch;  // As much room as `items`.
     u32* batch_items;
+    YANIM_GRAPH_BATCH_ITEM* graph_batch;
+    u32* graph_batch_items;
     u32 count, capacity;
     u32* places;  // By the entity's index: where it is in `items`, plus 1. Can be wrong, so look at the entity there.
     u32 place_capacity;
@@ -80,7 +104,17 @@ SCENE_ANIMATION* scene_animation_create(const SCENE_ANIMATION_CONFIG* config) {
     return animation;
 }
 
+static void graph_runtime_drop(ANIMATED* item) {
+    yanim_binding_destroy(item->binding);
+    yanim_instance_destroy(item->instance);
+    item->binding = 0;
+    item->instance = 0;
+    item->graph_revision = 0;
+    item->overrides_hash = 0;
+}
+
 static void model_drop(SCENE_ANIMATION* animation, ANIMATED* item) {
+    graph_runtime_drop(item);
     if (animation->render_scene) {
         const RENDER_INSTANCE_HANDLE instance = scene_tree_render_instance_get(animation->tree, item->entity);
         if (render_instance_handle_is_valid(instance)) render_scene_instance_skin_set(animation->render_scene, instance, 0, 0);
@@ -95,6 +129,10 @@ static void model_drop(SCENE_ANIMATION* animation, ANIMATED* item) {
 
 static void item_free(SCENE_ANIMATION* animation, ANIMATED* item) {
     model_drop(animation, item);
+    if (asset_handle_is_set(item->graph_handle.asset)) anim_graph_release(item->graph_handle);
+    item->graph_handle = (ANIM_GRAPH_HANDLE){0};
+    if (item->runtime_overrides) yfree(item->runtime_overrides);
+    if (item->param_cache) yfree(item->param_cache);
     model_release(item->model);
     if (item->all_clips) yfree(item->all_clips);
 }
@@ -112,6 +150,8 @@ void scene_animation_destroy(SCENE_ANIMATION* animation) {
     yfree(animation->items);
     yfree(animation->batch);
     yfree(animation->batch_items);
+    yfree(animation->graph_batch);
+    yfree(animation->graph_batch_items);
     yfree(animation->places);
     yfree(animation->events);
     yfree(animation);
@@ -151,6 +191,7 @@ static ANIMATED* item_ensure(SCENE_ANIMATION* animation, ENTITY_HANDLE entity) {
     if (animation->count == animation->capacity) {
         const u32 capacity = animation->capacity ? animation->capacity * 2 : 16;
         if (!grow((void**)&animation->batch, 0, capacity, sizeof(ANIMATION_BATCH_ITEM)) || !grow((void**)&animation->batch_items, 0, capacity, sizeof(u32)) ||
+            !grow((void**)&animation->graph_batch, 0, capacity, sizeof(YANIM_GRAPH_BATCH_ITEM)) || !grow((void**)&animation->graph_batch_items, 0, capacity, sizeof(u32)) ||
             !grow((void**)&animation->items, animation->count, capacity, sizeof(ANIMATED))) return 0;
         animation->capacity = capacity;
     }
@@ -271,8 +312,131 @@ static void pose_finish(SCENE_ANIMATION* animation, ANIMATED* item) {
     item->is_pose_right = true;
 }
 
+static const YANIM_GRAPH* graph_asset_get(const ANIMATED* item) {
+    return asset_handle_is_set(item->graph_handle.asset) ? anim_graph_get(item->graph_handle) : 0;
+}
+
+static u64 overrides_hash_calc(const YANIM_CLIP_OVERRIDE* list, u32 count) {
+    if (!count) return 0ULL;
+    u64 h = 0xCBF29CE484222325ULL;
+    for (u32 i = 0; i < count; ++i) {
+        h = (h ^ list[i].clip) * 0x100000001B3ULL;
+        h = (h ^ list[i].replacement) * 0x100000001B3ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+static u32 overrides_collect(const ANIMATED* item, const ANIMATOR_COMP* animator, YANIM_CLIP_OVERRIDE out[ANIMATOR_CLIP_OVERRIDES_MAX * 2U]) {
+    u32 count = 0U;
+    if (animator) {
+        for (u32 i = 0; i < animator->clip_overrides.count && count < ANIMATOR_CLIP_OVERRIDES_MAX; ++i) {
+            const ANIMATOR_CLIP_OVERRIDE* o = &animator->clip_overrides.items[i];
+            if (o->clip != YNAME_NONE && o->replacement != YNAME_NONE) {
+                out[count++] = (YANIM_CLIP_OVERRIDE){o->clip, o->replacement};
+            }
+        }
+    }
+    for (u32 i = 0; i < item->runtime_override_count && count < ANIMATOR_CLIP_OVERRIDES_MAX * 2U; ++i) {
+        const YANIM_CLIP_OVERRIDE ro = item->runtime_overrides[i];
+        b8 replaced = false;
+        for (u32 j = 0; j < count; ++j) {
+            if (out[j].clip == ro.clip) {
+                out[j].replacement = ro.replacement;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) out[count++] = ro;
+    }
+    return count;
+}
+
+static void param_cache_set(ANIMATED* item, yname name, E_YANIM_PARAM_TYPE type, YANIM_PARAM_VALUE value) {
+    if (name == YNAME_NONE) return;
+    for (u32 i = 0; i < item->param_cache_count; ++i) {
+        if (item->param_cache[i].name == name) {
+            item->param_cache[i].type = type;
+            item->param_cache[i].value = value;
+            return;
+        }
+    }
+    if (item->param_cache_count == item->param_cache_capacity) {
+        const u32 cap = item->param_cache_capacity ? item->param_cache_capacity * 2U : 16U;
+        if (!grow((void**)&item->param_cache, item->param_cache_count, cap, sizeof(GRAPH_PARAM_CACHE))) return;
+        item->param_cache_capacity = cap;
+    }
+    item->param_cache[item->param_cache_count++] = (GRAPH_PARAM_CACHE){.name = name, .type = type, .value = value};
+}
+
+static void param_cache_apply(const ANIMATED* item, const YANIM_GRAPH* g, YANIM_INSTANCE* inst) {
+    for (u32 i = 0; i < item->param_cache_count; ++i) {
+        const GRAPH_PARAM_CACHE* c = &item->param_cache[i];
+        const YANIM_PARAM_ID id = yanim_graph_param_find(g, c->name);
+        if (id == YANIM_PARAM_INVALID || g->params[id].type != c->type) continue;
+        if (c->type == YANIM_PARAM_FLOAT) yanim_instance_float_set_id(inst, g, id, c->value.f);
+        else if (c->type == YANIM_PARAM_BOOL) yanim_instance_bool_set_id(inst, g, id, c->value.b);
+        else if (c->type == YANIM_PARAM_INT) yanim_instance_int_set_id(inst, g, id, c->value.i);
+        else if (c->type == YANIM_PARAM_TRIGGER && c->value.b) yanim_instance_trigger_set_id(inst, g, id);
+    }
+}
+
+static const YANIM_GRAPH* graph_update(SCENE_ANIMATION* animation, ANIMATED* item, const ANIMATOR_COMP* animator) {
+    (void)animation;
+    const ASSET_ID wanted = animator ? animator->graph : ASSET_ID_NONE;
+    if (!asset_id_equal(wanted, item->graph_id)) {
+        graph_runtime_drop(item);
+        const ANIM_GRAPH_HANDLE old = item->graph_handle;
+        char name[256];
+        item->graph_id = wanted;
+        item->graph_handle = (ANIM_GRAPH_HANDLE){0};
+        if (asset_id_is_valid(wanted) && scene_sync_asset_name_get(wanted, ASSET_TYPE_ANIM_GRAPH, "Animator", "graph", "animations", name)) {
+            item->graph_handle = anim_graph_acquire(name);
+        }
+        if (asset_handle_is_set(old.asset)) anim_graph_release(old);
+        item->is_pose_right = false;
+    }
+    const YANIM_GRAPH* g = graph_asset_get(item);
+    if (!g || !item->model_number) {
+        if (item->instance && !g) graph_runtime_drop(item);
+        return 0;
+    }
+    YANIM_CLIP_OVERRIDE ovs[ANIMATOR_CLIP_OVERRIDES_MAX * 2U];
+    const u32 ov_count = overrides_collect(item, animator, ovs);
+    const u64 ov_hash = overrides_hash_calc(ovs, ov_count);
+
+    if (!item->instance || g->revision != item->graph_revision) {
+        graph_runtime_drop(item);
+        item->binding = yanim_binding_create(g, &item->skeleton, ovs, ov_count);
+        item->instance = yanim_instance_create(g, item->skeleton.joint_count);
+        if (item->instance) {
+            param_cache_apply(item, g, item->instance);
+            // Clear applied triggers from cache so they don't re-fire on next reload.
+            for (u32 i = 0; i < item->param_cache_count; ++i) {
+                if (item->param_cache[i].type == YANIM_PARAM_TRIGGER) item->param_cache[i].value.b = false;
+            }
+        }
+        item->graph_revision = g->revision;
+        item->overrides_hash = ov_hash;
+        item->overrides_dirty = false;
+        item->is_pose_right = false;
+    } else if (item->overrides_dirty || ov_hash != item->overrides_hash) {
+        yanim_binding_rebind(item->binding, g, &item->skeleton, ovs, ov_count);
+        item->overrides_hash = ov_hash;
+        item->overrides_dirty = false;
+        item->is_pose_right = false;
+    }
+    return (item->instance && item->binding) ? g : 0;
+}
+
 static void pose_ensure(SCENE_ANIMATION* animation, ANIMATED* item) {
     if (item->is_pose_right) return;
+    const ANIMATOR_COMP* animator = yworld_get(animation->tree->world, item->entity, animation->tree->animator);
+    const YANIM_GRAPH* g = graph_update(animation, item, animator);
+    if (g) {
+        yanim_graph_evaluate(g, item->binding, &item->skeleton, item->instance, 0.0f, item->pose, item->joints, item->skin, 0, 0);
+        pose_finish(animation, item);
+        return;
+    }
     ANIMATION_BATCH_ITEM one = batch_item_get(item);
     animation_batch_evaluate(&one, 1, 0.0f, 0, 0);
     pose_finish(animation, item);
@@ -481,6 +645,15 @@ static void time_update(SCENE_ANIMATION* animation, ANIMATED* item, const ANIMAT
 
 static void item_update(SCENE_ANIMATION* animation, ANIMATED* item, const ANIMATOR_COMP* animator, f32 delta_time) {
     const b8 has_model = model_update(animation, item);
+    if (asset_id_is_valid(animator->graph)) {
+        item->has_begun = true;
+        const YANIM_GRAPH* g = graph_update(animation, item, animator);
+        if (has_model && g) {
+            if (!item->is_paused && delta_time > 0.0f) item->is_pose_right = false;
+        }
+        return;
+    }
+    if (asset_id_is_valid(item->graph_id)) graph_update(animation, item, animator);
     if (!item->has_begun && asset_handle_is_set(item->model.asset)) {
         item->has_begun = true;
         if (animator->plays_at_start && !animation->ignores_plays_at_start && scene_animation_play(animation, item->entity, 0, animator->is_looping, 0.0f)) item->follows_component = true;
@@ -540,12 +713,56 @@ void scene_animation_update(SCENE_ANIMATION* animation, f32 delta_time) {
 
     // On all cores. What nobody sees gets its pose when somebody asks for it.
     u32 batch_count = 0;
+    u32 graph_count = 0;
     for (u32 i = 0; i < animation->count; ++i) {
         ANIMATED* item = &animation->items[i];
         if (!item->model_number || (item->is_pose_right && !item->callback)) continue;
+        const ANIMATOR_COMP* animator = yworld_get(tree->world, item->entity, tree->animator);
+        const YANIM_GRAPH* g = (item->instance && item->binding) ? graph_asset_get(item) : 0;
+        if (g && animator && asset_id_equal(animator->graph, item->graph_id)) {
+            if (!scene_tree_is_off(tree, item->entity)) {
+                animation->graph_batch_items[graph_count] = i;
+                animation->graph_batch[graph_count++] = (YANIM_GRAPH_BATCH_ITEM){
+                    .graph = g, .binding = item->binding, .skeleton = &item->skeleton, .instance = item->instance,
+                    .out_pose = item->pose, .out_joint_matrices = item->joints, .out_skin_matrices = item->skin};
+            }
+            continue;
+        }
         if (!item->callback && !render_instance_handle_is_valid(drawn_instance_get(animation, item))) continue;
         animation->batch_items[batch_count] = i;
         animation->batch[batch_count++] = batch_item_get(item);
+    }
+    // Graph entities evaluate with their scaled delta_time (respecting pause & off-tree).
+    if (graph_count) {
+        // Group items with same dt into parallel batch calls; fast path when all use delta_time.
+        f32 first_dt = 0.0f;
+        b8 same_dt = true;
+        for (u32 i = 0; i < graph_count; ++i) {
+            const ANIMATED* item = &animation->items[animation->graph_batch_items[i]];
+            const ANIMATOR_COMP* animator = yworld_get(tree->world, item->entity, tree->animator);
+            const b8 running = !item->is_paused && !scene_tree_is_off(tree, item->entity) && delta_time > 0.0f;
+            const f32 dt = running ? delta_time * speed_get(animator) : 0.0f;
+            if (i == 0U) first_dt = dt;
+            else if (dt != first_dt) same_dt = false;
+        }
+        if (same_dt) {
+            yanim_graph_batch_evaluate(animation->graph_batch, graph_count, first_dt, 0, 0);
+        } else {
+            for (u32 i = 0; i < graph_count; ++i) {
+                const ANIMATED* item = &animation->items[animation->graph_batch_items[i]];
+                const ANIMATOR_COMP* animator = yworld_get(tree->world, item->entity, tree->animator);
+                const b8 running = !item->is_paused && !scene_tree_is_off(tree, item->entity) && delta_time > 0.0f;
+                const f32 dt = running ? delta_time * speed_get(animator) : 0.0f;
+                yanim_graph_batch_evaluate(&animation->graph_batch[i], 1U, dt, 0, 0);
+            }
+        }
+        for (u32 i = 0; i < graph_count; ++i) {
+            ANIMATED* item = &animation->items[animation->graph_batch_items[i]];
+            const YANIM_GRAPH_BATCH_ITEM* gb = &animation->graph_batch[i];
+            TELLING telling = {animation, item};
+            for (u32 e = 0; e < gb->event_count; ++e) event_tell(&gb->events[e], &telling);
+            pose_finish(animation, item);
+        }
     }
     animation_batch_evaluate(animation->batch, batch_count, 0.0f, 0, 0);
     for (u32 i = 0; i < batch_count; ++i) pose_finish(animation, &animation->items[animation->batch_items[i]]);
@@ -605,6 +822,7 @@ b8 scene_animation_clips_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, c
     const MODEL* model = model_get(item->model);
     clips_update(item, model->skeleton);
     clips_match(item);
+    item->overrides_dirty = true;
     return true;
 }
 
@@ -643,3 +861,186 @@ b8 scene_animation_joint_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE en
 }
 
 //END For own tools and movement
+
+//START Animation graphs (.y_anim_graph)
+
+const YANIM_GRAPH* scene_animation_graph_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity) {
+    const ANIMATED* item = item_find(animation, entity);
+    if (!item || !item->instance || !item->binding) return 0;
+    return graph_asset_get(item);
+}
+
+YANIM_PARAM_ID scene_animation_param_find(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    const YANIM_GRAPH* g = scene_animation_graph_get(animation, entity);
+    return (g && name && name[0]) ? yanim_graph_param_find(g, yname_hash(name)) : YANIM_PARAM_INVALID;
+}
+
+static b8 param_write_named(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, E_YANIM_PARAM_TYPE type, YANIM_PARAM_VALUE value) {
+    if (!name || !name[0]) return false;
+    b8 has_model;
+    ANIMATED* item = item_use(animation, entity, &has_model);
+    if (!item) return false;
+    const yname yn = yname_create(name);
+    param_cache_set(item, yn, type, value);
+    const ANIMATOR_COMP* animator = yworld_get(animation->tree->world, entity, animation->tree->animator);
+    const YANIM_GRAPH* g = has_model ? graph_update(animation, item, animator) : 0;
+    if (!g) return asset_id_is_valid(animator->graph);
+    const YANIM_PARAM_ID id = yanim_graph_param_find(g, yn);
+    if (id == YANIM_PARAM_INVALID || g->params[id].type != type) return false;
+    item->is_pose_right = false;
+    switch (type) {
+        case YANIM_PARAM_FLOAT: return yanim_instance_float_set_id(item->instance, g, id, value.f);
+        case YANIM_PARAM_BOOL: return yanim_instance_bool_set_id(item->instance, g, id, value.b);
+        case YANIM_PARAM_INT: return yanim_instance_int_set_id(item->instance, g, id, value.i);
+        case YANIM_PARAM_TRIGGER:
+            return value.b ? yanim_instance_trigger_set_id(item->instance, g, id) : yanim_instance_trigger_reset_id(item->instance, g, id);
+    }
+    return false;
+}
+
+b8 scene_animation_float_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, f32 value) {
+    return param_write_named(animation, entity, name, YANIM_PARAM_FLOAT, (YANIM_PARAM_VALUE){.f = value});
+}
+b8 scene_animation_bool_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, b8 value) {
+    return param_write_named(animation, entity, name, YANIM_PARAM_BOOL, (YANIM_PARAM_VALUE){.b = value});
+}
+b8 scene_animation_int_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name, i32 value) {
+    return param_write_named(animation, entity, name, YANIM_PARAM_INT, (YANIM_PARAM_VALUE){.i = value});
+}
+b8 scene_animation_trigger_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    return param_write_named(animation, entity, name, YANIM_PARAM_TRIGGER, (YANIM_PARAM_VALUE){.b = true});
+}
+b8 scene_animation_trigger_reset(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    return param_write_named(animation, entity, name, YANIM_PARAM_TRIGGER, (YANIM_PARAM_VALUE){.b = false});
+}
+
+b8 scene_animation_float_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, f32 value) {
+    ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || id >= g->param_count) return false;
+    param_cache_set(item, g->params[id].name, YANIM_PARAM_FLOAT, (YANIM_PARAM_VALUE){.f = value});
+    item->is_pose_right = false;
+    return yanim_instance_float_set_id(item->instance, g, id, value);
+}
+b8 scene_animation_bool_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, b8 value) {
+    ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || id >= g->param_count) return false;
+    param_cache_set(item, g->params[id].name, YANIM_PARAM_BOOL, (YANIM_PARAM_VALUE){.b = value});
+    item->is_pose_right = false;
+    return yanim_instance_bool_set_id(item->instance, g, id, value);
+}
+b8 scene_animation_int_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id, i32 value) {
+    ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || id >= g->param_count) return false;
+    param_cache_set(item, g->params[id].name, YANIM_PARAM_INT, (YANIM_PARAM_VALUE){.i = value});
+    item->is_pose_right = false;
+    return yanim_instance_int_set_id(item->instance, g, id, value);
+}
+b8 scene_animation_trigger_set_id(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, YANIM_PARAM_ID id) {
+    ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || id >= g->param_count) return false;
+    item->is_pose_right = false;
+    return yanim_instance_trigger_set_id(item->instance, g, id);
+}
+
+f32 scene_animation_float_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    const ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || !name) return 0.0f;
+    return yanim_instance_float_get_id(item->instance, g, yanim_graph_param_find(g, yname_hash(name)));
+}
+b8 scene_animation_bool_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    const ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || !name) return false;
+    return yanim_instance_bool_get_id(item->instance, g, yanim_graph_param_find(g, yname_hash(name)));
+}
+i32 scene_animation_int_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* name) {
+    const ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || !name) return 0;
+    return yanim_instance_int_get_id(item->instance, g, yanim_graph_param_find(g, yname_hash(name)));
+}
+
+b8 scene_animation_slot_play(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot, const char* clip, f32 blend_in, f32 blend_out, f32 speed) {
+    if (!slot || !slot[0] || !clip || !clip[0]) return false;
+    b8 has_model;
+    ANIMATED* item = item_get(animation, entity, &has_model);
+    if (!item || !has_model) return false;
+    const ANIMATOR_COMP* animator = yworld_get(animation->tree->world, entity, animation->tree->animator);
+    const YANIM_GRAPH* g = graph_update(animation, item, animator);
+    if (!g) return false;
+    const b8 ok = yanim_instance_slot_play(item->instance, g, &item->skeleton, yname_hash(slot), clip, blend_in, blend_out, speed);
+    if (ok) item->is_pose_right = false;
+    return ok;
+}
+
+b8 scene_animation_slot_stop(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot, f32 blend_out) {
+    const ANIMATED* item_c = item_find(animation, entity);
+    if (!item_c || !slot) return false;
+    ANIMATED* item = (ANIMATED*)item_c;
+    const YANIM_GRAPH* g = graph_asset_get(item);
+    if (!g || !item->instance) return false;
+    const b8 ok = yanim_instance_slot_stop(item->instance, g, yname_hash(slot), blend_out);
+    if (ok) item->is_pose_right = false;
+    return ok;
+}
+
+b8 scene_animation_slot_is_playing(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* slot) {
+    const ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || !slot) return false;
+    return yanim_instance_slot_is_playing(item->instance, g, yname_hash(slot));
+}
+
+b8 scene_animation_clip_override_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* clip, const char* replacement) {
+    if (!clip || !clip[0] || !replacement || !replacement[0]) return false;
+    b8 has_model;
+    ANIMATED* item = item_use(animation, entity, &has_model);
+    if (!item) return false;
+    const yname cn = yname_create(clip), rn = yname_create(replacement);
+    for (u32 i = 0; i < item->runtime_override_count; ++i) {
+        if (item->runtime_overrides[i].clip == cn) {
+            item->runtime_overrides[i].replacement = rn;
+            item->overrides_dirty = true;
+            item->is_pose_right = false;
+            return true;
+        }
+    }
+    if (item->runtime_override_count == item->runtime_override_capacity) {
+        const u32 cap = item->runtime_override_capacity ? item->runtime_override_capacity * 2U : 8U;
+        if (!grow((void**)&item->runtime_overrides, item->runtime_override_count, cap, sizeof(YANIM_CLIP_OVERRIDE))) return false;
+        item->runtime_override_capacity = cap;
+    }
+    item->runtime_overrides[item->runtime_override_count++] = (YANIM_CLIP_OVERRIDE){cn, rn};
+    item->overrides_dirty = true;
+    item->is_pose_right = false;
+    return true;
+}
+
+b8 scene_animation_clip_override_clear(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* clip) {
+    ANIMATED* item = item_find(animation, entity);
+    if (!item || !clip || !clip[0]) return false;
+    const yname cn = yname_hash(clip);
+    for (u32 i = 0; i < item->runtime_override_count; ++i) {
+        if (item->runtime_overrides[i].clip == cn) {
+            item->runtime_overrides[i] = item->runtime_overrides[--item->runtime_override_count];
+            item->overrides_dirty = true;
+            item->is_pose_right = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+yname scene_animation_graph_state_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* machine) {
+    const ANIMATED* item = item_find(animation, entity);
+    const YANIM_GRAPH* g = item ? graph_asset_get(item) : 0;
+    if (!g || !item->instance || !machine) return YNAME_NONE;
+    return yanim_instance_sm_state_get(item->instance, g, yname_hash(machine));
+}
+
+//END Animation graphs

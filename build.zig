@@ -1166,7 +1166,7 @@ pub fn build(b: *std.Build) !void {
                 const path = b.pathJoin(&.{ "assets", entry.path });
                 if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
                 const extension = std.fs.path.extension(entry.basename);
-                for ([_][]const u8{ ".y_scene", ".y_material", ".y_sky", ".import" }) |wanted| {
+                for ([_][]const u8{ ".y_scene", ".y_material", ".y_sky", ".y_anim_graph", ".import" }) |wanted| {
                     if (std.mem.eql(u8, extension, wanted)) for (run_unit_tests) |run| run.addFileInput(b.path(path));
                 }
             }
@@ -1713,9 +1713,15 @@ fn addAnimationTests(b: *std.Build, test_step: *std.Build.Step, target: std.Buil
     anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_debug", target, .Debug, false, true)).step);
     anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_nothreads", target, .ReleaseSafe, true, false)).step);
     anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_debug_nothreads", target, .Debug, true, true)).step);
+    const bench_step = b.step("animation-benchmark", "Benchmark 1,000 animated characters evaluating a full YANIM_GRAPH (1T vs parallel)");
+    const bench = addAnimationProgram(b, "animation_benchmark", target, .ReleaseFast, false, false);
+    const run_bench = b.addRunArtifact(bench);
+    run_bench.has_side_effects = true;
+    bench_step.dependOn(&run_bench.step);
 }
 
 fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+    const is_bench = std.mem.eql(u8, name, "animation_benchmark");
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
@@ -1728,11 +1734,22 @@ fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
     const flags = flags_list.items;
+    const entry_files: []const []const u8 = if (is_bench)
+        &.{"test/animation/benchmark.c"}
+    else
+        &.{ "test/animation/main.c", "test/src/test_manager.c", "test/src/resources/animation_tests.c", "test/src/animation/yanim_graph_tests.c" };
+    for (entry_files) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
     for ([_][]const u8{
-        "test/animation/main.c",
         "test/jobs/platform.c",
-        "test/src/test_manager.c",
-        "test/src/resources/animation_tests.c",
+        "engine/src/animation/yanim_blend.c",
+        "engine/src/animation/yanim_graph.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/ytext.c",
+        "engine/src/core/uuid.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
         "engine/src/systems/animation_clip.c",
         "engine/src/systems/animation_system.c",
         "engine/src/systems/job_system.c",
@@ -2312,6 +2329,14 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/jobs/platform.c",
         "test/src/test_manager.c",
         "test/src/resources/animation_tests.c",
+        "test/src/animation/yanim_graph_tests.c",
+        "engine/src/animation/yanim_blend.c",
+        "engine/src/animation/yanim_graph.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/ytext.c",
+        "engine/src/core/uuid.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
         "engine/src/systems/animation_clip.c",
         "engine/src/systems/animation_system.c",
         "engine/src/systems/job_system.c",

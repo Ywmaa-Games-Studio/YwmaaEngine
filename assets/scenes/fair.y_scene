@@ -29,6 +29,8 @@ description = "A walk past all example scenes, in four rooms. Only the room wher
 24 = { id = "650e374f-b1d9-4740-91f7-85e8660f95c1", path = "res://scenes/examples/picture_effects.y_scene" }
 25 = { id = "464f13ec-3765-4710-8a78-16f4471c7235", path = "res://sounds/jump.wav" }
 26 = { id = "f408c893-927c-4788-be3a-d5ccaf1e949e", path = "res://models/Rogue.glb" }
+27 = { id = "c7b91e20-3a4f-4d5e-8b6c-1d2e3f4a5b6c", path = "res://animations/character_locomotion.y_anim_graph" }
+28 = { id = "d8a12b30-4c5e-4f6a-9b7c-2e3f4a5b6c7d", path = "res://scenes/examples/animation_graph.y_scene" }
 
 [entity id="1" name="fair"]
 Transform = {}
@@ -395,6 +397,21 @@ Text = { text = "Animals and a hero with an Animator each. Come closer to hear t
 [entity id="84/7"]
 Text = { text = "assets/scenes/examples/animated_characters.y_scene" }
 
+[entity id="99" instance=@ext(28) name="animation_graph" parent="48"]
+Transform = { position = [-4.0, 0.1, -10.0], rotation = [0.0, -0.7071068, 0.0, 0.7071068] }
+
+[entity id="100" instance=@ext(13) name="sign" parent="48"]
+Transform = { position = [-6.4, 0.0, -5.15], rotation = [0.0, 0.1564345, 0.0, 0.9876883] }
+
+[entity id="100/5"]
+Text = { color = [0.35, 0.65, 1.0, 1.0], text = "Anim Graph" }
+
+[entity id="100/6"]
+Text = { text = "One graph with dead-blend transitions, feathered mask, slot, and clip overrides." }
+
+[entity id="100/7"]
+Text = { text = "assets/scenes/examples/animation_graph.y_scene" }
+
 [entity id="53" name="room_3" parent="1"]
 Transform = {}
 
@@ -544,7 +561,7 @@ Player = { figure = @entity(95), jump_sound = @ext(25) }
 Transform = { position = [-12.6, 0.01, 15.4] }
 
 [entity id="95" name="figure" parent="94"]
-Animator = { clip = "Idle" }
+Animator = { clip = "Idle", graph = @ext(27) }
 AudioSource = { min_distance = 4.0, volume = 0.7 }
 MeshInstance = { mesh = @ext(26) }
 Transform = { rotation = [0.0, 1.0, 0.0, 0.0], scale = [0.8, 0.8, 0.8] }

@@ -88,6 +88,7 @@
 #include "resources/image_mips_tests.h"
 #include "resources/texture_compress_tests.h"
 #include "resources/animation_tests.h"
+#include "animation/yanim_graph_tests.h"
 #include "physics/yphysics_tests.h"
 #include "physics/yphysics_character_tests.h"
 #include "resources/image_png_tests.h"
@@ -139,6 +140,7 @@ int main(int argument_count, char** arguments) {
 
     test_manager_group(yaudio_register_tests);
     test_manager_group(scene_animation_register_tests);
+    test_manager_group(yanim_graph_register_tests);
     test_manager_group(scene_audio_register_tests);
     test_manager_group(hashtable_register_tests);
     test_manager_group(input_register_tests);

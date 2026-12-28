@@ -327,10 +327,20 @@ typedef struct AUDIO_LISTENER_COMP {
 } AUDIO_LISTENER_COMP;
 //END Sound
 
+/** @brief Maximum dynamic clip remaps on one Animator component. */
+#define ANIMATOR_CLIP_OVERRIDES_MAX 16U
+
+typedef struct ANIMATOR_CLIP_OVERRIDE {
+    /** @brief Clip name as referenced by the animation graph. */
+    yname clip;
+    /** @brief Replacement clip name in the model (or clips set in code). */
+    yname replacement;
+} ANIMATOR_CLIP_OVERRIDE;
+
 /**
  * @brief "Animator": plays the animations of the entity's MeshInstance (scene/scene_animation.h), such as those of a character from a
- * glTF file. One clip plays at the start, and the game's code plays others with scene_animation_play. The clip's events, such as
- * steps, are in the model's import settings.
+ * glTF file. Either plays a single clip at the start, or runs an animation graph (.y_anim_graph) with state machines, blend trees,
+ * masks, additive layers, slots and optional clip overrides. The clip's events, such as steps, are in the model's import settings.
  */
 typedef struct ANIMATOR_COMP {
     /** @brief As the model calls it. YNAME_NONE: its first one. Another one is played from the next scene_animation_play on. */
@@ -341,6 +351,10 @@ typedef struct ANIMATOR_COMP {
     b8 is_looping;
     /** @brief `clip` plays when the game starts, or when the entity is made. */
     b8 plays_at_start;
+    /** @brief Optional .y_anim_graph asset. When set, replaces single-clip playback. */
+    ASSET_ID graph;
+    /** @brief Optional clip remaps so one graph can drive multiple characters with different clip names. */
+    YLIST(ANIMATOR_CLIP_OVERRIDE, ANIMATOR_CLIP_OVERRIDES_MAX) clip_overrides;
 } ANIMATOR_COMP;
 
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only

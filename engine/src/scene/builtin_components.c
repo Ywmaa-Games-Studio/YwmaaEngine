@@ -147,11 +147,17 @@ YPROPERTY_STRUCT(AUDIO_LISTENER_COMP, AUDIO_LISTENER_COMP_DEFAULT,
     YPROPERTY_BOOL(AUDIO_LISTENER_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Whether it hears in place of the camera")));
 //END Sound
 
+YPROPERTY_STRUCT(ANIMATOR_CLIP_OVERRIDE, ((ANIMATOR_CLIP_OVERRIDE){0}),
+    YPROPERTY_YNAME(ANIMATOR_CLIP_OVERRIDE, clip, YPROP_ALL, .tooltip = YHELP("Clip name in the animation graph")),
+    YPROPERTY_YNAME(ANIMATOR_CLIP_OVERRIDE, replacement, YPROP_ALL, .tooltip = YHELP("Clip name in the model to play instead")));
+
 YPROPERTY_STRUCT(ANIMATOR_COMP, ANIMATOR_COMP_DEFAULT,
     YPROPERTY_YNAME(ANIMATOR_COMP, clip, YPROP_ALL, .tooltip = YHELP("An animation of the model. Empty: its first one")),
     YPROPERTY_F32(ANIMATOR_COMP, speed, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.05, .tooltip = YHELP("2: twice as fast. 0: it stands still. Below 0: backwards")),
     YPROPERTY_BOOL(ANIMATOR_COMP, is_looping, YPROP_ALL, .label = "Looping", .tooltip = YHELP("From the beginning again after the end")),
-    YPROPERTY_BOOL(ANIMATOR_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start", .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")));
+    YPROPERTY_BOOL(ANIMATOR_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start", .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")),
+    YPROPERTY_ASSET_ID(ANIMATOR_COMP, graph, YPROP_ALL, .asset_type = ASSET_TYPE_ANIM_GRAPH, .tooltip = YHELP("A .y_anim_graph file. When set, drives the animation instead of clip")),
+    YPROPERTY_LIST(ANIMATOR_COMP, clip_overrides, YPROPERTY_NESTED(ANIMATOR_COMP, clip_overrides.items[0], ANIMATOR_CLIP_OVERRIDE, 0), YPROP_ALL, .tooltip = YHELP("Remap graph clip names to different clips on this character")));
 
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),

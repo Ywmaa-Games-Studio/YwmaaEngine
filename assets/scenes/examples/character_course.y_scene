@@ -15,6 +15,7 @@ description = "Stairs, slopes and moving platforms for a character. Played by th
 10 = { id = "f408c893-927c-4788-be3a-d5ccaf1e949e", path = "res://models/Rogue.glb" }
 11 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
 12 = { id = "464f13ec-3765-4710-8a78-16f4471c7235", path = "res://sounds/jump.wav" }
+13 = { id = "c7b91e20-3a4f-4d5e-8b6c-1d2e3f4a5b6c", path = "res://animations/character_locomotion.y_anim_graph" }
 
 [entity id="1a2b94e3" name="character_course"]
 Surroundings = { scene = @ext(11) }
@@ -256,7 +257,7 @@ Player = { figure = @entity(bba34d2e), jump_sound = @ext(12) }
 Transform = { position = [0.0, 0.1, 9.0] }
 
 [entity id="bba34d2e" name="figure" parent="94d1ad94"]
-Animator = { clip = "Idle" }
+Animator = { clip = "Idle", graph = @ext(13) }
 AudioSource = { min_distance = 4.0, volume = 0.7 }
 MeshInstance = { mesh = @ext(10) }
 Transform = { rotation = [0.0, 1.0, 0.0, -4.371139e-8], scale = [0.8, 0.8, 0.8] }

@@ -3,6 +3,7 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <animation/yanim_graph_system.h>
 #include <core/console.h>
 #include <core/event.h>
 #include <core/ymemory.h>
@@ -11,6 +12,7 @@
 #include <math.h>
 #include <math/ymath.h>
 #include <scene/scene_animation.h>
+#include <scene/scene_file.h>
 #include <stdio.h>
 #include <string.h>
 #include <systems/asset_system.h>
@@ -24,6 +26,7 @@
 static const ASSET_ID fox_id = {.hi = 0x6666666600004000ULL, .lo = 0x8000000000000001ULL};
 static const ASSET_ID stone_id = {.hi = 0x6666666600004000ULL, .lo = 0x8000000000000002ULL};
 static const ASSET_ID broken_id = {.hi = 0x6666666600004000ULL, .lo = 0x8000000000000003ULL};
+static const ASSET_ID graph_id = {.hi = 0x6666666600004000ULL, .lo = 0x8000000000000004ULL};
 
 //START Helpers
 static struct {
@@ -58,7 +61,16 @@ static b8 files_write(void) {
                                                               "anim:Walk.events = [{ name = \"right\", time = 0.5 }, { name = \"left\", time = 0.1 }, { name = \"far\", time = 50 }]\n") &&
            text_write(FOLDER "/assets/models/stone.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nvn 0 0 1\nvt 0 0\no Stone\nf 1/1/1 2/1/1 3/1/1\n") &&
            text_write(FOLDER "/assets/models/stone.obj.import", "!version = 1\nid = \"66666666-0000-4000-8000-000000000002\"\n") && text_write(FOLDER "/assets/models/broken.glb", "nothing") &&
-           text_write(FOLDER "/assets/models/broken.glb.import", "!version = 1\nid = \"66666666-0000-4000-8000-000000000003\"\n");
+           text_write(FOLDER "/assets/models/broken.glb.import", "!version = 1\nid = \"66666666-0000-4000-8000-000000000003\"\n") &&
+           text_write(FOLDER "/assets/animations/fox_graph.y_anim_graph",
+               "!version = 1\n"
+               "id = \"66666666-0000-4000-8000-000000000004\"\n"
+               "output = \"upper_slot\"\n"
+               "\n[param name=\"speed\"]\ntype = \"float\"\nmin = 0\nmax = 4\n"
+               "\n[node name=\"loco\" type=\"blend_1d\"]\nparam = \"speed\"\nsamples = [{ clip = \"Survey\", x = 0 }, { clip = \"Walk\", x = 1 }, { clip = \"Run\", x = 3 }]\n"
+               "\n[node name=\"sm\" type=\"state_machine\"]\nentry = \"ground\"\n"
+               "\n[state machine=\"sm\" name=\"ground\"]\nnode = \"loco\"\n"
+               "\n[node name=\"upper_slot\" type=\"slot\"]\nslot = \"Upper\"\nsource = \"sm\"\n");
 }
 
 static b8 begin(b8 ignores_plays_at_start) {
@@ -70,6 +82,7 @@ static b8 begin(b8 ignores_plays_at_start) {
     test.jobs = system_start(job_system_init, &(JOB_SYSTEM_CONFIG){.frame_worker_count = 2, .io_worker_count = 2});
     test.assets = system_start(asset_system_init, 0);
     model_system_init();
+    anim_graph_system_init();
     if (!yname_system_init()) return false;  // Unless it runs already.
     test.tree = scene_tree_create(0);
     if (!test.console || !test.events || !test.resources || !test.jobs || !test.assets || !test.tree) return false;
@@ -396,10 +409,72 @@ static u8 many_at_once(void) {
     return end();
 }
 
+static u8 graph_component_and_reload(void) {
+    expect_to_be_true(begin(false));
+    ANIMATOR_COMP anim = ANIMATOR_COMP_DEFAULT;
+    anim.graph = graph_id;
+    const ENTITY_HANDLE fox = fox_add(fox_id, anim, 0);
+    models_load();
+    // Parameter set before evaluation persists once graph loads.
+    expect_to_be_true(scene_animation_float_set(test.animation, fox, "speed", 1.0f));
+    frame(FRAME);
+    expect_to_be_true(scene_animation_graph_get(test.animation, fox) != 0);
+    expect_float_to_be(1.0f, scene_animation_float_get(test.animation, fox, "speed"));
+    expect_should_be(yname_hash("ground"), scene_animation_graph_state_get(test.animation, fox, "sm"));
+
+    // Runtime clip override remaps Walk -> Run without resetting playback.
+    expect_to_be_true(scene_animation_clip_override_set(test.animation, fox, "Walk", "Run"));
+    frame(FRAME);
+    expect_to_be_true(scene_animation_clip_override_clear(test.animation, fox, "Walk"));
+    frame(FRAME);
+
+    // One-shot slot playback and stop.
+    expect_to_be_true(scene_animation_slot_play(test.animation, fox, "Upper", "Survey", 0.05f, 0.05f, 1.0f));
+    expect_to_be_true(scene_animation_slot_is_playing(test.animation, fox, "Upper"));
+    frame(FRAME);
+    expect_to_be_true(scene_animation_slot_stop(test.animation, fox, "Upper", 0.0f));
+    expect_to_be_false(scene_animation_slot_is_playing(test.animation, fox, "Upper"));
+
+    // Hot-reload .y_anim_graph preserves parameter values via param_cache.
+    const YANIM_GRAPH* g_before = scene_animation_graph_get(test.animation, fox);
+    const u64 rev_before = g_before->revision;
+    ANIM_GRAPH_HANDLE gh = anim_graph_acquire("fox_graph");
+    expect_to_be_true(asset_handle_is_set(gh.asset));
+    asset_system_reload(gh.asset);
+    job_system_drain();
+    asset_system_update();
+    frame(FRAME);
+    const YANIM_GRAPH* g_after = scene_animation_graph_get(test.animation, fox);
+    expect_to_be_true(g_after && g_after->revision != rev_before);
+    expect_float_to_be(1.0f, scene_animation_float_get(test.animation, fox, "speed"));
+    anim_graph_release(gh);
+
+    // Events from leader Walk clip flow through scene_animation_events.
+    u32 total_steps = 0;
+    for (u32 i = 0; i < 20; ++i) {
+        frame(FRAME);
+        total_steps += marks(fox, "left") + marks(fox, "right");
+    }
+    expect_to_be_true(total_steps >= 1);
+
+    // .y_scene save/load preserves graph & clip_overrides.
+    ANIMATOR_COMP* ac = animator_get(fox);
+    ac->clip_overrides.count = 1;
+    ac->clip_overrides.items[0] = (ANIMATOR_CLIP_OVERRIDE){.clip = yname_create("Walk"), .replacement = yname_create("Run")};
+    expect_to_be_true(filesystem_create_parent_folders(FOLDER "/assets/scenes/graph_test.y_scene"));
+    expect_to_be_true(scene_file_save(test.tree, fox, FOLDER "/assets/scenes/graph_test.y_scene", 0));
+    const ENTITY_HANDLE loaded = scene_file_load(test.tree, FOLDER "/assets/scenes/graph_test.y_scene", ENTITY_HANDLE_INVALID);
+    expect_to_be_true(entity_handle_is_valid(loaded));
+    const ANIMATOR_COMP* lac = animator_get(loaded);
+    expect_to_be_true(lac && asset_id_equal(lac->graph, graph_id) && lac->clip_overrides.count == 1 && lac->clip_overrides.items[0].clip == yname_hash("Walk") && lac->clip_overrides.items[0].replacement == yname_hash("Run"));
+    return end();
+}
+
 void scene_animation_register_tests(void) {
     test_manager_register_test(the_component_plays, "Animator: it plays as the component says, with every kind of model");
     test_manager_register_test(code_plays, "Animator: play, fade, stop, pause and jump from code");
     test_manager_register_test(events_are_told_once, "Animator: events of .import files are told once");
     test_manager_register_test(poses_are_open, "Animator: poses, joints, callbacks and own clips");
     test_manager_register_test(many_at_once, "Animator: many at once, and some leave");
+    test_manager_register_test(graph_component_and_reload, "Animator: .y_anim_graph playback, overrides, events and .y_scene round-trip");
 }

@@ -1,0 +1,29 @@
+!version = 1
+id = "d8a12b30-4c5e-4f6a-9b7c-2e3f4a5b6c7d"
+description = "Characters driven by one .y_anim_graph asset with dead-blend transitions, feathered upper-body slot, and clip overrides."
+
+[ext_resource]
+1 = { id = "1bbdf20c-bbde-4dc2-a453-9349b3ace45e", path = "res://scenes/examples/daylight.y_scene" }
+2 = { id = "fb737ccc-7328-41dc-849b-a5cf77d4de37", path = "res://materials/look_floor.y_material" }
+3 = { id = "7e320c0a-eb9e-479e-833f-4b5c6c3ec864" }
+4 = { id = "f408c893-927c-4788-be3a-d5ccaf1e949e", path = "res://models/Rogue.glb" }
+5 = { id = "c7b91e20-3a4f-4d5e-8b6c-1d2e3f4a5b6c", path = "res://animations/character_locomotion.y_anim_graph" }
+
+[entity id="1" name="animation_graph"]
+Surroundings = { scene = @ext(1) }
+Transform = {}
+
+[entity id="2" name="floor" parent="1"]
+Collider = {}
+MeshInstance = { material_override = @ext(2), mesh = @ext(3) }
+Transform = { position = [0.0, -0.1, 0.0], scale = [4.0, 0.2, 3.0] }
+
+[entity id="3" name="rogue_graph" parent="1"]
+Animator = { graph = @ext(5) }
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [-0.9, 0.0, 0.0], scale = [0.8, 0.8, 0.8] }
+
+[entity id="4" name="rogue_override" parent="1"]
+Animator = { clip_overrides = [{ clip = "Idle", replacement = "Cheer" }], graph = @ext(5) }
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [0.9, 0.0, 0.0], scale = [0.8, 0.8, 0.8] }

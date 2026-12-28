@@ -14,6 +14,9 @@ typedef struct EDITOR_ANIMATION {
     SCENE_ANIMATION* scene;  // beside the editor's tree, from the first look on
     ENTITY_HANDLE entity;    // that is looked at, or none
     yname clip;              // what its Animator had chosen when it began
+    ASSET_ID graph;          // what graph its Animator had chosen when it began
+    b8 is_paused;
+    i32 slot_clips[8];       // selected clip index per slot node in preview UI
     native_clock clock;
 } EDITOR_ANIMATION;
 

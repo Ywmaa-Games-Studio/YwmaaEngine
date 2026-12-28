@@ -65,7 +65,7 @@ b8 player_start(PLAYER* player, const GAME* game) {
         camera_position_set(game->camera, vec(m[12], m[13] + player->eye_height, m[14]));
     }
     camera_rotation_euler_set(game->camera, vec(input_xr_active() ? 0.0f : deg_to_rad(-14.0f), player->camera_yaw, 0));
-    PRINT_INFO("Walk: WASD, look: right mouse button, jump: Space, crouch: X, from behind or through its eyes: C. In VR: the sticks, jump and crouch with the right one.");
+    PRINT_INFO("Walk: WASD, look: right mouse button, jump: Space, crouch: X, cheer: G, from behind or through its eyes: C. In VR: the sticks, jump and crouch with the right one.");
     return true;
 }
 //END Starting
@@ -155,7 +155,16 @@ static void figure_update(PLAYER* player, const GAME* game, b8 is_hidden, f32 he
     const f32 speed = ysqrt(hero->velocity.x * hero->velocity.x + hero->velocity.z * hero->velocity.z);
     const b8 is_in_air = !hero->is_on_ground && (player->had_jump || hero->air_time > 0.15f);  // Not on each step of the stairs.
     animator->speed = 1.0f;
-    if (is_in_air) {
+    if (scene_animation_graph_get(animation, player->settings.figure)) {
+        scene_animation_float_set(animation, player->settings.figure, "speed", speed);
+        scene_animation_bool_set(animation, player->settings.figure, "in_air", is_in_air);
+        if (is_in_air && !player->was_in_air && player->had_jump) {
+            scene_animation_trigger_set(animation, player->settings.figure, "jump");
+        }
+        if (input_is_key_just_pressed(KEY_G)) {
+            scene_animation_slot_play(animation, player->settings.figure, "UpperBody", "Cheer", -1.0f, -1.0f, 1.0f);
+        }
+    } else if (is_in_air) {
         if (!player->was_in_air && player->had_jump) scene_animation_play(animation, player->settings.figure, "Jump_Start", false, 0.05f);
         else if (!player->had_jump || scene_animation_has_ended(animation, player->settings.figure)) scene_animation_play(animation, player->settings.figure, "Jump_Idle", true, 0.15f);
     } else if (speed > player->settings.speed * 0.6f) {

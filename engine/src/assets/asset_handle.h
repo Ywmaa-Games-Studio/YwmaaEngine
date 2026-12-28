@@ -30,6 +30,10 @@ typedef struct SOUND_HANDLE {
     ASSET_HANDLE asset;
 } SOUND_HANDLE;
 
+typedef struct ANIM_GRAPH_HANDLE {
+    ASSET_HANDLE asset;
+} ANIM_GRAPH_HANDLE;
+
 /** @brief Whether it was ever one. It may be gone by now. */
 YINLINE b8 asset_handle_is_set(ASSET_HANDLE handle) {
     return handle.generation != 0;

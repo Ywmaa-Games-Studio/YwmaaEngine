@@ -1,0 +1,77 @@
+!version = 1
+id = "c7b91e20-3a4f-4d5e-8b6c-1d2e3f4a5b6c"
+output = "upper_slot"
+
+[param name="speed"]
+max = 6
+min = 0
+type = "float"
+
+[param name="in_air"]
+type = "bool"
+
+[param name="jump"]
+type = "trigger"
+
+[mask name="UpperBody"]
+rules = [{ fade_depth = 1, include_children = true, joint = "spine", weight = 1 }]
+
+[node name="locomotion" type="blend_1d"]
+param = "speed"
+samples = [{ clip = "Idle", x = 0 }, { clip = "Walking_A", x = 0.8 }, { clip = "Running_A", x = 3.6 }]
+sync_group = "loco"
+sync_markers = ["step"]
+
+[node name="main_sm" type="state_machine"]
+entry = "ground"
+
+[node name="upper_slot" type="slot"]
+blend_in = 0.1
+blend_out = 0.15
+mask = "UpperBody"
+slot = "UpperBody"
+source = "main_sm"
+
+[state machine="main_sm" name="ground"]
+node = "locomotion"
+
+[state machine="main_sm" name="jump_start"]
+clip = "Jump_Start"
+loop = false
+
+[state machine="main_sm" name="jump_idle"]
+clip = "Jump_Idle"
+
+[state machine="main_sm" name="jump_land"]
+clip = "Jump_Land"
+loop = false
+
+[transition machine="main_sm" from="*" to="jump_start"]
+conditions = [{ op = "triggered", param = "jump" }]
+duration = 0.08
+priority = 10
+
+[transition machine="main_sm" from="jump_start" to="jump_idle"]
+duration = 0.12
+exit_time = 0.85
+
+[transition machine="main_sm" from="ground" to="jump_idle"]
+conditions = [{ op = "is_true", param = "in_air" }]
+duration = 0.12
+
+[transition machine="main_sm" from="jump_idle" to="jump_land"]
+conditions = [{ op = "is_false", param = "in_air" }]
+duration = 0.08
+
+[transition machine="main_sm" from="jump_start" to="jump_land"]
+conditions = [{ op = "is_false", param = "in_air" }]
+duration = 0.08
+
+[transition machine="main_sm" from="jump_land" to="ground"]
+conditions = [{ op = "gt", param = "speed", value = 0.25 }]
+duration = 0.12
+priority = 2
+
+[transition machine="main_sm" from="jump_land" to="ground"]
+duration = 0.15
+exit_time = 0.9

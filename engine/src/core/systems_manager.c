@@ -24,6 +24,7 @@
 #include "systems/asset_system.h"
 #include "systems/model_system.h"
 #include "resources/skybox.h"
+#include "animation/yanim_graph_system.h"
 #include "systems/camera_system.h"
 #include "systems/render_view_system.h"
 #include "systems/material_system.h"
@@ -542,6 +543,7 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
     // In this order: what uses others comes after them.
     model_system_init();
     sky_system_init();
+    anim_graph_system_init();
 
     // Light system.
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_LIGHT, light_system_init, light_system_shutdown, 0, 0)) {

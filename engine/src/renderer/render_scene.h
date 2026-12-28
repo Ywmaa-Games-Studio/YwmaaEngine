@@ -151,6 +151,8 @@ YAPI const char* render_scene_instance_animation_name_get(const struct RENDER_SC
 YAPI b8 render_scene_instance_pose_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const JOINT_POSE* pose, u32 joint_count);
 /** @brief The same with the out_skin_matrices of animation_pose_matrices. Costs next to nothing if they are the same as before. */
 YAPI b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* skin_matrices, u32 joint_count);
+/** @brief Updates both joint matrices (for rigid attached parts) and skin matrices (for GPU skinning) at once. */
+YAPI b8 render_scene_instance_pose_matrices_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* joint_matrices, const Matrice4* skin_matrices, u32 joint_count);
 /** @brief The joints and animations of the instance's mesh. 0 while it is loading, or if it has none. Ask again in each frame. */
 YAPI const SKELETON* render_scene_instance_skeleton_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
 //END Skeletal animation

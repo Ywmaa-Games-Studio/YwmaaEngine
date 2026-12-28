@@ -507,6 +507,27 @@ b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Mat
     return scene_tree_matrix_get(tree, entity, false, out_matrix);
 }
 
+void scene_tree_entity_world_override(SCENE_TREE* tree, ENTITY_HANDLE entity, const Matrice4* world_matrix) {
+    if (!tree || !world_matrix || !yworld_is_alive(tree->world, entity)) return;
+    WORLD_TRANSFORM_COMP* wt = yworld_get(tree->world, entity, tree->world_transform);
+    if (wt) wt->matrix = *world_matrix;
+    scene_sync_entity_matrix_set(&tree->state->sync, tree, entity, world_matrix);
+
+    // Propagate down descendants using their local Transforms and parent WorldTransform.
+    for (ENTITY_HANDLE cur = scene_tree_next(tree, entity, entity); entity_handle_is_valid(cur); cur = scene_tree_next(tree, entity, cur)) {
+        const HIERARCHY_COMP* links = yworld_get(tree->world, cur, tree->hierarchy);
+        const TRANSFORM_COMP* tr = yworld_get(tree->world, cur, tree->transform);
+        WORLD_TRANSFORM_COMP* cwt = yworld_get(tree->world, cur, tree->world_transform);
+        if (!links || !tr || !cwt) continue;
+        const WORLD_TRANSFORM_COMP* pwt = yworld_get(tree->world, links->parent, tree->world_transform);
+        Matrice4 local;
+        local_matrix(tr, &local);
+        if (pwt) matrix_multiply(&local, &pwt->matrix, &cwt->matrix);
+        else cwt->matrix = local;
+        scene_sync_entity_matrix_set(&tree->state->sync, tree, cur, &cwt->matrix);
+    }
+}
+
 // The physics look at what others changed, and only at that. What they changed themselves is only for drawing.
 static void physics_marks_take(const SCENE_TREE* tree) {
     ECS_STORAGE* storage = yworld_storage(tree->world);
@@ -640,6 +661,8 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(audio_source, "AudioSource", AUDIO_SOURCE_COMP, .description = YHELP("A sound that comes from where the entity is, or music that is the same everywhere. It plays at the start, or when the game's code says so. The camera hears it, or an AudioListener."), .properties = builtin_properties.audio_source);
     REGISTER(audio_listener, "AudioListener", AUDIO_LISTENER_COMP, .description = YHELP("Hears in place of the camera, such as a character that the camera looks at from far away. A scene without one is fine: then the camera hears."), .properties = builtin_properties.audio_listener);
     REGISTER(animator, "Animator", ANIMATOR_COMP, .description = YHELP("Plays the animations of the entity's MeshInstance, such as those of a character from a glTF file: one at the start, and others when the game's code says so."), .properties = builtin_properties.animator);
+    REGISTER(joint_attachment, "JointAttachment", JOINT_ATTACHMENT_COMP, .description = YHELP("Rigidly attaches this entity (and its subtree) to a socket or joint of a target entity's skeleton."), .properties = builtin_properties.joint_attachment);
+    REGISTER(timeline_player, "TimelinePlayer", TIMELINE_PLAYER_COMP, .description = YHELP("Plays a .y_anim timeline clip driving reflected component properties and events on this entity or its subtree."), .properties = builtin_properties.timeline_player);
     REGISTER(text, "Text", TEXT_COMP, .description = YHELP("Letters in the world, such as on a sign. They look along the entity's +Z axis. It needs a Transform."), .properties = builtin_properties.text, .drop = component_changed, .changed = component_changed);
     REGISTER(area_switch, "AreaSwitch", AREA_SWITCH_COMP, .description = YHELP("Switches entities on or off when a character comes near, such as the light in a room. It needs a TriggerArea and a Collider on the same entity. What is off isn't drawn, gives no light, changes no picture and plays no animation. In a scene without a CharacterController everything is on. In the editor too, but an effect over the whole picture only while its camera is in the area."), .properties = builtin_properties.area_switch);
     REGISTER(drawn_transform, "DrawnTransform", TRANSFORM_COMP, .drop = component_changed);

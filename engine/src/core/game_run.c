@@ -63,7 +63,7 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     physics.user_data = run;
     if (game->tree) game->physics = scene_physics_create(&physics);
     if (game->tree) game->audio = scene_audio_create(&(SCENE_AUDIO_CONFIG){.tree = game->tree, .camera = config->camera, .leaves_output_closed = config->leaves_audio_output_closed});
-    if (game->tree) game->animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = game->tree, .render_scene = config->render_scene, .audio = game->audio});
+    if (game->tree) game->animation = scene_animation_create(&(SCENE_ANIMATION_CONFIG){.tree = game->tree, .render_scene = config->render_scene, .audio = game->audio, .camera = config->camera});
     const char* problem = 0;
     if (!game->physics || !game->audio || !game->animation || !game->schedule || !game->fixed_schedule) problem = "there is no memory";
     // First, so that the scene's components have their types.

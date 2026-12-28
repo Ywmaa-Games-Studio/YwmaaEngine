@@ -80,3 +80,57 @@ Finished steps of the animation system. For what comes next, see [roadmap-animat
 | `zig build pictures -Doptimize=ReleaseFast` (`vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`) | **`PICTURES: all the same`** |
 | Cross-platform builds (`x86_64-windows`, `aarch64-linux-android`, `aarch64-linux-android -Dopenxr=true`, `-Dui=none`, `wasm32-emscripten -Doptimize=ReleaseSmall`) | All 5 built cleanly |
 | Runtime smoke test (Linux Wayland + Vulkan, RTX 3070 Laptop GPU, Debug) | `--example=animation_graph` (170.9 FPS) and `--character-course` (140.1 FPS): 0 validation errors, 0 leaks, clean shutdown |
+
+## Steps 1 & 3: Unified Curves, `.y_anim` Timelines, Root Motion, Distance Matching, Joint Attachments & LOD Throttling (2026-12-28)
+
+- **Unified Curve Core & `.y_anim` Timelines (Step 1):**
+  - [yanim_curve.h](../engine/src/animation/yanim_curve.h): shared evaluator for `STEP`, `LINEAR`, `HERMITE`, 2D `CUBIC_BEZIER` (bounded Newton-Raphson + bisection), 18 easing curves, hint-accelerated segment lookup, float & shortest-hemisphere quaternion eval; `animation_system.c`'s `channel_sample()` now delegates directly to it.
+  - [yanim_clip.h](../engine/src/animation/yanim_clip.h) & [yanim_clip_system.h](../engine/src/animation/yanim_clip_system.h): canonical `ytext` `.y_anim` clip asset (`ASSET_TYPE_ANIM_CLIP`, folder `"animations"`, `uses_gpu = false`) carrying skeletal, morph, and reflected `YPROPERTY_DESC` property tracks plus events, with background loading and hot-reload. Added [`demo_timeline.y_anim`](../assets/animations/demo_timeline.y_anim), Asset Browser icon/filter (`"Anim Clips"`), and `Animator.extra_clips` so external `.y_anim` skeletal clips can play beside a model's own clips.
+  - [yanim_timeline.h](../engine/src/animation/yanim_timeline.h) & `TimelinePlayer`: binds reflected `YPROPERTY_DESC` tracks to self or a named descendant with zero-allocation advance and deterministic event dispatch across forward, reverse, and multi-loop wraps.
+- **Root Motion, Trajectory Table & Distance Matching (Step 3):**
+  - [yanim_root_motion.h](../engine/src/animation/yanim_root_motion.h): twist-swing yaw decomposition, `OFF` / `XZ_YAW` (keeps Y hip bob & pitch/roll in pose) / `FULL_3D` modes, named or auto-detected root joint, continuous forward/reverse/multi-loop wrap deltas, flat 30 Hz `YANIM_ROOT_TRAJECTORY`, O(log N) distance/height matching (`ADVANCE`, `FROM_START`, `TO_END`, `HEIGHT`), and `yanim_root_trajectory_sample_relative()` ready for future Motion Matching.
+  - Integrated into [yanim_graph.h](../engine/src/animation/yanim_graph.h) via graph-level `root_motion_mode`/`root_joint`, node/state `distance_mode`/`distance_param`/`min_rate`/`max_rate`, dead-blend root velocity fields, parallel `root_regs[]` blended across the entire pose DAG, `yanim_graph_advance_no_pose`, and per-item `dt`/`use_item_dt`/`skip_pose`/`out_root_delta` on `YANIM_GRAPH_BATCH_ITEM`.
+  - Exposed on `Animator` (`root_motion`, `root_joint`, `root_motion_apply`, `root_motion_target`) with pull API (`scene_animation_root_motion_get`) and optional auto-apply to `TRANSFORM`, `CHARACTER`, or `RIGID_BODY` (preserving gravity/jump Y in `XZ_YAW`).
+- **Rigid Parts, Named Sockets & `JointAttachment` (Step 3):**
+  - Model-internal rigid parts hanging on a joint (`attached_joint_plus1` / `attached_joint`, backwards-compatible without a cooked version bump) update directly from `joint_matrices` in `render_scene_instance_pose_matrices_set` with zero GPU skinning cost.
+  - Authored named sockets in `.import` (`skel:<name>.sockets`) cook into bytes `[4..12]` of `COOKED_CHUNK_SKELETON` (backwards-compatible) as `SKELETON_SOCKET` entries on `SKELETON`, queried via `scene_animation_socket_matrix_get` (and preferred fallback in `scene_animation_joint_matrix_get`).
+  - Added reflected `JointAttachment` ECS component (`target`, `joint`, `inherit_rotation`, `inherit_scale`) evaluated in depth-sorted order with immediate subtree `WorldTransform` propagation via `scene_tree_entity_world_override`.
+- **Distance / Frustum LOD Throttling / URO (Step 3):**
+  - Screen-size/distance update tiers (1/2/4/8 frames) + Gribb-Hartmann frustum culling + deterministic stagger `((frame_index + entity.index) % interval) == 0` + off-screen `CullPose` (default for `AUTO`: advance SM/slots/events/root-motion with zero bone sampling/upload) or `CullCompletely` + optional parallel skipped-frame pose interpolation batch.
+  - Automatically disabled (full-rate) when headless with no camera or manual `scene_animation_lod_view_set`.
+  - Added `ANIMATOR_COMP.lod_mode` (`AUTO`, `ALWAYS_FULL`, `CULL_POSE`, `CULL_COMPLETELY`), LOD config/view/stats API, and `game_run.c` camera wiring.
+
+**Compared with Unreal, Unity, and Godot:**
+
+| | Unreal | Unity | Godot | Here |
+|---|---|---|---|---|
+| Curves & timelines | Curve assets + Sequencer | AnimationCurve + Timeline | Animation tracks / Bezier | One `yanim_curve` core powering skeletal clips, `.y_anim`, and `TimelinePlayer` (`YPROPERTY_DESC`) |
+| Root motion | Per-anim root extraction into CharacterMovement | Humanoid/generic delta + `OnAnimatorMove` | `RootMotionView` manual pull | Parallel `root_regs[]` across the whole DAG, continuous loop-wrap deltas, pull **and** auto-apply (`TRANSFORM`/`CHARACTER`/`RIGID_BODY`) |
+| Distance matching | Pose/Distance Matching plugin nodes | Custom / third-party | Custom | Built-in O(log N) `ADVANCE`/`FROM_START`/`TO_END`/`HEIGHT` on 30 Hz `YANIM_ROOT_TRAJECTORY` (Motion Matching-ready) |
+| Joint attachments | Skeletal Mesh Sockets + AttachToComponent | Transform parent to bone | `BoneAttachment3D` | Rigid model parts (zero skinning) + `.import` named sockets + `JointAttachment` with immediate subtree propagation |
+| Update-rate LOD (URO) | `AnimUpdateRateOptimizations` + `VisibilityBasedAnimTickOption` | `AnimatorCullingMode` + manual rate | Manual throttle | Screen-size tiers (1/2/4/8) + frustum culling + deterministic stagger + `CullPose`/`CullCompletely` + parallel pose interp |
+
+**Benchmark (`zig build animation-benchmark`):**
+
+- **Full-rate:** 1,000 chars × 40 joints × 120 frames (instance = 6,480 B, 6.18 MiB total)
+  - 1-thread: **13.383 ms/frame** (13.38 µs/char)
+  - Parallel: **1.372 ms/frame** (1.37 µs/char) — **9.75× speedup**
+  - Steady-state allocs: **0**, `1T == NT` checksum: **EXACT** (`0x1e0de7944d6ca057`)
+- **Root Motion + Mixed LOD Crowd:** 1,000 chars (25% full, 25% 1/2×, 25% 1/4×, 25% `CullPose`)
+  - 1-thread: **7.043 ms/frame** (7.04 µs/char)
+  - Parallel: **0.745 ms/frame** (0.74 µs/char) — **9.46× speedup** (**1.84×** vs. full-rate NT)
+  - Steady-state allocs: **0**, `1T == NT` checksum: **EXACT** (`0xed089e590323ba28`)
+
+**Checked (2026-12-28):**
+
+| What | Result |
+|---|---|
+| `zig build test-animation` (ReleaseSafe & Debug, threaded & `-DYMEMORY_NO_THREADS`) | **20/20** on all 4 variants, 0 warnings, 0 leaks in animation code |
+| `zig build animation-benchmark` | Full-rate 1.372 ms/frame (9.75×); RM + LOD crowd 0.745 ms/frame (9.46× / 1.84× vs full-rate NT); 0 allocs; exact `1T == NT` |
+| `zig build test-tsan` | **173/173** steps passed, 0 warnings, 0 data races (incl. `animation_test_tsan` & `scene_test_tsan` 96/96) |
+| `zig build test-determinism` (64-bit, Debug, no-threads, Debug no-threads) | **3/3** on all 4 variants |
+| `zig build assets` | 248 files / 473 parts, 0 cooked, 124 unchanged, 0 failed |
+| `zig build docs` & `zig build test-docs` | 44 pages (8 changed); all scripting examples & reference checks passed |
+| `zig build test-unit` (4 parts: 151/0/0, 150/0/1, 208/0/0, 220/0/0) | **729 passed, 0 failed, 1 skipped** (incl. `timeline_and_attachments_and_lod` & updated `property_tests.c`) |
+| `editor-pictures`, `ui-pictures` (60 screens), `test-games`, `test-scene`, `test-physics`, `test-schedule`, `test-render-extract`, `test-audio`, `test-memory` | Passed |
+| Cross-platform & flag builds (`-Dphysics=none`, `-Dui=none`, `x86_64-windows`, `aarch64-linux-android`, `wasm32-emscripten -Doptimize=ReleaseSmall`) | All 5 passed (Emscripten `emcc` link verified with `EMSDK_PYTHON`) |

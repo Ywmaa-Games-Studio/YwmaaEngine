@@ -29,6 +29,8 @@ typedef struct GEOMETRY_CONFIG {
     yname material_slot;
     /** @brief Filled by the mesh loader, or by the geometry system for geometry made in code. */
     GEOMETRY_ANALYSIS analysis;
+    /** @brief Rigid part attached to a skeleton joint index (+1, so 0 = none / unattached). */
+    u32 attached_joint_plus1;
 } GEOMETRY_CONFIG;
 
 #define DEFAULT_GEOMETRY_NAME "default"

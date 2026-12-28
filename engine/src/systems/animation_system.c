@@ -1,5 +1,6 @@
 #include "animation_system.h"
 
+#include "animation/yanim_curve.h"
 #include "core/ymemory.h"
 #include "math/ymath.h"
 #include "memory/scratch_arena.h"
@@ -23,6 +24,9 @@ void skeleton_destroy(SKELETON* skeleton) {
     if (skeleton->joints) {
         yfree(skeleton->joints);
     }
+    if (skeleton->sockets) {
+        yfree(skeleton->sockets);
+    }
     yfree(skeleton);
 }
 
@@ -35,55 +39,15 @@ void animation_pose_rest(const SKELETON* skeleton, JOINT_POSE* out_pose) {
 }
 
 static void channel_sample(const ANIMATION_CHANNEL* channel, f32 time, f32* out_value) {
-    u32 components = channel->path == ANIMATION_PATH_ROTATION ? 4 : 3;
-    b8 cubic = channel->interpolation == ANIMATION_INTERPOLATION_CUBIC;
-    u32 stride = cubic ? components * 3 : components;
-    // A cubic key's value comes after its incoming tangent.
-    const f32* values = channel->values + (cubic ? components : 0);
-
-    // The last key at or before time.
-    u32 first = 0;
-    u32 last = channel->key_count - 1;
-    while (first < last) {
-        u32 middle = (first + last + 1) / 2;
-        if (channel->times[middle] <= time) {
-            first = middle;
-        } else {
-            last = middle - 1;
-        }
-    }
-
-    const f32* v0 = values + (u64)first * stride;
-    if (first + 1 >= channel->key_count || time <= channel->times[first] || channel->interpolation == ANIMATION_INTERPOLATION_STEP) {
-        for (u32 i = 0; i < components; ++i) {
-            out_value[i] = v0[i];
-        }
-        return;
-    }
-
-    const f32* v1 = v0 + stride;
-    f32 span = channel->times[first + 1] - channel->times[first];
-    f32 s = (time - channel->times[first]) / span;
-
-    if (cubic) {
-        // The cubic Hermite spline of the glTF specification.
-        f32 s2 = s * s;
-        f32 s3 = s2 * s;
-        for (u32 i = 0; i < components; ++i) {
-            f32 out_tangent = v0[components + i];
-            f32 in_tangent = *(v1 + i - components);
-            out_value[i] = (2.0f * s3 - 3.0f * s2 + 1.0f) * v0[i] + span * (s3 - 2.0f * s2 + s) * out_tangent +
-                           (-2.0f * s3 + 3.0f * s2) * v1[i] + span * (s3 - s2) * in_tangent;
-        }
-    } else if (channel->path == ANIMATION_PATH_ROTATION) {
-        Quaternion q = Quaternion_slerp((Quaternion){{{v0[0], v0[1], v0[2], v0[3]}}}, (Quaternion){{{v1[0], v1[1], v1[2], v1[3]}}}, s);
-        for (u32 i = 0; i < components; ++i) {
-            out_value[i] = q.elements[i];
-        }
+    const u32 components = channel->path == ANIMATION_PATH_ROTATION ? 4U : 3U;
+    E_YANIM_INTERP interp = YANIM_INTERP_LINEAR;
+    if (channel->interpolation == ANIMATION_INTERPOLATION_STEP) interp = YANIM_INTERP_STEP;
+    else if (channel->interpolation == ANIMATION_INTERPOLATION_CUBIC) interp = YANIM_INTERP_HERMITE;
+    if (channel->path == ANIMATION_PATH_ROTATION) {
+        const Quaternion q = yanim_curve_eval_quat(interp, channel->times, channel->values, 0, channel->key_count, time, 0);
+        for (u32 i = 0; i < 4U; ++i) out_value[i] = q.elements[i];
     } else {
-        for (u32 i = 0; i < components; ++i) {
-            out_value[i] = v0[i] + (v1[i] - v0[i]) * s;
-        }
+        yanim_curve_eval_floats(interp, channel->times, channel->values, 0, channel->key_count, components, time, 0, out_value);
     }
 }
 

@@ -524,6 +524,31 @@ RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCE
     return text ? text->instance : RENDER_INSTANCE_HANDLE_INVALID;
 }
 
+void scene_sync_entity_matrix_set(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const Matrice4* matrix) {
+    if (!sync || !sync->render_scene || !matrix) return;
+    const RENDER_MESH_INSTANCE_COMP* render = yworld_get(tree->world, entity, sync->render_mesh_instance);
+    if (render && render_instance_handle_is_valid(render->instance)) {
+        render_scene_instance_matrix_set(sync->render_scene, render->instance, matrix);
+    }
+    const RENDER_TEXT_COMP* text = yworld_get(tree->world, entity, sync->render_text);
+    if (text && render_instance_handle_is_valid(text->instance)) {
+        render_scene_instance_matrix_set(sync->render_scene, text->instance, matrix);
+    }
+    const RENDER_POINT_LIGHT_COMP* pl = yworld_get(tree->world, entity, sync->render_point_light);
+    const POINT_LIGHT_COMP* light = yworld_get(tree->world, entity, tree->point_light);
+    if (pl && light && render_light_handle_is_valid(pl->light)) {
+        const RENDER_POINT_LIGHT_DESC desc = {
+            .color = {{{light->color.r, light->color.g, light->color.b, light->color.a}}},
+            .position = {{{matrix->data[12], matrix->data[13], matrix->data[14], 1.0f}}},
+            .constant_f = light->falloff_constant,
+            .linear = light->falloff_linear,
+            .quadratic = light->falloff_quadratic,
+            .range = light->range,
+        };
+        render_scene_point_light_update(sync->render_scene, pl->light, desc);
+    }
+}
+
 ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance) {
     ENTITY_HANDLE found = ENTITY_HANDLE_INVALID;
     if (!sync->render_scene || !render_instance_handle_is_valid(instance)) return found;

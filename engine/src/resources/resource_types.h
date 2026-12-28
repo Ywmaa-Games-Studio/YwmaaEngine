@@ -439,12 +439,23 @@ typedef struct ANIMATION_CLIP {
     ANIMATION_EVENT* events;
 } ANIMATION_CLIP;
 
+/** @brief A named attachment socket authored relative to a skeleton joint. */
+typedef struct SKELETON_SOCKET {
+    char name[SKELETON_NAME_MAX_LENGTH];
+    u32 joint;
+    Vector3 position;
+    Quaternion rotation;
+    Vector3 scale;
+} SKELETON_SOCKET;
+
 /** @brief The joints of a skinned mesh and the animations that move them. See animation_system.h. */
 typedef struct SKELETON {
     u32 joint_count;
     SKELETON_JOINT* joints;
     u32 clip_count;
     ANIMATION_CLIP* clips;
+    u32 socket_count;
+    SKELETON_SOCKET* sockets;
 } SKELETON;
 
 /** @brief Optional parameters used when loading a mesh. */

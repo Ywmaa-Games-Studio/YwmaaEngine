@@ -77,6 +77,7 @@ typedef struct RENDER_SCENE_ANIMATION {
     char clip_name[SKELETON_NAME_MAX_LENGTH];
     // One element per joint. Only there while the mesh is loaded and has a skeleton.
     Matrice4* skin_matrices;
+    Matrice4* joint_matrices;  // Mesh-space joint transforms for rigid parts hanging on a joint.
     b8 is_posed;  // skin_matrices are from outside, and the player stands still.
     b8 pose_changed;
     u64 batch;  // of skinning, that the last pose went into
@@ -279,18 +280,18 @@ static void instance_parts_free(RENDER_SCENE_INSTANCE_SLOT* slot) {
     for (u32 i = 0; i < slot->posed_count; ++i) geometry_system_destroy(slot->posed[i]);
     if (slot->posed) yfree(slot->posed);
     if (slot->animation.skin_matrices) yfree(slot->animation.skin_matrices);
+    if (slot->animation.joint_matrices) yfree(slot->animation.joint_matrices);
     slot->posed = 0;
     slot->posed_count = 0;
     slot->animation.skin_matrices = 0;
+    slot->animation.joint_matrices = 0;
     slot->shown_model = 0;
 }
 
-static void skin_rest_set(const SKELETON* skeleton, Matrice4* out_skin_matrices) {
+static void pose_rest_set(const SKELETON* skeleton, Matrice4* out_joint_matrices, Matrice4* out_skin_matrices) {
     JOINT_POSE* pose = yallocate_aligned(sizeof(JOINT_POSE) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
-    Matrice4* joints = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
     animation_pose_rest(skeleton, pose);
-    animation_pose_matrices(skeleton, pose, joints, out_skin_matrices);
-    yfree(joints);
+    animation_pose_matrices(skeleton, pose, out_joint_matrices, out_skin_matrices);
     yfree(pose);
 }
 
@@ -307,7 +308,8 @@ static const MODEL* instance_model_get(RENDER_SCENE_INSTANCE_SLOT* slot) {
     slot->posed = yallocate_aligned(sizeof(GEOMETRY*) * model->part_count, 8, MEMORY_TAG_SCENE);
     for (u32 i = 0; i < model->part_count; ++i) slot->posed[i] = model->parts[i].config.skin_vertices ? geometry_system_create(&model->parts[i].config) : 0;
     slot->animation.skin_matrices = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
-    if (slot->animation.is_posed) skin_rest_set(skeleton, slot->animation.skin_matrices);  // until there is a new pose for it
+    slot->animation.joint_matrices = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
+    pose_rest_set(skeleton, slot->animation.joint_matrices, slot->animation.skin_matrices);  // until there is a new pose for it
     slot->animation.pose_changed = true;
     // It goes on with the same animation, if that is still there.
     ANIMATION_PLAYER* player = &slot->animation.player;
@@ -852,11 +854,11 @@ const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* 
         : 0;
 }
 
-b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* skin_matrices, u32 joint_count) {
+b8 render_scene_instance_pose_matrices_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* joint_matrices, const Matrice4* skin_matrices, u32 joint_count) {
     RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
     if (!slot) return false;
     RENDER_SCENE_ANIMATION* animation = &slot->animation;
-    if (!skin_matrices) {
+    if (!skin_matrices && !joint_matrices) {
         if (!animation->is_posed) return true;
         animation->is_posed = false;
         animation->pose_changed = true;
@@ -866,22 +868,29 @@ b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HA
     const MODEL* model = instance_model_get(slot);
     if (!model || !model->skeleton || model->skeleton->joint_count != joint_count) return false;
     const u64 size = sizeof(Matrice4) * joint_count;
-    if (animation->is_posed && memcmp(animation->skin_matrices, skin_matrices, size) == 0) return true;
-    memcpy(animation->skin_matrices, skin_matrices, size);
+    const b8 same_skin = !skin_matrices || memcmp(animation->skin_matrices, skin_matrices, size) == 0;
+    const b8 same_joints = !joint_matrices || memcmp(animation->joint_matrices, joint_matrices, size) == 0;
+    if (animation->is_posed && same_skin && same_joints) return true;
+    if (skin_matrices) memcpy(animation->skin_matrices, skin_matrices, size);
+    if (joint_matrices) memcpy(animation->joint_matrices, joint_matrices, size);
     animation->is_posed = true;
     animation->pose_changed = true;
     ++scene->picture_revision;
     return true;
 }
 
+b8 render_scene_instance_skin_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* skin_matrices, u32 joint_count) {
+    return render_scene_instance_pose_matrices_set(scene, handle, 0, skin_matrices, joint_count);
+}
+
 b8 render_scene_instance_pose_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const JOINT_POSE* pose, u32 joint_count) {
-    if (!pose) return render_scene_instance_skin_set(scene, handle, 0, 0);
+    if (!pose) return render_scene_instance_pose_matrices_set(scene, handle, 0, 0, 0);
     const SKELETON* skeleton = render_scene_instance_skeleton_get(scene, handle);
     if (!skeleton || skeleton->joint_count != joint_count) return false;
     Matrice4* matrices = yallocate_aligned(sizeof(Matrice4) * 2 * joint_count, 16, MEMORY_TAG_SCENE);
     if (!matrices) return false;
     animation_pose_matrices(skeleton, pose, matrices, matrices + joint_count);
-    const b8 is_set = render_scene_instance_skin_set(scene, handle, matrices + joint_count, joint_count);
+    const b8 is_set = render_scene_instance_pose_matrices_set(scene, handle, matrices, matrices + joint_count, joint_count);
     yfree(matrices);
     return is_set;
 }
@@ -955,16 +964,34 @@ static void scene_animation_batch_reserve(RENDER_SCENE* scene, u32 needed) {
     scene->animation_batch_capacity = new_capacity;
 }
 
-// Hands the pose of an instance to skinning.
+static Matrice4 instance_matrix_get(RENDER_SCENE_INSTANCE_SLOT* slot);
+
+static Matrice4 part_world_matrix_get(const RENDER_SCENE_INSTANCE_SLOT* slot, const MODEL* model, const MODEL_PART* part, const Matrice4* instance_world) {
+    if (part && part->attached_joint >= 0 && model && model->skeleton && slot->animation.joint_matrices && (u32)part->attached_joint < model->skeleton->joint_count) {
+        return Matrice4_multiply(slot->animation.joint_matrices[part->attached_joint], *instance_world);
+    }
+    return *instance_world;
+}
+
+// Hands the pose of an instance to skinning and updates rigid joint-attached parts.
 static void instance_pose_push(RENDER_SCENE* scene, RENDER_SCENE_INSTANCE_SLOT* slot, const SKELETON* skeleton) {
     RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    const MODEL* model = model_get(slot->model);
+    const Matrice4 instance_world = instance_matrix_get(slot);
     u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
-    for (u32 j = 0; j < slot->object_count; ++j) {
-        GEOMETRY* geometry = scene->objects.objects[slot->first_object + j].draw.geometry;
-        if (geometry->skin) {
-            skinning_geometry_push(geometry, joint_first, animation->skin_matrices);
-            render_object_list_shape_changed(&scene->objects, slot->first_object + j);
+    u32 obj = slot->first_object;
+    for (u32 p = 0; model && p < model->part_count && obj < slot->first_object + slot->object_count; ++p) {
+        const MODEL_PART* part = &model->parts[p];
+        GEOMETRY* geom = slot->posed && slot->posed[p] ? slot->posed[p] : part->geometry;
+        if (!geom) continue;
+        if (geom->skin) {
+            skinning_geometry_push(geom, joint_first, animation->skin_matrices);
+            render_object_list_shape_changed(&scene->objects, obj);
+        } else if (part->attached_joint >= 0) {
+            const Matrice4 part_world = part_world_matrix_get(slot, model, part, &instance_world);
+            render_object_list_model_set(&scene->objects, obj, &part_world);
         }
+        ++obj;
     }
     animation->pose_changed = false;
     animation->batch = skinning_batch_get();
@@ -1004,7 +1031,7 @@ static void scene_animations_update(RENDER_SCENE* scene) {
         scene->animation_batch[batch_count] = (ANIMATION_BATCH_ITEM){
             .skeleton = skeleton,
             .player = player,
-            .out_joint_matrices = 0,
+            .out_joint_matrices = animation->joint_matrices,
             .out_skin_matrices = animation->skin_matrices,
             .out_pose = 0,
             .force_evaluate = force_eval,
@@ -1430,7 +1457,8 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
         }
         if (model) instance_animation_prepare(scene, i, model->skeleton);
 
-        GEOMETRY_RENDER_DATA draw = {.model = instance_matrix_get(slot), .unique_id = slot->unique_id};
+        const Matrice4 instance_world = instance_matrix_get(slot);
+        GEOMETRY_RENDER_DATA draw = {.model = instance_world, .unique_id = slot->unique_id};
         scene->analysis.mesh_count++;
         if (slot->is_box) {
             draw.geometry = geometry_system_get_box();
@@ -1441,6 +1469,7 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
             const MODEL_PART* part = &model->parts[j];
             draw.geometry = slot->posed && slot->posed[j] ? slot->posed[j] : part->geometry;
             if (!draw.geometry) continue;
+            draw.model = part_world_matrix_get(slot, model, part, &instance_world);
             draw.material = part_material_get(slot, part);
             object_push(scene, &draw);
         }
@@ -1458,9 +1487,21 @@ static void scene_instance_move_objects(RENDER_SCENE* scene, u32 index) {
     if (slot->object_count == 0) {
         return;
     }
-    Matrice4 model = instance_matrix_get(slot);
-    for (u32 i = 0; i < slot->object_count; ++i) {
-        render_object_list_model_set(&scene->objects, slot->first_object + i, &model);
+    const Matrice4 instance_world = instance_matrix_get(slot);
+    const MODEL* model = slot->is_box ? 0 : model_get(slot->model);
+    if (!model || !model->skeleton || !slot->animation.joint_matrices) {
+        for (u32 i = 0; i < slot->object_count; ++i) {
+            render_object_list_model_set(&scene->objects, slot->first_object + i, &instance_world);
+        }
+        return;
+    }
+    u32 obj = slot->first_object;
+    for (u32 p = 0; p < model->part_count && obj < slot->first_object + slot->object_count; ++p) {
+        const MODEL_PART* part = &model->parts[p];
+        GEOMETRY* geom = slot->posed && slot->posed[p] ? slot->posed[p] : part->geometry;
+        if (!geom) continue;
+        const Matrice4 part_world = part_world_matrix_get(slot, model, part, &instance_world);
+        render_object_list_model_set(&scene->objects, obj++, &part_world);
     }
 }
 

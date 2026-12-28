@@ -1,6 +1,8 @@
 // Standalone parallel animation test runner (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
 
+#include "../src/animation/yanim_curve_tests.h"
 #include "../src/animation/yanim_graph_tests.h"
+#include "../src/animation/yanim_root_motion_tests.h"
 #include "../src/resources/animation_tests.h"
 #include "../src/test_manager.h"
 
@@ -19,6 +21,8 @@ int main(void) {
 
     test_manager_init();
     animation_register_tests();
+    yanim_curve_register_tests();
+    yanim_root_motion_register_tests();
     yanim_graph_register_tests();
     u32 failed = test_manager_run_tests();
 

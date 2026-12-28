@@ -44,6 +44,9 @@ typedef struct YANIM_SM_STATE_RT {
     b8 in_transition;
     b8 has_last_pose;
     b8 has_prev_pose;
+    Vector3 dead_root_vel;
+    Vector3 dead_root_ang_vel;
+    YANIM_ROOT_DELTA last_root_delta;
 } YANIM_SM_STATE_RT;
 
 typedef struct YANIM_SLOT_RT {
@@ -104,6 +107,8 @@ static u64 fnv1a_u64(u64 h, const void* data, u64 len) {
 struct YANIM_GRAPH_BUILDER {
     ASSET_ID id;
     u16 output_node;
+    E_YANIM_ROOT_MOTION_MODE root_motion_mode;
+    yname root_joint;
     b8 failed;
 
     YANIM_PARAM_DESC* params;
@@ -438,6 +443,37 @@ u16 yanim_graph_builder_node_slot(YANIM_GRAPH_BUILDER* b, const char* name, cons
 void yanim_graph_builder_output_set(YANIM_GRAPH_BUILDER* b, u16 output_node) {
     if (b) b->output_node = output_node;
 }
+
+void yanim_graph_builder_root_motion_set(YANIM_GRAPH_BUILDER* b, E_YANIM_ROOT_MOTION_MODE mode, const char* root_joint) {
+    if (!b) return;
+    b->root_motion_mode = mode;
+    b->root_joint = name_or_none(root_joint);
+}
+
+b8 yanim_graph_builder_clip_distance_match_set(YANIM_GRAPH_BUILDER* b, u16 clip_node, E_YANIM_DISTANCE_MATCH_MODE mode, const char* param, f32 min_rate, f32 max_rate) {
+    if (!b || clip_node >= b->node_count || b->nodes[clip_node].type != YANIM_NODE_CLIP) return false;
+    YANIM_NODE* n = &b->nodes[clip_node];
+    n->clip.distance_mode = mode;
+    n->clip.distance_param = builder_param_find(b, name_or_none(param));
+    n->clip.min_rate = min_rate > 0.0f ? min_rate : 0.0f;
+    n->clip.max_rate = max_rate > 0.0f ? max_rate : 0.0f;
+    return true;
+}
+
+b8 yanim_graph_builder_sm_state_distance_match_set(YANIM_GRAPH_BUILDER* b, u16 sm_node, const char* state_name, E_YANIM_DISTANCE_MATCH_MODE mode, const char* param, f32 min_rate, f32 max_rate) {
+    if (!b || sm_node >= b->node_count || !state_name || !state_name[0]) return false;
+    const yname sn = yname_create(state_name);
+    for (u32 s = 0; s < b->state_count; ++s) {
+        if (b->sm_state_owners[s] == sm_node && b->states[s].name == sn) {
+            b->states[s].distance_mode = mode;
+            b->states[s].distance_param = builder_param_find(b, name_or_none(param));
+            b->states[s].min_rate = min_rate > 0.0f ? min_rate : 0.0f;
+            b->states[s].max_rate = max_rate > 0.0f ? max_rate : 0.0f;
+            return true;
+        }
+    }
+    return false;
+}
 //END Builder
 
 //START Compiler
@@ -513,6 +549,8 @@ YANIM_GRAPH* yanim_graph_compile(YANIM_GRAPH_BUILDER* b) {
     g->id = b->id;
     g->revision = next_revision();
     g->output_node = b->output_node;
+    g->root_motion_mode = b->root_motion_mode;
+    g->root_joint = b->root_joint;
     g->param_count = b->param_count;
     g->params = dup_array(b->params, b->param_count, sizeof(YANIM_PARAM_DESC));
     g->mask_count = b->mask_count;
@@ -1011,6 +1049,10 @@ YANIM_GRAPH* yanim_graph_parse(const char* text, u64 length, const char* source_
                 n->clip.loop = ytext_get_b8(v, "loop", true);
                 n->clip.speed = (f32)ytext_get_f64(v, "speed", 1.0);
                 n->clip.speed_param = builder_param_find(b, name_or_none(ytext_get_string(v, "speed_param", "")));
+                n->clip.distance_mode = yanim_distance_match_mode_parse(ytext_get_string(v, "distance_mode", "none"));
+                n->clip.distance_param = builder_param_find(b, name_or_none(ytext_get_string(v, "distance_param", "")));
+                n->clip.min_rate = (f32)ytext_get_f64(v, "min_rate", 0.0);
+                n->clip.max_rate = (f32)ytext_get_f64(v, "max_rate", 0.0);
                 break;
             case YANIM_NODE_BLEND_1D: {
                 n->blend1d.param = builder_param_find(b, name_or_none(ytext_get_string(v, "param", "")));
@@ -1117,6 +1159,12 @@ YANIM_GRAPH* yanim_graph_parse(const char* text, u64 length, const char* source_
                 b, sm, sname, child, ytext_get_string(&sec->values, "clip", ""),
                 ytext_get_b8(&sec->values, "loop", true), (f32)ytext_get_f64(&sec->values, "speed", 1.0),
                 ytext_get_string(&sec->values, "sync_group", ""));
+            const E_YANIM_DISTANCE_MATCH_MODE dm = yanim_distance_match_mode_parse(ytext_get_string(&sec->values, "distance_mode", "none"));
+            if (dm != YANIM_DIST_MATCH_NONE) {
+                yanim_graph_builder_sm_state_distance_match_set(
+                    b, sm, sname, dm, ytext_get_string(&sec->values, "distance_param", ""),
+                    (f32)ytext_get_f64(&sec->values, "min_rate", 0.0), (f32)ytext_get_f64(&sec->values, "max_rate", 0.0));
+            }
         } else if (strcmp(sec->name, "transition") == 0) {
             const u16 sm = find_node_index_in_names(node_names, node_count, ytext_get_string(&sec->attributes, "machine", ""));
             const char* from = ytext_get_string(&sec->attributes, "from", "*");
@@ -1154,6 +1202,7 @@ YANIM_GRAPH* yanim_graph_parse(const char* text, u64 length, const char* source_
 
     const u16 out_idx = find_node_index_in_names(node_names, node_count, ytext_get_string(root, "output", ""));
     yanim_graph_builder_output_set(b, out_idx);
+    yanim_graph_builder_root_motion_set(b, yanim_root_motion_mode_parse(ytext_get_string(root, "root_motion", "off")), ytext_get_string(root, "root_joint", ""));
     YANIM_GRAPH* g = yanim_graph_compile(b);
     yanim_graph_builder_destroy(b);
     ytext_destroy(doc);
@@ -1213,6 +1262,8 @@ char* yanim_graph_write(const YANIM_GRAPH* g, u64* out_length) {
         APPEND("id = \"%s\"\n", id_str);
     }
     if (g->output_node < g->node_count) APPEND("output = \"%s\"\n", yname_string(g->nodes[g->output_node].name));
+    if (g->root_joint != YNAME_NONE) APPEND("root_joint = \"%s\"\n", yname_string(g->root_joint));
+    if (g->root_motion_mode != YANIM_ROOT_MOTION_OFF) APPEND("root_motion = \"%s\"\n", yanim_root_motion_mode_name(g->root_motion_mode));
 
     for (u32 i = 0; i < g->param_count; ++i) {
         const YANIM_PARAM_DESC* p = &g->params[i];
@@ -1246,7 +1297,11 @@ char* yanim_graph_write(const YANIM_GRAPH* g, u64* out_length) {
         switch (n->type) {
             case YANIM_NODE_CLIP:
                 if (n->clip.clip != YNAME_NONE) APPEND("clip = \"%s\"\n", yname_string(n->clip.clip));
+                if (n->clip.distance_mode != YANIM_DIST_MATCH_NONE) APPEND("distance_mode = \"%s\"\n", yanim_distance_match_mode_name(n->clip.distance_mode));
+                if (n->clip.distance_param != YANIM_PARAM_INVALID) APPEND("distance_param = \"%s\"\n", yname_string(g->params[n->clip.distance_param].name));
                 if (!n->clip.loop) APPEND("loop = false\n");
+                if (n->clip.max_rate > 0.0f) APPEND("max_rate = %.6g\n", (f64)n->clip.max_rate);
+                if (n->clip.min_rate > 0.0f) APPEND("min_rate = %.6g\n", (f64)n->clip.min_rate);
                 if (n->clip.speed != 1.0f) APPEND("speed = %.6g\n", (f64)n->clip.speed);
                 if (n->clip.speed_param != YANIM_PARAM_INVALID) APPEND("speed_param = \"%s\"\n", yname_string(g->params[n->clip.speed_param].name));
                 break;
@@ -1317,7 +1372,11 @@ char* yanim_graph_write(const YANIM_GRAPH* g, u64* out_length) {
             APPEND("\n[state machine=\"%s\" name=\"%s\"]\n", yname_string(n->name), yname_string(st->name));
             if (st->node < g->node_count) APPEND("node = \"%s\"\n", yname_string(g->nodes[st->node].name));
             else if (st->clip != YNAME_NONE) APPEND("clip = \"%s\"\n", yname_string(st->clip));
+            if (st->distance_mode != YANIM_DIST_MATCH_NONE) APPEND("distance_mode = \"%s\"\n", yanim_distance_match_mode_name(st->distance_mode));
+            if (st->distance_param != YANIM_PARAM_INVALID) APPEND("distance_param = \"%s\"\n", yname_string(g->params[st->distance_param].name));
             if (!st->loop) APPEND("loop = false\n");
+            if (st->max_rate > 0.0f) APPEND("max_rate = %.6g\n", (f64)st->max_rate);
+            if (st->min_rate > 0.0f) APPEND("min_rate = %.6g\n", (f64)st->min_rate);
             if (st->speed != 1.0f) APPEND("speed = %.6g\n", (f64)st->speed);
             if (st->sync_group != YNAME_NONE) APPEND("sync_group = \"%s\"\n", yname_string(st->sync_group));
         }
@@ -1362,9 +1421,86 @@ char* yanim_graph_write(const YANIM_GRAPH* g, u64* out_length) {
 //END .y_anim_graph ytext codec
 
 //START Binding
-void yanim_binding_rebind(YANIM_BINDING* binding, const YANIM_GRAPH* g, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count) {
+static b8 graph_uses_distance_matching(const YANIM_GRAPH* g) {
+    for (u32 i = 0; i < g->node_count; ++i) {
+        if (g->nodes[i].type == YANIM_NODE_CLIP && g->nodes[i].clip.distance_mode != YANIM_DIST_MATCH_NONE) return true;
+    }
+    for (u32 i = 0; i < g->state_count; ++i) {
+        if (g->states[i].distance_mode != YANIM_DIST_MATCH_NONE) return true;
+    }
+    return false;
+}
+
+static void binding_trajectories_free(YANIM_BINDING* b) {
+    if (b->trajectories) yfree(b->trajectories);
+    if (b->traj_storage) yfree(b->traj_storage);
+    b->trajectories = 0;
+    b->traj_storage = 0;
+}
+
+static void binding_trajectories_build(YANIM_BINDING* b, const YANIM_GRAPH* g, const SKELETON* skeleton) {
+    binding_trajectories_free(b);
+    if (!b->clip_count || !skeleton->joint_count || b->root_joint == INVALID_ID) return;
+    if (b->root_motion_mode == YANIM_ROOT_MOTION_OFF && !graph_uses_distance_matching(g)) return;
+
+    b->trajectories = yallocate_aligned(sizeof(YANIM_ROOT_TRAJECTORY) * b->clip_count, 16, MEMORY_TAG_RESOURCE);
+    if (!b->trajectories) return;
+    yzero_memory(b->trajectories, sizeof(YANIM_ROOT_TRAJECTORY) * b->clip_count);
+
+    u64 total_samples = 0ULL;
+    for (u32 i = 0; i < b->clip_count; ++i) {
+        const i32 ci = b->clip_indices[i];
+        if (ci >= 0 && (u32)ci < skeleton->clip_count) {
+            total_samples += yanim_root_trajectory_sample_count(skeleton->clips[ci].duration);
+        }
+    }
+    if (!total_samples) return;
+
+    const u64 per_pos = YANIM_ALIGN16(total_samples * sizeof(Vector3));
+    const u64 per_rot = YANIM_ALIGN16(total_samples * sizeof(Quaternion));
+    const u64 per_f32 = YANIM_ALIGN16(total_samples * sizeof(f32));
+    u8* block = yallocate_aligned(per_pos + per_rot + per_f32 * 3ULL, 16, MEMORY_TAG_RESOURCE);
+    if (!block) {
+        yfree(b->trajectories);
+        b->trajectories = 0;
+        return;
+    }
+    b->traj_storage = block;
+    Vector3* pos_cur = (Vector3*)block;
+    Quaternion* rot_cur = (Quaternion*)(block + per_pos);
+    f32* xz_cur = (f32*)(block + per_pos + per_rot);
+    f32* d3_cur = (f32*)(block + per_pos + per_rot + per_f32);
+    f32* h_cur = (f32*)(block + per_pos + per_rot + per_f32 * 2ULL);
+
+    for (u32 i = 0; i < b->clip_count; ++i) {
+        const i32 ci = b->clip_indices[i];
+        if (ci < 0 || (u32)ci >= skeleton->clip_count) continue;
+        const ANIMATION_CLIP* clip = &skeleton->clips[ci];
+        yanim_root_trajectory_build(
+            skeleton, clip, b->root_joint, b->root_motion_mode,
+            pos_cur, rot_cur, xz_cur, d3_cur, h_cur, &b->trajectories[i]);
+        const u32 n = b->trajectories[i].sample_count;
+        pos_cur += n;
+        rot_cur += n;
+        xz_cur += n;
+        d3_cur += n;
+        h_cur += n;
+    }
+}
+
+void yanim_binding_rebind_ex(
+    YANIM_BINDING* binding,
+    const YANIM_GRAPH* g,
+    const SKELETON* skeleton,
+    const YANIM_CLIP_OVERRIDE* overrides,
+    u32 override_count,
+    E_YANIM_ROOT_MOTION_MODE root_motion_mode,
+    yname root_joint) {
     if (!binding || !g || !skeleton) return;
     binding->graph_revision = g->revision;
+    binding->root_motion_mode = root_motion_mode != YANIM_ROOT_MOTION_OFF ? root_motion_mode : g->root_motion_mode;
+    const yname rj = root_joint != YNAME_NONE ? root_joint : g->root_joint;
+    binding->root_joint = yanim_root_joint_resolve(skeleton, rj);
     for (u32 i = 0; i < g->clip_count && i < binding->clip_count; ++i) {
         yname resolved = g->clip_names[i];
         if (overrides && override_count) {
@@ -1387,9 +1523,20 @@ void yanim_binding_rebind(YANIM_BINDING* binding, const YANIM_GRAPH* g, const SK
             binding->mask_bits + (u64)m * wc,
             &binding->masks[m]);
     }
+    binding_trajectories_build(binding, g, skeleton);
 }
 
-YANIM_BINDING* yanim_binding_create(const YANIM_GRAPH* g, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count) {
+void yanim_binding_rebind(YANIM_BINDING* binding, const YANIM_GRAPH* g, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count) {
+    yanim_binding_rebind_ex(binding, g, skeleton, overrides, override_count, g ? g->root_motion_mode : YANIM_ROOT_MOTION_OFF, g ? g->root_joint : YNAME_NONE);
+}
+
+YANIM_BINDING* yanim_binding_create_ex(
+    const YANIM_GRAPH* g,
+    const SKELETON* skeleton,
+    const YANIM_CLIP_OVERRIDE* overrides,
+    u32 override_count,
+    E_YANIM_ROOT_MOTION_MODE root_motion_mode,
+    yname root_joint) {
     if (!g || !skeleton) return 0;
     YANIM_BINDING* b = yallocate_aligned(sizeof(YANIM_BINDING), 16, MEMORY_TAG_RESOURCE);
     if (!b) return 0;
@@ -1406,12 +1553,17 @@ YANIM_BINDING* yanim_binding_create(const YANIM_GRAPH* g, const SKELETON* skelet
             b->mask_bits = yallocate_aligned(sizeof(u64) * wc * b->mask_count, 16, MEMORY_TAG_RESOURCE);
         }
     }
-    yanim_binding_rebind(b, g, skeleton, overrides, override_count);
+    yanim_binding_rebind_ex(b, g, skeleton, overrides, override_count, root_motion_mode, root_joint);
     return b;
+}
+
+YANIM_BINDING* yanim_binding_create(const YANIM_GRAPH* g, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count) {
+    return yanim_binding_create_ex(g, skeleton, overrides, override_count, g ? g->root_motion_mode : YANIM_ROOT_MOTION_OFF, g ? g->root_joint : YNAME_NONE);
 }
 
 void yanim_binding_destroy(YANIM_BINDING* b) {
     if (!b) return;
+    binding_trajectories_free(b);
     if (b->clip_indices) yfree(b->clip_indices);
     if (b->masks) yfree(b->masks);
     if (b->mask_weights) yfree(b->mask_weights);
@@ -1673,6 +1825,110 @@ static const YANIM_BONE_MASK* bound_mask_get(const YANIM_BINDING* b, u16 mask_in
     return &b->masks[mask_index];
 }
 
+static const YANIM_ROOT_TRAJECTORY* bound_traj_get(const YANIM_BINDING* b, u16 clip_slot) {
+    if (!b || !b->trajectories || clip_slot == YANIM_NODE_NONE || clip_slot >= b->clip_count) return 0;
+    const YANIM_ROOT_TRAJECTORY* tr = &b->trajectories[clip_slot];
+    return tr->sample_count >= 2U ? tr : 0;
+}
+
+static f32 mask_root_weight(const YANIM_BONE_MASK* mask, u32 root_joint) {
+    if (!mask) return 1.0f;
+    if (root_joint >= mask->joint_count) return 0.0f;
+    return mask->weights[root_joint];
+}
+
+static void root_quat_to_rotvec(Quaternion q, Vector3* out) {
+    q = yanim_quat_shortest(q);
+    const f32 sin_half = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z);
+    if (sin_half <= 1e-6f) {
+        *out = Vector3_zero();
+        return;
+    }
+    const f32 angle = 2.0f * atan2f(sin_half, q.w);
+    const f32 scale = angle / sin_half;
+    *out = Vector3_create(q.x * scale, q.y * scale, q.z * scale);
+}
+
+static Quaternion rotvec_to_quat(Vector3 rv) {
+    const f32 angle = sqrtf(rv.x * rv.x + rv.y * rv.y + rv.z * rv.z);
+    if (angle <= 1e-6f) return Quaternion_identity();
+    const f32 half = angle * 0.5f;
+    const f32 s = sinf(half) / angle;
+    return Quaternion_normalize((Quaternion){{{rv.x * s, rv.y * s, rv.z * s, cosf(half)}}});
+}
+
+static void advance_clip_cursor_dm(
+    const YANIM_GRAPH* g,
+    const YANIM_BINDING* b,
+    const SKELETON* skel,
+    const YANIM_INSTANCE* inst,
+    u16 clip_slot,
+    b8 loop,
+    f32 speed,
+    f32 dt,
+    E_YANIM_DISTANCE_MATCH_MODE dm_mode,
+    u16 dm_param,
+    f32 min_rate,
+    f32 max_rate,
+    f32* io_time,
+    YANIM_ROOT_DELTA* out_delta,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data) {
+    const ANIMATION_CLIP* clip = bound_clip_get(b, skel, clip_slot);
+    if (!clip) {
+        *out_delta = yanim_root_delta_identity();
+        return;
+    }
+    const f32 t_from = *io_time;
+    f32 dt_signed = dt * speed;
+    const YANIM_ROOT_TRAJECTORY* traj = bound_traj_get(b, clip_slot);
+    const b8 use_3d = (b->root_motion_mode == YANIM_ROOT_MOTION_FULL_3D);
+
+    if (dm_mode != YANIM_DIST_MATCH_NONE && dm_param < g->param_count && g->params[dm_param].type == YANIM_PARAM_FLOAT && traj) {
+        const f32 param_val = inst_params_c(inst)[dm_param].f;
+        f32 target_time = t_from;
+        if (dm_mode == YANIM_DIST_MATCH_ADVANCE) {
+            target_time = yanim_root_trajectory_advance_by_distance(traj, t_from, param_val * dt, dt, min_rate, max_rate, loop);
+            dt_signed = target_time - t_from;
+            if (loop) {
+                if (dt_signed < -clip->duration * 0.5f) dt_signed += clip->duration;
+                else if (dt_signed > clip->duration * 0.5f) dt_signed -= clip->duration;
+            }
+            if (on_event && fabsf(dt_signed) > 1e-6f) {
+                ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = loop};
+                animation_layer_advance(&layer, clip, dt_signed, on_event, event_user_data);
+                *io_time = layer.time;
+            } else {
+                *io_time = target_time;
+            }
+        } else {
+            if (dm_mode == YANIM_DIST_MATCH_FROM_START) {
+                target_time = yanim_root_trajectory_time_for_distance(traj, param_val, use_3d);
+            } else if (dm_mode == YANIM_DIST_MATCH_TO_END) {
+                target_time = yanim_root_trajectory_time_for_remaining_distance(traj, param_val, use_3d);
+            } else if (dm_mode == YANIM_DIST_MATCH_HEIGHT) {
+                target_time = yanim_root_trajectory_time_for_height(traj, param_val, t_from);
+            }
+            dt_signed = target_time - t_from;
+            if (on_event && dt_signed > 1e-6f) {
+                ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = false};
+                animation_layer_advance(&layer, clip, dt_signed, on_event, event_user_data);
+            }
+            *io_time = target_time;
+        }
+    } else if (dt > 0.0f) {
+        ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = loop};
+        animation_layer_advance(&layer, clip, dt_signed, on_event, event_user_data);
+        *io_time = layer.time;
+    }
+
+    if (b->root_motion_mode != YANIM_ROOT_MOTION_OFF) {
+        yanim_clip_root_delta(skel, clip, b->root_joint, b->root_motion_mode, t_from, *io_time, dt_signed, loop, out_delta);
+    } else {
+        *out_delta = yanim_root_delta_identity();
+    }
+}
+
 static f32 node_weight_eval(const YANIM_GRAPH* g, const YANIM_INSTANCE* inst, f32 base_w, u16 param) {
     if (param != YANIM_PARAM_INVALID && param < g->param_count && g->params[param].type == YANIM_PARAM_FLOAT) {
         return clamp_f32(inst_params_c(inst)[param].f, 0.0f, 1.0f);
@@ -1720,27 +1976,29 @@ static void sm_advance(
     YANIM_INSTANCE* inst,
     const YANIM_NODE* n,
     f32 dt,
+    YANIM_ROOT_DELTA* out_cur_root,
+    YANIM_ROOT_DELTA* out_prev_root,
     PFN_ANIMATION_EVENT on_event,
     void* event_user_data) {
     YANIM_SM_STATE_RT* sm = &inst_sm_states(inst)[n->runtime_index];
     YANIM_PARAM_VALUE* params = inst_params(inst);
     f32* sample_times = inst_sample_times(inst);
     const u32 st_base = g->blend1d_sample_count + g->blend2d_sample_count + n->sm.state_offset;
+    *out_cur_root = yanim_root_delta_identity();
+    *out_prev_root = yanim_root_delta_identity();
 
     if (sm->active_state >= n->sm.state_count) sm->active_state = 0U;
 
-    // Advance active state clock (and direct clip events).
+    // Advance active state clock (and direct clip events + distance matching + root delta).
     const YANIM_SM_STATE* cur_st = &g->states[n->sm.state_offset + sm->active_state];
     const f32 spd = cur_st->speed == 0.0f ? 1.0f : cur_st->speed;
     if (dt > 0.0f) {
         if (cur_st->node == YANIM_NODE_NONE) {
-            const ANIMATION_CLIP* clip = bound_clip_get(b, skel, cur_st->clip_slot);
-            if (clip) {
-                ANIMATION_LAYER layer = {.clip = 0, .time = sm->state_time, .loop = cur_st->loop};
-                animation_layer_advance(&layer, clip, dt * spd, on_event, event_user_data);
-                sm->state_time = layer.time;
-                sample_times[st_base + sm->active_state] = layer.time;
-            }
+            advance_clip_cursor_dm(
+                g, b, skel, inst, cur_st->clip_slot, cur_st->loop, spd, dt,
+                cur_st->distance_mode, cur_st->distance_param, cur_st->min_rate, cur_st->max_rate,
+                &sm->state_time, out_cur_root, on_event, event_user_data);
+            sample_times[st_base + sm->active_state] = sm->state_time;
         } else {
             sm->state_time += dt * spd;
         }
@@ -1749,13 +2007,12 @@ static void sm_advance(
             if (sm->trans_blend == YANIM_TRANSITION_CROSSFADE && sm->prev_state < n->sm.state_count) {
                 const YANIM_SM_STATE* prev_st = &g->states[n->sm.state_offset + sm->prev_state];
                 if (prev_st->node == YANIM_NODE_NONE) {
-                    const ANIMATION_CLIP* pclip = bound_clip_get(b, skel, prev_st->clip_slot);
-                    if (pclip) {
-                        ANIMATION_LAYER layer = {.clip = 0, .time = sm->prev_time, .loop = prev_st->loop};
-                        animation_layer_advance(&layer, pclip, dt * (prev_st->speed == 0.0f ? 1.0f : prev_st->speed), 0, 0);
-                        sm->prev_time = layer.time;
-                        sample_times[st_base + sm->prev_state] = layer.time;
-                    }
+                    const f32 pspd = prev_st->speed == 0.0f ? 1.0f : prev_st->speed;
+                    advance_clip_cursor_dm(
+                        g, b, skel, inst, prev_st->clip_slot, prev_st->loop, pspd, dt,
+                        prev_st->distance_mode, prev_st->distance_param, prev_st->min_rate, prev_st->max_rate,
+                        &sm->prev_time, out_prev_root, 0, 0);
+                    sample_times[st_base + sm->prev_state] = sm->prev_time;
                 }
             }
             if (sm->trans_elapsed >= sm->trans_duration) {
@@ -1809,6 +2066,16 @@ static void sm_advance(
                     sm->last_dt,
                     chosen->duration,
                     inst_sm_dead(inst, n->runtime_index));
+                if (sm->last_dt > 1e-5f) {
+                    const f32 inv_dt = 1.0f / sm->last_dt;
+                    sm->dead_root_vel = Vector3_multiply_scalar(sm->last_root_delta.translation, inv_dt);
+                    Vector3 rv;
+                    root_quat_to_rotvec(sm->last_root_delta.rotation, &rv);
+                    sm->dead_root_ang_vel = Vector3_multiply_scalar(rv, inv_dt);
+                } else {
+                    sm->dead_root_vel = Vector3_zero();
+                    sm->dead_root_ang_vel = Vector3_zero();
+                }
                 sm->in_transition = true;
                 sm->trans_blend = YANIM_TRANSITION_DEAD_BLEND;
                 sm->prev_state = YANIM_STATE_NONE;
@@ -1938,58 +2205,78 @@ static void eval_node_sm_state(
     }
 }
 
-void yanim_graph_evaluate(
+static void graph_eval_internal(
     const YANIM_GRAPH* g,
     const YANIM_BINDING* b,
     const SKELETON* skel,
     YANIM_INSTANCE* inst,
     f32 dt,
+    b8 skip_pose,
     JOINT_POSE* out_pose,
     Matrice4* out_joint_matrices,
     Matrice4* out_skin_matrices,
+    YANIM_ROOT_DELTA* out_root_delta,
     PFN_ANIMATION_EVENT on_event,
     void* event_user_data) {
+    if (out_root_delta) *out_root_delta = yanim_root_delta_identity();
     if (!g || !g->is_compiled || !b || !skel || !inst || !skel->joint_count) return;
     if (!isfinite(dt) || dt < 0.0f) dt = 0.0f;
 
     const u32 jc = skel->joint_count;
     const u32 reg_count = g->max_pose_regs ? g->max_pose_regs : 1U;
+    const b8 has_rm = (b->root_motion_mode != YANIM_ROOT_MOTION_OFF);
 
-    // Allocate pose registers + 2 temp poses (stack fast path or thread-local scratch_arena).
+    // Allocate pose registers + 2 temp poses (skipped in CullPose LOD mode).
     JOINT_POSE stack_buf[(YANIM_STACK_REGS + 2U) * YANIM_STACK_JOINTS];
     JOINT_POSE* reg_ptrs_stack[YANIM_MAX_NODES];
     Matrice4 stack_joints[YANIM_STACK_JOINTS];
     JOINT_POSE* pool = stack_buf;
+    JOINT_POSE* tmp0 = 0;
+    JOINT_POSE* tmp1 = 0;
     Matrice4* joint_mats = out_joint_matrices ? out_joint_matrices : stack_joints;
     SCRATCH_SCOPE scope = {0};
 
-    const b8 need_temp_mats = (out_skin_matrices != 0 && out_joint_matrices == 0);
-    if (jc > YANIM_STACK_JOINTS || reg_count > YANIM_STACK_REGS) {
-        scope = scratch_arena_begin(0);
-        if (!scope.arena) return;
-        pool = scratch_allocate_aligned(&scope, sizeof(JOINT_POSE) * (u64)(reg_count + 2U) * jc, 16);
-        if (need_temp_mats) joint_mats = scratch_allocate_aligned(&scope, sizeof(Matrice4) * jc, 16);
-        if (!pool || (need_temp_mats && !joint_mats)) {
-            scratch_arena_end(scope);
-            return;
+    if (!skip_pose) {
+        const b8 need_temp_mats = (out_skin_matrices != 0 && out_joint_matrices == 0);
+        if (jc > YANIM_STACK_JOINTS || reg_count > YANIM_STACK_REGS) {
+            scope = scratch_arena_begin(0);
+            if (!scope.arena) return;
+            pool = scratch_allocate_aligned(&scope, sizeof(JOINT_POSE) * (u64)(reg_count + 2U) * jc, 16);
+            if (need_temp_mats) joint_mats = scratch_allocate_aligned(&scope, sizeof(Matrice4) * jc, 16);
+            if (!pool || (need_temp_mats && !joint_mats)) {
+                scratch_arena_end(scope);
+                return;
+            }
         }
+        for (u32 r = 0; r < reg_count; ++r) reg_ptrs_stack[r] = pool + (u64)r * jc;
+        tmp0 = pool + (u64)reg_count * jc;
+        tmp1 = tmp0 + jc;
     }
-    for (u32 r = 0; r < reg_count; ++r) reg_ptrs_stack[r] = pool + (u64)r * jc;
-    JOINT_POSE* tmp0 = pool + (u64)reg_count * jc;
-    JOINT_POSE* tmp1 = tmp0 + jc;
+
+    // Parallel root delta registers (stack-only, zero heap allocations).
+    YANIM_ROOT_DELTA root_regs[YANIM_MAX_NODES];
+    YANIM_ROOT_DELTA sm_cur_roots[YANIM_MAX_NODES];
+    YANIM_ROOT_DELTA sm_prev_roots[YANIM_MAX_NODES];
+    YANIM_ROOT_DELTA slot_roots[YANIM_MAX_NODES];
 
     // 1. Advance state machines and slots first (before marking needed nodes).
     for (u32 i = 0; i < g->node_count; ++i) {
         const YANIM_NODE* n = &g->nodes[i];
         if (n->type == YANIM_NODE_STATE_MACHINE) {
-            sm_advance(g, b, skel, inst, n, dt, on_event, event_user_data);
+            sm_advance(g, b, skel, inst, n, dt, &sm_cur_roots[n->runtime_index], &sm_prev_roots[n->runtime_index], on_event, event_user_data);
         } else if (n->type == YANIM_NODE_SLOT) {
             YANIM_SLOT_RT* rt = &inst_slot_states(inst)[n->runtime_index];
+            slot_roots[n->runtime_index] = yanim_root_delta_identity();
             if (rt->is_active && rt->clip_index >= 0 && (u32)rt->clip_index < skel->clip_count && dt > 0.0f) {
                 const ANIMATION_CLIP* clip = &skel->clips[rt->clip_index];
+                const f32 t_from = rt->time;
+                const f32 dt_signed = dt * rt->speed;
                 ANIMATION_LAYER layer = {.clip = rt->clip_index, .time = rt->time, .loop = false};
-                const b8 over = animation_layer_advance(&layer, clip, dt * rt->speed, on_event, event_user_data);
+                const b8 over = animation_layer_advance(&layer, clip, dt_signed, on_event, event_user_data);
                 rt->time = layer.time;
+                if (has_rm) {
+                    yanim_clip_root_delta(skel, clip, b->root_joint, b->root_motion_mode, t_from, rt->time, dt_signed, false, &slot_roots[n->runtime_index]);
+                }
                 if (over || (rt->blend_out > 1e-5f && rt->time >= rt->duration - rt->blend_out)) rt->stopping = true;
                 if (rt->stopping) {
                     rt->weight = rt->blend_out > 1e-5f ? clamp_f32(rt->weight - dt / rt->blend_out, 0.0f, 1.0f) : 0.0f;
@@ -2017,31 +2304,35 @@ void yanim_graph_evaluate(
         const u16 ni = g->eval_order[pos];
         if ((needed[ni >> 6] & (1ULL << (ni & 63U))) == 0ULL) continue;
         const YANIM_NODE* n = &g->nodes[ni];
-        JOINT_POSE* dst = reg_ptrs_stack[n->pose_reg];
+        JOINT_POSE* dst = skip_pose ? 0 : reg_ptrs_stack[n->pose_reg];
+        YANIM_ROOT_DELTA* dst_r = &root_regs[n->pose_reg];
+        *dst_r = yanim_root_delta_identity();
 
         switch (n->type) {
             case YANIM_NODE_CLIP: {
                 const ANIMATION_CLIP* clip = bound_clip_get(b, skel, n->clip_slot);
                 if (!clip) {
-                    animation_pose_rest(skel, dst);
+                    if (!skip_pose) animation_pose_rest(skel, dst);
                     break;
                 }
                 f32 spd = n->clip.speed;
                 if (n->clip.speed_param != YANIM_PARAM_INVALID && n->clip.speed_param < g->param_count && g->params[n->clip.speed_param].type == YANIM_PARAM_FLOAT) {
                     spd *= inst_params_c(inst)[n->clip.speed_param].f;
                 }
-                if (dt > 0.0f) {
-                    ANIMATION_LAYER layer = {.clip = 0, .time = node_times[ni], .loop = n->clip.loop};
-                    animation_layer_advance(&layer, clip, dt * spd, on_event, event_user_data);
-                    node_times[ni] = layer.time;
+                advance_clip_cursor_dm(
+                    g, b, skel, inst, n->clip_slot, n->clip.loop, spd, dt,
+                    n->clip.distance_mode, n->clip.distance_param, n->clip.min_rate, n->clip.max_rate,
+                    &node_times[ni], dst_r, on_event, event_user_data);
+                if (!skip_pose) {
+                    animation_clip_sample(skel, clip, node_times[ni], dst);
+                    if (has_rm) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, dst);
                 }
-                animation_clip_sample(skel, clip, node_times[ni], dst);
                 break;
             }
             case YANIM_NODE_BLEND_1D: {
                 const u32 sc = n->blend1d.sample_count > 64U ? 64U : n->blend1d.sample_count;
                 if (!sc) {
-                    animation_pose_rest(skel, dst);
+                    if (!skip_pose) animation_pose_rest(skel, dst);
                     break;
                 }
                 f32 pts[64];
@@ -2051,16 +2342,19 @@ void yanim_graph_evaluate(
                 u32 wc = 0U;
                 yanim_blend1d_weights(pts, sc, x, ws, &wc);
 
-                // Pick leader (ws[0] or highest weight).
                 u32 leader_wi = 0U;
                 for (u32 i = 1; i < wc; ++i) if (ws[i].weight > ws[leader_wi].weight) leader_wi = i;
                 const YANIM_BLEND1D_SAMPLE* ls = &g->blend1d_samples[n->blend1d.sample_offset + ws[leader_wi].index];
                 const ANIMATION_CLIP* lclip = ls->child_node == YANIM_NODE_NONE ? bound_clip_get(b, skel, ls->clip_slot) : 0;
                 const u32 cur_base = n->blend1d.sample_offset;
+                YANIM_ROOT_DELTA leader_r = yanim_root_delta_identity();
                 if (lclip && dt > 0.0f) {
-                    ANIMATION_LAYER layer = {.clip = 0, .time = sample_times[cur_base + ws[leader_wi].index], .loop = true};
-                    animation_layer_advance(&layer, lclip, dt * ls->speed, on_event, event_user_data);
+                    const f32 t_from = sample_times[cur_base + ws[leader_wi].index];
+                    const f32 dt_s = dt * ls->speed;
+                    ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = true};
+                    animation_layer_advance(&layer, lclip, dt_s, on_event, event_user_data);
                     sample_times[cur_base + ws[leader_wi].index] = layer.time;
+                    if (has_rm) yanim_clip_root_delta(skel, lclip, b->root_joint, b->root_motion_mode, t_from, layer.time, dt_s, true, &leader_r);
                 }
                 const f32 leader_time = sample_times[cur_base + ws[leader_wi].index];
                 const yname* markers = n->marker_count ? (g->markers + n->marker_offset) : 0;
@@ -2071,37 +2365,53 @@ void yanim_graph_evaluate(
                     const u32 si = ws[i].index;
                     const f32 wi = ws[i].weight;
                     const YANIM_BLEND1D_SAMPLE* s = &g->blend1d_samples[n->blend1d.sample_offset + si];
-                    JOINT_POSE* sp = first ? dst : tmp0;
+                    YANIM_ROOT_DELTA sr = yanim_root_delta_identity();
+                    JOINT_POSE* sp = skip_pose ? 0 : (first ? dst : tmp0);
                     if (s->child_node < g->node_count) {
-                        memcpy(sp, reg_ptrs_stack[g->nodes[s->child_node].pose_reg], sizeof(JOINT_POSE) * jc);
+                        const u16 cr = g->nodes[s->child_node].pose_reg;
+                        sr = root_regs[cr];
+                        if (!skip_pose) memcpy(sp, reg_ptrs_stack[cr], sizeof(JOINT_POSE) * jc);
                     } else {
                         const ANIMATION_CLIP* c = bound_clip_get(b, skel, s->clip_slot);
                         if (c) {
-                            if (i != leader_wi && lclip) {
+                            if (i == leader_wi) {
+                                sr = leader_r;
+                            } else if (lclip) {
+                                const f32 t_from = sample_times[cur_base + si];
                                 const f32 synced = yanim_sync_time_from_leader(lclip, leader_time, c, markers, n->marker_count);
+                                f32 adv = synced - t_from;
+                                if (adv < 0.0f && c->duration > 0.0f) adv += c->duration;
                                 if (n->event_policy == YANIM_EVENT_ALL && dt > 0.0f) {
-                                    ANIMATION_LAYER layer = {.clip = 0, .time = sample_times[cur_base + si], .loop = true};
-                                    f32 adv = synced - layer.time;
-                                    if (adv < 0.0f && c->duration > 0.0f) adv += c->duration;
+                                    ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = true};
                                     animation_layer_advance(&layer, c, adv, on_event, event_user_data);
                                 }
                                 sample_times[cur_base + si] = synced;
-                            } else if (i != leader_wi && dt > 0.0f) {
-                                ANIMATION_LAYER layer = {.clip = 0, .time = sample_times[cur_base + si], .loop = true};
-                                animation_layer_advance(&layer, c, dt * s->speed, n->event_policy == YANIM_EVENT_ALL ? on_event : 0, event_user_data);
+                                if (has_rm) yanim_clip_root_delta(skel, c, b->root_joint, b->root_motion_mode, t_from, synced, adv, true, &sr);
+                            } else if (dt > 0.0f) {
+                                const f32 t_from = sample_times[cur_base + si];
+                                const f32 dt_s = dt * s->speed;
+                                ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = true};
+                                animation_layer_advance(&layer, c, dt_s, n->event_policy == YANIM_EVENT_ALL ? on_event : 0, event_user_data);
                                 sample_times[cur_base + si] = layer.time;
+                                if (has_rm) yanim_clip_root_delta(skel, c, b->root_joint, b->root_motion_mode, t_from, layer.time, dt_s, true, &sr);
                             }
-                            animation_clip_sample(skel, c, sample_times[cur_base + si], sp);
-                        } else {
+                            if (!skip_pose) {
+                                animation_clip_sample(skel, c, sample_times[cur_base + si], sp);
+                                if (has_rm) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, sp);
+                            }
+                        } else if (!skip_pose) {
                             animation_pose_rest(skel, sp);
                         }
                     }
                     if (first) {
+                        *dst_r = sr;
                         acc_w = wi;
                         first = false;
                     } else {
                         acc_w += wi;
-                        yanim_pose_blend_masked(jc, dst, sp, wi / acc_w, 0, dst);
+                        const f32 bw = wi / acc_w;
+                        *dst_r = yanim_root_delta_blend(dst_r, &sr, bw);
+                        if (!skip_pose) yanim_pose_blend_masked(jc, dst, sp, bw, 0, dst);
                     }
                 }
                 break;
@@ -2109,7 +2419,7 @@ void yanim_graph_evaluate(
             case YANIM_NODE_BLEND_2D: {
                 const u32 sc = n->blend2d.sample_count > 64U ? 64U : n->blend2d.sample_count;
                 if (!sc) {
-                    animation_pose_rest(skel, dst);
+                    if (!skip_pose) animation_pose_rest(skel, dst);
                     break;
                 }
                 Vector2 pts[64];
@@ -2125,10 +2435,14 @@ void yanim_graph_evaluate(
                 const u32 cur_base = g->blend1d_sample_count + n->blend2d.sample_offset;
                 const YANIM_BLEND2D_SAMPLE* ls = &g->blend2d_samples[n->blend2d.sample_offset + ws[0].index];
                 const ANIMATION_CLIP* lclip = ls->child_node == YANIM_NODE_NONE ? bound_clip_get(b, skel, ls->clip_slot) : 0;
+                YANIM_ROOT_DELTA leader_r = yanim_root_delta_identity();
                 if (lclip && dt > 0.0f) {
-                    ANIMATION_LAYER layer = {.clip = 0, .time = sample_times[cur_base + ws[0].index], .loop = true};
-                    animation_layer_advance(&layer, lclip, dt * ls->speed, on_event, event_user_data);
+                    const f32 t_from = sample_times[cur_base + ws[0].index];
+                    const f32 dt_s = dt * ls->speed;
+                    ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = true};
+                    animation_layer_advance(&layer, lclip, dt_s, on_event, event_user_data);
                     sample_times[cur_base + ws[0].index] = layer.time;
+                    if (has_rm) yanim_clip_root_delta(skel, lclip, b->root_joint, b->root_motion_mode, t_from, layer.time, dt_s, true, &leader_r);
                 }
                 const f32 leader_time = sample_times[cur_base + ws[0].index];
                 const yname* markers = n->marker_count ? (g->markers + n->marker_offset) : 0;
@@ -2139,31 +2453,49 @@ void yanim_graph_evaluate(
                     const u32 si = ws[i].index;
                     const f32 wi = ws[i].weight;
                     const YANIM_BLEND2D_SAMPLE* s = &g->blend2d_samples[n->blend2d.sample_offset + si];
-                    JOINT_POSE* sp = first ? dst : tmp0;
+                    YANIM_ROOT_DELTA sr = yanim_root_delta_identity();
+                    JOINT_POSE* sp = skip_pose ? 0 : (first ? dst : tmp0);
                     if (s->child_node < g->node_count) {
-                        memcpy(sp, reg_ptrs_stack[g->nodes[s->child_node].pose_reg], sizeof(JOINT_POSE) * jc);
+                        const u16 cr = g->nodes[s->child_node].pose_reg;
+                        sr = root_regs[cr];
+                        if (!skip_pose) memcpy(sp, reg_ptrs_stack[cr], sizeof(JOINT_POSE) * jc);
                     } else {
                         const ANIMATION_CLIP* c = bound_clip_get(b, skel, s->clip_slot);
                         if (c) {
-                            if (i != 0U && lclip) {
+                            if (i == 0U) {
+                                sr = leader_r;
+                            } else if (lclip) {
+                                const f32 t_from = sample_times[cur_base + si];
                                 const f32 synced = yanim_sync_time_from_leader(lclip, leader_time, c, markers, n->marker_count);
+                                f32 adv = synced - t_from;
+                                if (adv < 0.0f && c->duration > 0.0f) adv += c->duration;
                                 sample_times[cur_base + si] = synced;
-                            } else if (i != 0U && dt > 0.0f) {
-                                ANIMATION_LAYER layer = {.clip = 0, .time = sample_times[cur_base + si], .loop = true};
-                                animation_layer_advance(&layer, c, dt * s->speed, n->event_policy == YANIM_EVENT_ALL ? on_event : 0, event_user_data);
+                                if (has_rm) yanim_clip_root_delta(skel, c, b->root_joint, b->root_motion_mode, t_from, synced, adv, true, &sr);
+                            } else if (dt > 0.0f) {
+                                const f32 t_from = sample_times[cur_base + si];
+                                const f32 dt_s = dt * s->speed;
+                                ANIMATION_LAYER layer = {.clip = 0, .time = t_from, .loop = true};
+                                animation_layer_advance(&layer, c, dt_s, n->event_policy == YANIM_EVENT_ALL ? on_event : 0, event_user_data);
                                 sample_times[cur_base + si] = layer.time;
+                                if (has_rm) yanim_clip_root_delta(skel, c, b->root_joint, b->root_motion_mode, t_from, layer.time, dt_s, true, &sr);
                             }
-                            animation_clip_sample(skel, c, sample_times[cur_base + si], sp);
-                        } else {
+                            if (!skip_pose) {
+                                animation_clip_sample(skel, c, sample_times[cur_base + si], sp);
+                                if (has_rm) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, sp);
+                            }
+                        } else if (!skip_pose) {
                             animation_pose_rest(skel, sp);
                         }
                     }
                     if (first) {
+                        *dst_r = sr;
                         acc_w = wi;
                         first = false;
                     } else {
                         acc_w += wi;
-                        yanim_pose_blend_masked(jc, dst, sp, wi / acc_w, 0, dst);
+                        const f32 bw = wi / acc_w;
+                        *dst_r = yanim_root_delta_blend(dst_r, &sr, bw);
+                        if (!skip_pose) yanim_pose_blend_masked(jc, dst, sp, bw, 0, dst);
                     }
                 }
                 break;
@@ -2171,63 +2503,105 @@ void yanim_graph_evaluate(
             case YANIM_NODE_STATE_MACHINE: {
                 YANIM_SM_STATE_RT* sm = &inst_sm_states(inst)[n->runtime_index];
                 const YANIM_SM_STATE* cur_st = &g->states[n->sm.state_offset + sm->active_state];
-                eval_node_sm_state(g, b, skel, cur_st, sm->state_time, reg_ptrs_stack, dst);
+                if (cur_st->node < g->node_count) {
+                    const u16 cr = g->nodes[cur_st->node].pose_reg;
+                    *dst_r = root_regs[cr];
+                } else {
+                    *dst_r = sm_cur_roots[n->runtime_index];
+                }
+                if (!skip_pose) {
+                    eval_node_sm_state(g, b, skel, cur_st, sm->state_time, reg_ptrs_stack, dst);
+                    if (has_rm && cur_st->node == YANIM_NODE_NONE) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, dst);
+                }
+
                 if (sm->in_transition && sm->trans_duration > 1e-5f) {
+                    const f32 u = clamp_f32(sm->trans_elapsed / sm->trans_duration, 0.0f, 1.0f);
                     if (sm->trans_blend == YANIM_TRANSITION_DEAD_BLEND) {
-                        yanim_dead_blend_apply(jc, inst_sm_dead(inst, n->runtime_index), sm->trans_elapsed, sm->trans_duration, dst, dst);
+                        if (has_rm && dt > 0.0f) {
+                            const f32 decay = expf(-4.6f * u);
+                            const YANIM_ROOT_DELTA prev_extrap = {
+                                .translation = Vector3_multiply_scalar(sm->dead_root_vel, dt * decay),
+                                .rotation = rotvec_to_quat(Vector3_multiply_scalar(sm->dead_root_ang_vel, dt * decay)),
+                                .weight = 1.0f,
+                            };
+                            *dst_r = yanim_root_delta_blend(&prev_extrap, dst_r, u);
+                        }
+                        if (!skip_pose) yanim_dead_blend_apply(jc, inst_sm_dead(inst, n->runtime_index), sm->trans_elapsed, sm->trans_duration, dst, dst);
                     } else if (sm->prev_state < n->sm.state_count) {
                         const YANIM_SM_STATE* prev_st = &g->states[n->sm.state_offset + sm->prev_state];
-                        eval_node_sm_state(g, b, skel, prev_st, sm->prev_time, reg_ptrs_stack, tmp0);
-                        yanim_pose_blend_masked(jc, tmp0, dst, clamp_f32(sm->trans_elapsed / sm->trans_duration, 0.0f, 1.0f), 0, dst);
+                        const YANIM_ROOT_DELTA prev_r = (prev_st->node < g->node_count) ? root_regs[g->nodes[prev_st->node].pose_reg] : sm_prev_roots[n->runtime_index];
+                        *dst_r = yanim_root_delta_blend(&prev_r, dst_r, u);
+                        if (!skip_pose) {
+                            eval_node_sm_state(g, b, skel, prev_st, sm->prev_time, reg_ptrs_stack, tmp0);
+                            if (has_rm && prev_st->node == YANIM_NODE_NONE) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, tmp0);
+                            yanim_pose_blend_masked(jc, tmp0, dst, u, 0, dst);
+                        }
                     }
                 }
-                // Update last/prev poses for next tick's dead-blend velocity calculation.
                 if (dt > 0.0f || !sm->has_last_pose) {
-                    if (sm->has_last_pose) {
-                        memcpy(inst_sm_prev(inst, n->runtime_index), inst_sm_last(inst, n->runtime_index), sizeof(JOINT_POSE) * jc);
-                        sm->has_prev_pose = true;
-                    }
-                    memcpy(inst_sm_last(inst, n->runtime_index), dst, sizeof(JOINT_POSE) * jc);
+                    sm->last_root_delta = *dst_r;
                     sm->last_dt = dt;
-                    sm->has_last_pose = true;
+                    if (!skip_pose) {
+                        if (sm->has_last_pose) {
+                            memcpy(inst_sm_prev(inst, n->runtime_index), inst_sm_last(inst, n->runtime_index), sizeof(JOINT_POSE) * jc);
+                            sm->has_prev_pose = true;
+                        }
+                        memcpy(inst_sm_last(inst, n->runtime_index), dst, sizeof(JOINT_POSE) * jc);
+                        sm->has_last_pose = true;
+                    }
                 }
                 break;
             }
             case YANIM_NODE_LAYERED: {
-                const JOINT_POSE* base = n->layered.base_node < g->node_count ? reg_ptrs_stack[g->nodes[n->layered.base_node].pose_reg] : 0;
-                if (base) {
-                    if (dst != base) memcpy(dst, base, sizeof(JOINT_POSE) * jc);
-                } else {
-                    animation_pose_rest(skel, dst);
+                const u16 br = n->layered.base_node < g->node_count ? g->nodes[n->layered.base_node].pose_reg : YANIM_NODE_NONE;
+                if (br != YANIM_NODE_NONE) *dst_r = root_regs[br];
+                if (!skip_pose) {
+                    const JOINT_POSE* base = br != YANIM_NODE_NONE ? reg_ptrs_stack[br] : 0;
+                    if (base) {
+                        if (dst != base) memcpy(dst, base, sizeof(JOINT_POSE) * jc);
+                    } else {
+                        animation_pose_rest(skel, dst);
+                    }
                 }
                 const f32 w = node_weight_eval(g, inst, n->layered.weight, n->layered.weight_param);
                 const YANIM_BONE_MASK* mask = bound_mask_get(b, n->layered.mask_index);
                 if (w > 1e-5f && n->layered.overlay_node < g->node_count && (!mask || mask->active_count > 0U)) {
-                    const JOINT_POSE* overlay = reg_ptrs_stack[g->nodes[n->layered.overlay_node].pose_reg];
-                    if (n->layered.additive_space != YANIM_ADDITIVE_NONE) {
-                        animation_pose_rest(skel, tmp0);
-                        yanim_pose_apply_additive(skel, dst, overlay, tmp0, w, n->layered.additive_space, mask, dst);
-                    } else {
-                        yanim_pose_blend_masked(jc, dst, overlay, w, mask, dst);
+                    const u16 ovr = g->nodes[n->layered.overlay_node].pose_reg;
+                    if (has_rm && n->layered.additive_space == YANIM_ADDITIVE_NONE) {
+                        const f32 rw = w * mask_root_weight(mask, b->root_joint);
+                        if (rw > 1e-5f) *dst_r = yanim_root_delta_blend(dst_r, &root_regs[ovr], rw);
+                    }
+                    if (!skip_pose) {
+                        const JOINT_POSE* overlay = reg_ptrs_stack[ovr];
+                        if (n->layered.additive_space != YANIM_ADDITIVE_NONE) {
+                            animation_pose_rest(skel, tmp0);
+                            yanim_pose_apply_additive(skel, dst, overlay, tmp0, w, n->layered.additive_space, mask, dst);
+                        } else {
+                            yanim_pose_blend_masked(jc, dst, overlay, w, mask, dst);
+                        }
                     }
                 }
                 break;
             }
             case YANIM_NODE_ADDITIVE: {
-                const JOINT_POSE* base = n->additive.base_node < g->node_count ? reg_ptrs_stack[g->nodes[n->additive.base_node].pose_reg] : 0;
-                if (base) {
-                    if (dst != base) memcpy(dst, base, sizeof(JOINT_POSE) * jc);
-                } else {
-                    animation_pose_rest(skel, dst);
-                }
-                const f32 w = node_weight_eval(g, inst, n->additive.weight, n->additive.weight_param);
-                const YANIM_BONE_MASK* mask = bound_mask_get(b, n->additive.mask_index);
-                if (w > 1e-5f && n->additive.additive_node < g->node_count && (!mask || mask->active_count > 0U)) {
-                    const JOINT_POSE* add_p = reg_ptrs_stack[g->nodes[n->additive.additive_node].pose_reg];
-                    const ANIMATION_CLIP* ref_clip = bound_clip_get(b, skel, n->additive.ref_clip_slot);
-                    if (ref_clip) animation_clip_sample(skel, ref_clip, 0.0f, tmp0);
-                    else animation_pose_rest(skel, tmp0);
-                    yanim_pose_apply_additive(skel, dst, add_p, tmp0, w, n->additive.space, mask, dst);
+                const u16 br = n->additive.base_node < g->node_count ? g->nodes[n->additive.base_node].pose_reg : YANIM_NODE_NONE;
+                if (br != YANIM_NODE_NONE) *dst_r = root_regs[br];
+                if (!skip_pose) {
+                    const JOINT_POSE* base = br != YANIM_NODE_NONE ? reg_ptrs_stack[br] : 0;
+                    if (base) {
+                        if (dst != base) memcpy(dst, base, sizeof(JOINT_POSE) * jc);
+                    } else {
+                        animation_pose_rest(skel, dst);
+                    }
+                    const f32 w = node_weight_eval(g, inst, n->additive.weight, n->additive.weight_param);
+                    const YANIM_BONE_MASK* mask = bound_mask_get(b, n->additive.mask_index);
+                    if (w > 1e-5f && n->additive.additive_node < g->node_count && (!mask || mask->active_count > 0U)) {
+                        const JOINT_POSE* add_p = reg_ptrs_stack[g->nodes[n->additive.additive_node].pose_reg];
+                        const ANIMATION_CLIP* ref_clip = bound_clip_get(b, skel, n->additive.ref_clip_slot);
+                        if (ref_clip) animation_clip_sample(skel, ref_clip, 0.0f, tmp0);
+                        else animation_pose_rest(skel, tmp0);
+                        yanim_pose_apply_additive(skel, dst, add_p, tmp0, w, n->additive.space, mask, dst);
+                    }
                 }
                 break;
             }
@@ -2236,22 +2610,33 @@ void yanim_graph_evaluate(
                 const YANIM_BONE_MASK* mask = bound_mask_get(b, n->slot.mask_index);
                 const b8 opaque = rt->is_active && rt->weight >= 1.0f - 1e-5f && !mask && n->slot.additive_space == YANIM_ADDITIVE_NONE;
                 if (!opaque) {
-                    const JOINT_POSE* src = n->slot.source_node < g->node_count ? reg_ptrs_stack[g->nodes[n->slot.source_node].pose_reg] : 0;
-                    if (src) {
-                        if (dst != src) memcpy(dst, src, sizeof(JOINT_POSE) * jc);
-                    } else {
-                        animation_pose_rest(skel, dst);
+                    const u16 sr = n->slot.source_node < g->node_count ? g->nodes[n->slot.source_node].pose_reg : YANIM_NODE_NONE;
+                    if (sr != YANIM_NODE_NONE) *dst_r = root_regs[sr];
+                    if (!skip_pose) {
+                        const JOINT_POSE* src = sr != YANIM_NODE_NONE ? reg_ptrs_stack[sr] : 0;
+                        if (src) {
+                            if (dst != src) memcpy(dst, src, sizeof(JOINT_POSE) * jc);
+                        } else {
+                            animation_pose_rest(skel, dst);
+                        }
                     }
                 }
                 if (rt->is_active && rt->weight > 1e-5f && rt->clip_index >= 0 && (u32)rt->clip_index < skel->clip_count) {
-                    const ANIMATION_CLIP* clip = &skel->clips[rt->clip_index];
-                    yanim_clip_sample_masked(skel, clip, rt->time, n->slot.additive_space == YANIM_ADDITIVE_MESH ? 0 : mask, tmp0);
-                    if (n->slot.additive_space != YANIM_ADDITIVE_NONE) {
-                        if (n->slot.ref_pose == YANIM_REF_CLIP_START) animation_clip_sample(skel, clip, 0.0f, tmp1);
-                        else animation_pose_rest(skel, tmp1);
-                        yanim_pose_apply_additive(skel, dst, tmp0, tmp1, rt->weight, n->slot.additive_space, mask, dst);
-                    } else {
-                        yanim_pose_blend_masked(jc, dst, tmp0, rt->weight, mask, dst);
+                    if (has_rm && n->slot.additive_space == YANIM_ADDITIVE_NONE) {
+                        const f32 rw = opaque ? 1.0f : (rt->weight * mask_root_weight(mask, b->root_joint));
+                        if (rw > 1e-5f) *dst_r = yanim_root_delta_blend(dst_r, &slot_roots[n->runtime_index], rw);
+                    }
+                    if (!skip_pose) {
+                        const ANIMATION_CLIP* clip = &skel->clips[rt->clip_index];
+                        yanim_clip_sample_masked(skel, clip, rt->time, n->slot.additive_space == YANIM_ADDITIVE_MESH ? 0 : mask, tmp0);
+                        if (has_rm) yanim_pose_strip_root(skel, b->root_joint, b->root_motion_mode, tmp0);
+                        if (n->slot.additive_space != YANIM_ADDITIVE_NONE) {
+                            if (n->slot.ref_pose == YANIM_REF_CLIP_START) animation_clip_sample(skel, clip, 0.0f, tmp1);
+                            else animation_pose_rest(skel, tmp1);
+                            yanim_pose_apply_additive(skel, dst, tmp0, tmp1, rt->weight, n->slot.additive_space, mask, dst);
+                        } else {
+                            yanim_pose_blend_masked(jc, dst, tmp0, rt->weight, mask, dst);
+                        }
                     }
                 }
                 break;
@@ -2259,13 +2644,58 @@ void yanim_graph_evaluate(
         }
     }
 
-    JOINT_POSE* final_pose = reg_ptrs_stack[g->nodes[g->output_node].pose_reg];
-    if (out_pose && out_pose != final_pose) memcpy(out_pose, final_pose, sizeof(JOINT_POSE) * jc);
-    if (out_joint_matrices || out_skin_matrices) {
-        animation_pose_matrices(skel, final_pose, joint_mats, out_skin_matrices);
-    }
+    const u16 out_reg = g->nodes[g->output_node].pose_reg;
+    if (out_root_delta) *out_root_delta = root_regs[out_reg];
 
-    if (scope.arena) scratch_arena_end(scope);
+    if (!skip_pose) {
+        JOINT_POSE* final_pose = reg_ptrs_stack[out_reg];
+        if (out_pose && out_pose != final_pose) memcpy(out_pose, final_pose, sizeof(JOINT_POSE) * jc);
+        if (out_joint_matrices || out_skin_matrices) {
+            animation_pose_matrices(skel, final_pose, joint_mats, out_skin_matrices);
+        }
+        if (scope.arena) scratch_arena_end(scope);
+    }
+}
+
+void yanim_graph_evaluate_ex(
+    const YANIM_GRAPH* g,
+    const YANIM_BINDING* b,
+    const SKELETON* skel,
+    YANIM_INSTANCE* inst,
+    f32 dt,
+    JOINT_POSE* out_pose,
+    Matrice4* out_joint_matrices,
+    Matrice4* out_skin_matrices,
+    YANIM_ROOT_DELTA* out_root_delta,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data) {
+    graph_eval_internal(g, b, skel, inst, dt, false, out_pose, out_joint_matrices, out_skin_matrices, out_root_delta, on_event, event_user_data);
+}
+
+void yanim_graph_evaluate(
+    const YANIM_GRAPH* g,
+    const YANIM_BINDING* b,
+    const SKELETON* skel,
+    YANIM_INSTANCE* inst,
+    f32 dt,
+    JOINT_POSE* out_pose,
+    Matrice4* out_joint_matrices,
+    Matrice4* out_skin_matrices,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data) {
+    graph_eval_internal(g, b, skel, inst, dt, false, out_pose, out_joint_matrices, out_skin_matrices, 0, on_event, event_user_data);
+}
+
+void yanim_graph_advance_no_pose(
+    const YANIM_GRAPH* g,
+    const YANIM_BINDING* b,
+    const SKELETON* skel,
+    YANIM_INSTANCE* inst,
+    f32 dt,
+    YANIM_ROOT_DELTA* out_root_delta,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data) {
+    graph_eval_internal(g, b, skel, inst, dt, true, 0, 0, 0, out_root_delta, on_event, event_user_data);
 }
 
 static void batch_event_capture(const ANIMATION_EVENT* ev, void* user_data) {
@@ -2286,14 +2716,16 @@ static void batch_range(u32 start, u32 end, void* ctx_ptr, u32 worker_index) {
     for (u32 i = start; i < end; ++i) {
         YANIM_GRAPH_BATCH_ITEM* item = &ctx->items[i];
         item->event_count = 0U;
+        item->out_root_delta = yanim_root_delta_identity();
         if (!item->graph || !item->binding || !item->skeleton || !item->instance) {
             item->evaluated = false;
             continue;
         }
-        yanim_graph_evaluate(
+        const f32 item_dt = item->use_item_dt ? item->dt : ctx->dt;
+        graph_eval_internal(
             item->graph, item->binding, item->skeleton, item->instance,
-            ctx->dt, item->out_pose, item->out_joint_matrices, item->out_skin_matrices,
-            batch_event_capture, item);
+            item_dt, item->skip_pose, item->out_pose, item->out_joint_matrices, item->out_skin_matrices,
+            &item->out_root_delta, batch_event_capture, item);
         item->evaluated = true;
     }
 }

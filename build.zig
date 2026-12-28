@@ -1478,7 +1478,7 @@ fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run, more_suff
         if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
         if (entry.kind != .file) continue;
         name_sum +%= std.hash.Wyhash.hash(0, entry.path);
-        for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_sky", ".y_prefab", ".yignore" }) |suffix| {
+        for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_sky", ".y_prefab", ".y_anim", ".y_anim_graph", ".yignore" }) |suffix| {
             if (std.mem.endsWith(u8, entry.basename, suffix)) run.addFileInput(b.path(path));
         }
         for (more_suffixes) |suffix| {
@@ -1737,13 +1737,16 @@ fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
     const entry_files: []const []const u8 = if (is_bench)
         &.{"test/animation/benchmark.c"}
     else
-        &.{ "test/animation/main.c", "test/src/test_manager.c", "test/src/resources/animation_tests.c", "test/src/animation/yanim_graph_tests.c" };
+        &.{ "test/animation/main.c", "test/src/test_manager.c", "test/src/resources/animation_tests.c", "test/src/animation/yanim_curve_tests.c", "test/src/animation/yanim_root_motion_tests.c", "test/src/animation/yanim_graph_tests.c" };
     for (entry_files) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
     for ([_][]const u8{
         "test/jobs/platform.c",
         "engine/src/animation/yanim_blend.c",
+        "engine/src/animation/yanim_curve.c",
+        "engine/src/animation/yanim_clip.c",
+        "engine/src/animation/yanim_root_motion.c",
         "engine/src/animation/yanim_graph.c",
         "engine/src/core/yname.c",
         "engine/src/core/ytext.c",
@@ -2196,6 +2199,7 @@ const determinism_c_base = [_][]const u8{
     "engine/src/scene/scene_undo.c",
     "engine/src/systems/animation_clip.c",
     "engine/src/scene/scene_surroundings.c",
+    "engine/src/animation/yanim_curve.c",
     "engine/src/systems/animation_system.c",
     "engine/src/systems/job_system.c",
     "engine/src/data_structures/ring_queue.c",
@@ -2329,8 +2333,13 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/jobs/platform.c",
         "test/src/test_manager.c",
         "test/src/resources/animation_tests.c",
+        "test/src/animation/yanim_curve_tests.c",
+        "test/src/animation/yanim_root_motion_tests.c",
         "test/src/animation/yanim_graph_tests.c",
         "engine/src/animation/yanim_blend.c",
+        "engine/src/animation/yanim_curve.c",
+        "engine/src/animation/yanim_clip.c",
+        "engine/src/animation/yanim_root_motion.c",
         "engine/src/animation/yanim_graph.c",
         "engine/src/core/yname.c",
         "engine/src/core/ytext.c",

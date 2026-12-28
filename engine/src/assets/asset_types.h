@@ -20,6 +20,7 @@ typedef enum E_ASSET_TYPE {
     // Files again. At the end, so the numbers in older lists stay right.
     ASSET_TYPE_AUDIO,
     ASSET_TYPE_ANIM_GRAPH,
+    ASSET_TYPE_ANIM_CLIP,
     ASSET_TYPE_COUNT
 } E_ASSET_TYPE;
 

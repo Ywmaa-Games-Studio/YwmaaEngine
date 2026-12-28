@@ -40,3 +40,10 @@ YAPI u32 animation_clip_channel_find(const ANIMATION_CLIP* clip, u32 joint, E_AN
 /** @brief Adds an event where its time puts it. The clip gets longer if it has to. */
 YAPI b8 animation_clip_event_add(ANIMATION_CLIP* clip, const ANIMATION_EVENT* event);
 YAPI b8 animation_clip_event_remove(ANIMATION_CLIP* clip, u32 event);
+
+/** @brief The number of a socket on a skeleton, or INVALID_ID. */
+YAPI u32 animation_socket_find(const SKELETON* skeleton, const char* name);
+/** @brief Local transform matrix of a socket relative to its joint (row-vector convention). */
+YAPI Matrice4 animation_socket_local_matrix(const SKELETON_SOCKET* socket);
+/** @brief Adds a socket to a skeleton (replacing any socket with the same name). */
+YAPI b8 animation_socket_add(SKELETON* skeleton, const SKELETON_SOCKET* socket);

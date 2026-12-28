@@ -650,6 +650,7 @@ static void components_write(HELP_WRITER* index) {
                   {tree->point_light, "point_light"}, {tree->camera, "camera"}, {tree->sky, "sky"}, {tree->surroundings, "surroundings"}, {tree->picture_effect, "picture_effect"}, {tree->mesh_materials, "mesh_materials"},
                   {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"},
                   {tree->character_controller, "character_controller"}, {tree->audio_source, "audio_source"}, {tree->audio_listener, "audio_listener"}, {tree->animator, "animator"},
+                  {tree->joint_attachment, "joint_attachment"}, {tree->timeline_player, "timeline_player"},
                   {tree->text, "text"}, {tree->area_switch, "area_switch"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {
         const COMPONENT_DESC* desc = yworld_component_desc(tree->world, (COMPONENT_ID)id);
@@ -660,7 +661,7 @@ static void components_write(HELP_WRITER* index) {
         if (!field) PROBLEM("the component %s isn't in `fields` of docs_tool.c.", desc->name);
         const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area || id == tree->area_switch;
         const b8 is_character = id == tree->character_controller;
-        const b8 is_sound = id == tree->audio_source || id == tree->audio_listener, is_animation = id == tree->animator;
+        const b8 is_sound = id == tree->audio_source || id == tree->audio_listener, is_animation = id == tree->animator || id == tree->joint_attachment || id == tree->timeline_player;
         char in_code[512], anchor[96];
         help_anchor(desc->properties ? desc->properties->name : "", anchor, sizeof(anchor));
         snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [%s](../../%s.md).",

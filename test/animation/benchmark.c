@@ -175,6 +175,73 @@ int main(void) {
     printf("  parallel: %.3f ms/frame (%.2f us/char)  speedup: %.2fx\n", ms_nt, ms_nt * 1000.0 / CHAR_COUNT, ms_nt > 0.0 ? ms_1t / ms_nt : 0.0);
     printf("  0 steady-state allocs: OK  1T==NT checksum: %s (0x%016llx)\n", hash_1t == hash_nt ? "EXACT" : "MISMATCH", (unsigned long long)hash_1t);
 
+    // Benchmark 2: Mixed LOD crowd (25% full, 25% 1/2 rate, 25% 1/4 rate, 25% off-screen CullPose).
+    f64 lod_ms_1t = 0.0, lod_ms_nt = 0.0;
+    u64 lod_hash_1t = 0, lod_hash_nt = 0;
+    YANIM_BINDING* bind_rm = yanim_binding_create_ex(g, &sk, 0, 0, YANIM_ROOT_MOTION_XZ_YAW, yname_create("bone_0"));
+    for (u32 i = 0; i < CHAR_COUNT; ++i) items[i].binding = bind_rm;
+
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u32 i = 0; i < CHAR_COUNT; ++i) {
+            yanim_instance_init(insts[i], g, JOINT_COUNT);
+            yanim_instance_float_set_id(insts[i], g, p_vx, ysin((f32)i * 0.13f) * 1.5f);
+            yanim_instance_float_set_id(insts[i], g, p_vz, ycos((f32)i * 0.17f) * 2.5f);
+        }
+        u64 jsize = 0;
+        void* jstate = 0;
+        if (pass == 1) {
+            const i32 cpus = platform_get_processor_count();
+            const u32 workers = cpus > 1 ? (u32)(cpus - 1) : 1U;
+            JOB_SYSTEM_CONFIG jcfg = {.frame_worker_count = workers, .io_worker_count = 0};
+            job_system_init(&jsize, 0, &jcfg);
+            jstate = yallocate_aligned(jsize, 64, MEMORY_TAG_JOB);
+            job_system_init(&jsize, jstate, &jcfg);
+        }
+        memory_system_lock(true);
+        native_clock clk;
+        clock_start(&clk);
+        for (u32 f = 0; f < FRAME_COUNT; ++f) {
+            for (u32 i = 0; i < CHAR_COUNT; ++i) {
+                const u32 tier = i & 3U;
+                items[i].use_item_dt = true;
+                if (tier == 0U) {
+                    items[i].dt = DT;
+                    items[i].skip_pose = false;
+                } else if (tier == 1U) {
+                    items[i].dt = ((f + i) & 1U) == 0U ? DT * 2.0f : 0.0f;
+                    items[i].skip_pose = ((f + i) & 1U) != 0U;
+                } else if (tier == 2U) {
+                    items[i].dt = ((f + i) & 3U) == 0U ? DT * 4.0f : 0.0f;
+                    items[i].skip_pose = ((f + i) & 3U) != 0U;
+                } else {
+                    items[i].dt = DT;
+                    items[i].skip_pose = true;
+                }
+            }
+            yanim_graph_batch_evaluate(items, CHAR_COUNT, DT, pass == 0 ? CHAR_COUNT + 1 : 8, 0);
+        }
+        clock_update(&clk);
+        memory_system_lock(false);
+        const f64 total_ms = clk.elapsed * 1000.0;
+        const u64 h = checksum_skin(skins, CHAR_COUNT);
+        if (pass == 0) {
+            lod_ms_1t = total_ms / (f64)FRAME_COUNT;
+            lod_hash_1t = h;
+        } else {
+            lod_ms_nt = total_ms / (f64)FRAME_COUNT;
+            lod_hash_nt = h;
+            job_system_shutdown(jstate);
+            yfree(jstate);
+        }
+    }
+    yanim_binding_destroy(bind_rm);
+
+    printf("[ANIM_GRAPH + ROOT MOTION + LOD CROWD] %u chars (25%% full, 25%% 1/2x, 25%% 1/4x, 25%% CullPose)\n", CHAR_COUNT);
+    printf("  1-thread: %.3f ms/frame (%.2f us/char)\n", lod_ms_1t, lod_ms_1t * 1000.0 / CHAR_COUNT);
+    printf("  parallel: %.3f ms/frame (%.2f us/char)  speedup: %.2fx (vs full-rate NT: %.2fx)\n",
+           lod_ms_nt, lod_ms_nt * 1000.0 / CHAR_COUNT, lod_ms_nt > 0.0 ? lod_ms_1t / lod_ms_nt : 0.0, lod_ms_nt > 0.0 ? ms_nt / lod_ms_nt : 0.0);
+    printf("  0 steady-state allocs: OK  1T==NT checksum: %s (0x%016llx)\n", lod_hash_1t == lod_hash_nt ? "EXACT" : "MISMATCH", (unsigned long long)lod_hash_1t);
+
     for (u32 i = 0; i < CHAR_COUNT; ++i) {
         yanim_instance_destroy(insts[i]);
         yfree(skins[i]);
@@ -190,5 +257,5 @@ int main(void) {
     scratch_arena_shutdown();
     yname_system_shutdown();
     memory_system_shutdown(0);
-    return hash_1t == hash_nt ? 0 : 1;
+    return (hash_1t == hash_nt && lod_hash_1t == lod_hash_nt) ? 0 : 1;
 }

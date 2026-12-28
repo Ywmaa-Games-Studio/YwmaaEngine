@@ -16,6 +16,12 @@ Plays the animations of the entity's MeshInstance, such as those of a character 
 | `clip_overrides` | List, up to 16: Group | empty | Remap graph clip names to different clips on this character |
 | `clip_overrides.clip` | Name | empty | Clip name in the animation graph |
 | `clip_overrides.replacement` | Name | empty | Clip name in the model to play instead |
+| `extra_clips` | List, up to 8: Any asset | empty | Additional .y_anim skeletal clips usable beside the model's own clips |
+| `root_motion` (Root Motion) | One of `off`, `xz_yaw`, `full_3d` | `off` | Extract root bone deltas (XZ+Yaw preserves hip bob; Full 3D extracts all axes) |
+| `root_joint` (Root Joint) | Name | empty | Root joint name for extraction. Empty: auto-detect root/hips |
+| `root_motion_apply` (Apply Root Motion) | One of `manual`, `transform`, `character`, `rigid_body` | `manual` | Where extracted root deltas are applied |
+| `root_motion_target` (Root Motion Target) | Entity | none | Entity driven by root motion. Empty: self |
+| `lod_mode` (LOD Mode) | One of `auto`, `always_full`, `cull_pose`, `cull_completely` | `auto` | Distance/frustum update-rate throttling policy |
 
 ## In code
 

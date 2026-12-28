@@ -88,6 +88,23 @@ YAPI u32 asset_import_events_get(YTEXT* import, const char* key, ANIMATION_EVENT
 typedef const char* (*PFN_ASSET_PATH_GET)(ASSET_ID id, void* user);
 /** @brief Writes them into the document. 0 events take the line away. @param path_get Where the file of a sound is, which is written beside its ID. */
 YAPI b8 asset_import_events_set(YTEXT* import, const char* key, const ANIMATION_EVENT* events, u32 count, PFN_ASSET_PATH_GET path_get, void* user);
+
+/** @brief The end of a key in [sub_asset_overrides] with the sockets of a skeleton: "skel:Rig.sockets". */
+#define ASSET_OVERRIDE_SOCKETS ".sockets"
+#define ASSET_SOCKETS_MAX 64
+
+typedef struct ASSET_IMPORT_SOCKET {
+    char name[SKELETON_NAME_MAX_LENGTH];
+    char joint[SKELETON_NAME_MAX_LENGTH];
+    Vector3 position;
+    Quaternion rotation;
+    Vector3 scale;
+} ASSET_IMPORT_SOCKET;
+
+/** @brief Reads named attachment sockets authored on a skeleton key ("skel:Rig") in [sub_asset_overrides]. */
+YAPI u32 asset_import_sockets_get(YTEXT* import, const char* key, ASSET_IMPORT_SOCKET out_sockets[ASSET_SOCKETS_MAX]);
+/** @brief Writes named attachment sockets into the document (canonical ytext, omitting identity defaults). 0 sockets removes the line. */
+YAPI b8 asset_import_sockets_set(YTEXT* import, const char* key, const ASSET_IMPORT_SOCKET* sockets, u32 count);
 //END Settings
 
 /** @brief Gives an asset and its parts new IDs, for a copy of another one. What refers to the old IDs then means the other. */

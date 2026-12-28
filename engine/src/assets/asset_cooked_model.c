@@ -190,7 +190,7 @@ static b8 primitive_read(const CHUNK* chunk, const COOKED_PRIMITIVE* source, u32
     return true;
 }
 
-static b8 meshes_read(MODEL* model, u32 joint_count, GEOMETRY_CONFIG** geometries) {
+static b8 meshes_read(MODEL* model, u32 joint_count, const u32* joint_of_node, GEOMETRY_CONFIG** geometries) {
     const u32 mesh_count = chunk_count(model, COOKED_CHUNK_MESH);
     for (u32 m = 0; m < mesh_count; ++m) {
         CHUNK chunk = {0};
@@ -206,11 +206,29 @@ static b8 meshes_read(MODEL* model, u32 joint_count, GEOMETRY_CONFIG** geometrie
             }
             const b8 is_moved_by_joints = node->skeleton != COOKED_NONE && node->skeleton == model->skeleton;
             if (node->skeleton != COOKED_NONE && !is_moved_by_joints) PRINT_WARNING("'%s' has several skeletons. Only the first one moves something.", model->path);
+            u32 anc_node = COOKED_NONE;
+            u32 anc_joint = COOKED_NONE;
+            if (joint_of_node) {
+                for (u32 cur = n; cur != COOKED_NONE; cur = model->nodes[cur].parent) {
+                    if (joint_of_node[cur] != COOKED_NONE) {
+                        anc_node = cur;
+                        anc_joint = joint_of_node[cur];
+                        break;
+                    }
+                }
+            }
             for (u32 p = 0; p < primitive_count; ++p) {
                 GEOMETRY_CONFIG geometry;
                 if (!primitive_read(&chunk, &primitives[p], p, is_moved_by_joints ? joint_count : 0, &geometry)) return false;
-                // Where its node is doesn't matter for what a skeleton moves.
-                if (!geometry.skin_vertices) geometry_move(&geometry, &model->worlds[n]);
+                if (!geometry.skin_vertices) {
+                    if (anc_joint != COOKED_NONE) {
+                        const Matrice4 rel = Matrice4_multiply(model->worlds[n], Matrice4_inverse(model->worlds[anc_node]));
+                        geometry_move(&geometry, &rel);
+                        geometry.attached_joint_plus1 = anc_joint + 1U;
+                    } else {
+                        geometry_move(&geometry, &model->worlds[n]);
+                    }
+                }
                 for (u32 i = 0; i < 3; ++i) geometry.center.elements[i] = (geometry.min_extents.elements[i] + geometry.max_extents.elements[i]) / 2.0f;
                 darray_push(*geometries, geometry);
             }
@@ -278,6 +296,24 @@ static b8 skeleton_read(MODEL* model, SKELETON* skeleton, u32* joint_of_node) {
         joint_of_node[joints[i].node] = i;
     }
 
+    const u32* head = items(&chunk, 0, 3, sizeof(u32));
+    if (head && head[1]) {
+        const SKELETON_SOCKET* sockets = items(&chunk, head[2], head[1], sizeof(SKELETON_SOCKET));
+        if (!sockets) return false;
+        skeleton->sockets = yallocate_aligned(sizeof(SKELETON_SOCKET) * head[1], 8, MEMORY_TAG_ARRAY);
+        if (!skeleton->sockets) return false;
+        for (u32 i = 0; i < head[1]; ++i) {
+            if (sockets[i].joint >= joint_count) {
+                yfree(skeleton->sockets);
+                skeleton->sockets = 0;
+                return false;
+            }
+            skeleton->sockets[i] = sockets[i];
+            skeleton->sockets[i].name[SKELETON_NAME_MAX_LENGTH - 1] = 0;
+        }
+        skeleton->socket_count = head[1];
+    }
+
     const u32 clip_count = chunk_count(model, COOKED_CHUNK_ANIMATION);
     if (clip_count) skeleton->clips = yallocate_aligned(sizeof(ANIMATION_CLIP) * clip_count, 8, MEMORY_TAG_ARRAY);
     for (u32 i = 0; i < clip_count; ++i) {
@@ -300,23 +336,30 @@ static b8 model_read(MODEL* model, GEOMETRY_CONFIG** geometries, SKELETON** out_
         if (model->nodes[i].mesh != COOKED_NONE && node_is_drawn(model, &model->nodes[i])) model->skeleton = model->nodes[i].skeleton;
     }
     u32 joint_count = 0;
+    u32* joint_of_node = 0;
     if (model->skeleton != COOKED_NONE) {
         *out_skeleton = yallocate_aligned(sizeof(SKELETON), 8, MEMORY_TAG_ARRAY);
         yzero_memory(*out_skeleton, sizeof(SKELETON));
-        u32* joint_of_node = yallocate_aligned(sizeof(u32) * model->node_count, 4, MEMORY_TAG_RESOURCE);
+        joint_of_node = yallocate_aligned(sizeof(u32) * model->node_count, 4, MEMORY_TAG_RESOURCE);
         yset_memory(joint_of_node, 0xFF, sizeof(u32) * model->node_count);
         const b8 is_read = skeleton_read(model, *out_skeleton, joint_of_node);
-        yfree(joint_of_node);
-        if (!is_read) return false;
+        if (!is_read) {
+            yfree(joint_of_node);
+            return false;
+        }
         joint_count = (*out_skeleton)->joint_count;
     }
-    if (!meshes_read(model, joint_count, geometries)) return false;
+    const b8 ok = meshes_read(model, joint_count, joint_of_node, geometries);
+    if (joint_of_node) yfree(joint_of_node);
+    if (!ok) return false;
 
-    // A skeleton that moves nothing is of no use.
-    b8 has_skin = false;
+    // A skeleton that moves nothing (neither skinned vertices nor rigid attached parts) is of no use.
+    b8 has_driven = false;
     const u32 count = (u32)darray_length(*geometries);
-    for (u32 i = 0; i < count; ++i) has_skin = has_skin || (*geometries)[i].skin_vertices;
-    if (!has_skin) {
+    for (u32 i = 0; i < count; ++i) {
+        has_driven = has_driven || (*geometries)[i].skin_vertices || (*geometries)[i].attached_joint_plus1 > 0U;
+    }
+    if (!has_driven) {
         skeleton_destroy(*out_skeleton);
         *out_skeleton = 0;
     }

@@ -276,7 +276,43 @@ static void skeletons_make(COOK* cook) {
             joint_make(doc, skeleton, i, places, &joint);
             list_set(bytes, places[i], &joint, sizeof(joint));
         }
-        const ASSET_MEMORY_FOOTPRINT footprint = {.cpu_persistent_bytes = sizeof(SKELETON) + sizeof(SKELETON_JOINT) * (u64)skeleton->joint_count, .skeleton_count = 1, .bone_count = skeleton->joint_count};
+        u32 socket_count = 0U;
+        if (cook->model->import) {
+            ASSET_IMPORT_SOCKET* import_sockets = yallocate_aligned(sizeof(ASSET_IMPORT_SOCKET) * ASSET_SOCKETS_MAX, 8, MEMORY_TAG_RESOURCE);
+            const u32 raw_count = import_sockets ? asset_import_sockets_get(cook->model->import, skeleton->key, import_sockets) : 0U;
+            SKELETON_SOCKET resolved[ASSET_SOCKETS_MAX];
+            for (u32 i = 0; i < raw_count; ++i) {
+                u32 found_joint = COOKED_NONE;
+                for (u32 j = 0; j < skeleton->joint_count; ++j) {
+                    const COOKED_JOINT* cj = (const COOKED_JOINT*)(bytes + 16 + places[j] * sizeof(COOKED_JOINT));
+                    if (strcmp(cj->joint.name, import_sockets[i].joint) == 0) {
+                        found_joint = places[j];
+                        break;
+                    }
+                }
+                if (found_joint == COOKED_NONE) {
+                    PRINT_WARNING("'%s': socket '%s' references unknown joint '%s'.", cook->model->source_name, import_sockets[i].name, import_sockets[i].joint);
+                    continue;
+                }
+                SKELETON_SOCKET s = {
+                    .joint = found_joint,
+                    .position = import_sockets[i].position,
+                    .rotation = import_sockets[i].rotation,
+                    .scale = import_sockets[i].scale,
+                };
+                snprintf(s.name, sizeof(s.name), "%s", import_sockets[i].name);
+                resolved[socket_count++] = s;
+            }
+            if (import_sockets) yfree(import_sockets);
+            if (socket_count) {
+                const u32 head[2] = {socket_count, bytes_add(&bytes, resolved, sizeof(SKELETON_SOCKET) * socket_count)};
+                memcpy(bytes + sizeof(u32), head, sizeof(head));
+            }
+        }
+        const ASSET_MEMORY_FOOTPRINT footprint = {
+            .cpu_persistent_bytes = sizeof(SKELETON) + sizeof(SKELETON_JOINT) * (u64)skeleton->joint_count + sizeof(SKELETON_SOCKET) * (u64)socket_count,
+            .skeleton_count = 1,
+            .bone_count = skeleton->joint_count};
         part_add(cook, COOKED_CHUNK_SKELETON, skeleton->key, skeleton->name, bytes, &footprint);
     }
 }

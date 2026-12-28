@@ -423,6 +423,25 @@ typedef struct AUDIO_LISTENER_COMP {
 
 Maximum dynamic clip remaps on one Animator component.
 
+### ANIMATOR_EXTRA_CLIPS_MAX
+
+```c
+#define ANIMATOR_EXTRA_CLIPS_MAX 8U
+```
+
+Maximum extra .`y_anim` skeletal clips referenced by one Animator component.
+
+### E_ANIMATOR_LOD_MODE
+
+```c
+typedef enum E_ANIMATOR_LOD_MODE {
+    ANIMATOR_LOD_AUTO = 0,            // Screen-size/distance throttling + off-screen CullPose
+    ANIMATOR_LOD_ALWAYS_FULL = 1,     // Always evaluate at full frame rate
+    ANIMATOR_LOD_CULL_POSE = 2,       // Off-screen ticks state/events/root-motion with zero bone sampling
+    ANIMATOR_LOD_CULL_COMPLETELY = 3, // Off-screen pauses completely and catches up on re-entry
+} E_ANIMATOR_LOD_MODE;
+```
+
 ### ANIMATOR_CLIP_OVERRIDE
 
 ```c
@@ -450,10 +469,50 @@ typedef struct ANIMATOR_COMP {
     ASSET_ID graph;
     // Optional clip remaps so one graph can drive multiple characters with different clip names.
     YLIST(ANIMATOR_CLIP_OVERRIDE, ANIMATOR_CLIP_OVERRIDES_MAX) clip_overrides;
+    // Optional external .y_anim skeletal clip assets usable beside the model's own clips.
+    YLIST(ASSET_ID, ANIMATOR_EXTRA_CLIPS_MAX) extra_clips;
+    // Optional root motion extraction mode (Off, XZ+Yaw keeping Y bob, or Full 3D).
+    E_YANIM_ROOT_MOTION_MODE root_motion;
+    // Optional root joint name for extraction (YNAME_NONE = auto-detect root/hips).
+    yname root_joint;
+    // How extracted root motion deltas are applied (Manual pull API, Transform, CharacterController, or RigidBody).
+    E_YANIM_ROOT_MOTION_APPLY root_motion_apply;
+    // Target entity receiving auto-applied root motion (ENTITY_HANDLE_INVALID = self).
+    ENTITY_HANDLE root_motion_target;
+    // Distance/frustum update-rate LOD policy.
+    E_ANIMATOR_LOD_MODE lod_mode;
 } ANIMATOR_COMP;
 ```
 
 "Animator": plays the animations of the entity's MeshInstance ([`scene/scene_animation.h`](animation.md)), such as those of a character from a glTF file. Either plays a single clip at the start, or runs an animation graph (.`y_anim_graph`) with state machines, blend trees, masks, additive layers, slots and optional clip overrides. The clip's events, such as steps, are in the model's import settings.
+
+### JOINT_ATTACHMENT_COMP
+
+```c
+typedef struct JOINT_ATTACHMENT_COMP {
+    // Animated entity carrying the Animator/MeshInstance. ENTITY_HANDLE_INVALID: parent entity.
+    ENTITY_HANDLE target;
+    // Socket name (checked first) or skeleton joint name.
+    yname joint;
+    b8 inherit_rotation;
+    b8 inherit_scale;
+} JOINT_ATTACHMENT_COMP;
+```
+
+"JointAttachment": rigidly follows a skeleton joint or named socket on a target entity (or parent entity if target is invalid), propagating world transforms to descendants with zero 1-frame lag.
+
+### TIMELINE_PLAYER_COMP
+
+```c
+typedef struct TIMELINE_PLAYER_COMP {
+    ASSET_ID clip;
+    f32 speed;
+    b8 is_looping;
+    b8 plays_at_start;
+} TIMELINE_PLAYER_COMP;
+```
+
+"TimelinePlayer": plays a unified .`y_anim` timeline clip driving reflected [`YPROPERTY_DESC`](properties.md#yproperty_desc) component properties (Transform, Light, Camera, AudioSource, etc.) and events on this entity/subtree.
 
 ### TRANSFORM_COMP_DEFAULT
 
@@ -527,6 +586,18 @@ What the components have when they are added without a value, and what files lea
 
 ```c
 #define ANIMATOR_COMP_DEFAULT ((ANIMATOR_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
+```
+
+### JOINT_ATTACHMENT_COMP_DEFAULT
+
+```c
+#define JOINT_ATTACHMENT_COMP_DEFAULT ((JOINT_ATTACHMENT_COMP){.inherit_rotation = true, .inherit_scale = true})
+```
+
+### TIMELINE_PLAYER_COMP_DEFAULT
+
+```c
+#define TIMELINE_PLAYER_COMP_DEFAULT ((TIMELINE_PLAYER_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
 ```
 
 ### AUDIO_LISTENER_COMP_DEFAULT

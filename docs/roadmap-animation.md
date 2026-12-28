@@ -25,7 +25,7 @@ Outputs
   └── Editor Panels (Animation Graph on ui_graph.c · Timeline/Curve Editor on existing curve canvas)
 ```
 
-Finished: the `Animator` component, events in clips, poses and clips for own programs, and **Step 2 — Compiled Flat `ANIM_GRAPH`** ([animation-history.md](animation-history.md)).
+Finished: the `Animator` component, events in clips, poses and clips for own programs, **Step 2 — Compiled Flat `ANIM_GRAPH`**, **Step 1 — Unified Curve Core & Property Timelines**, and **Step 3 — Root Motion, Distance Matching, Joint Attachments & LOD Throttling** ([animation-history.md](animation-history.md)).
 
 ## Constraints
 
@@ -40,17 +40,22 @@ Finished: the `Animator` component, events in clips, poses and clips for own pro
 |---|---|
 | [animation_system.h](../engine/src/systems/animation_system.h) | Caller-owned `JOINT_POSE`, `ANIMATION_LAYER`, and `ANIMATION_PLAYER` (2-clip crossfade, rest pose, clip sampling, pose blending, joint/skin matrix output) with zero per-frame allocations |
 | [animation_clip.h](../engine/src/systems/animation_clip.h) | Makes clips in code, copies them, and changes their keys and events |
+| [yanim_curve.h](../engine/src/animation/yanim_curve.h) | Shared curve/keyframe evaluator (`STEP`, `LINEAR`, `HERMITE`, 2D `CUBIC_BEZIER` with bounded Newton-Raphson + bisection, 18 easings, hint-accelerated segment lookup, shortest-hemisphere quaternion eval) powering both skeletal clips and property timelines |
+| [yanim_clip.h](../engine/src/animation/yanim_clip.h) / [yanim_clip_system.h](../engine/src/animation/yanim_clip_system.h) | Unified `.y_anim` canonical `ytext` clip asset (`ASSET_TYPE_ANIM_CLIP`) supporting skeletal, morph, and reflected `YPROPERTY_DESC` tracks plus events, with background loading & hot-reload |
+| [yanim_timeline.h](../engine/src/animation/yanim_timeline.h) | Binds reflected `YPROPERTY_DESC` tracks to an entity or named descendant with zero-alloc advance and deterministic event dispatch across forward, reverse, and multi-loop wraps |
+| [yanim_root_motion.h](../engine/src/animation/yanim_root_motion.h) | Twist-swing yaw root motion extraction (`OFF`, `XZ_YAW`, `FULL_3D`), loop-wrap/reverse/multi-loop delta continuity, flat 30 Hz `YANIM_ROOT_TRAJECTORY`, O(log N) distance/height matching, and future-horizon `yanim_root_trajectory_sample_relative()` ready for Motion Matching |
 | [yanim_blend.h](../engine/src/animation/yanim_blend.h) | Feathered bone masks with active-joint bitsets, masked sampling/blending, local & mesh-space additive, 1D/2D Cartesian & Directional gradient band weights, dead blending (inertialization), and event-marker phase sync |
-| [yanim_graph.h](../engine/src/animation/yanim_graph.h) | Compiled flat post-order pose DAG (`Clip`, `Blend1D`, `Blend2D`, `StateMachine`, `Layered`, `Additive`, `Slot`), greedy pose-register allocation, `.y_anim_graph` canonical `ytext` codec, dynamic clip overrides, zero-pointer relocatable `YANIM_INSTANCE` snapshots, lazy inactive-branch skipping, and parallel `yanim_graph_batch_evaluate` |
+| [yanim_graph.h](../engine/src/animation/yanim_graph.h) | Compiled flat post-order pose DAG (`Clip`, `Blend1D`, `Blend2D`, `StateMachine`, `Layered`, `Additive`, `Slot`), greedy pose-register allocation, parallel `root_regs[]` root-motion blending, distance-matching node/state sync, `.y_anim_graph` canonical `ytext` codec, dynamic clip overrides, zero-pointer relocatable `YANIM_INSTANCE` snapshots, lazy inactive-branch skipping, and parallel `yanim_graph_batch_evaluate` with per-item LOD `dt`/`skip_pose` |
 | [yanim_graph_system.h](../engine/src/animation/yanim_graph_system.h) | `ASSET_TYPE_ANIM_GRAPH` (`.y_anim_graph`) background loading & hot-reload through `asset_system` |
-| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs `Animator` components (single-clip or `graph` with `clip_overrides`) beside a scene tree: parameters, slots, overrides, events with sounds, poses that code changes, and joint world transforms |
-| `.import` files of models | The events of each clip (`anim:Walk.events`), edited in the Inspector of the model and cooked into its `.y_model` |
+| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs `Animator` (single-clip, `extra_clips`, `graph`, `clip_overrides`, root motion pull & auto-apply to `Transform`/`CharacterController`/`RigidBody`, distance/frustum URO LOD throttling with `CullPose`/`CullCompletely` & skipped-frame pose interpolation), `JointAttachment` (named sockets with joint fallback & immediate `WorldTransform` propagation), and `TimelinePlayer` components beside a scene tree |
+| Model sockets & rigid parts | Authored named sockets in `.import` (`skel:<name>.sockets`) cooked backwards-compatibly into `SKELETON_SOCKET`, plus model-internal rigid parts following their attached joint with zero GPU skinning cost (`render_scene_instance_pose_matrices_set`) |
+| `.import` files of models | The events of each clip (`anim:Walk.events`) and named sockets (`skel:<name>.sockets`), edited in the Inspector of the model and cooked into its `.y_model` |
 | `editor_lib/src/editor_animation.{h,c}` | Previews an Animator (single-clip scrubber or live graph parameters, active states, and one-shot slot controls) in the Viewport |
 | `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
 | `mesh_loader.c` | Loads skeletons and animation clips of glTF files, cooked into `.y_model` files ([assets](roadmap-assets.md)) |
 | `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
 
-**Missing today:** unified `.y_anim` curve/property timelines, procedural IK, root motion, morph targets (blend shapes), animation compression, and Editor node-graph/timeline authoring panels.
+**Missing today:** procedural IK, morph targets (blend shapes), animation compression & retargeting, motion matching pose-database search, and Editor node-graph/timeline authoring panels.
 
 ## Core Design
 
@@ -91,20 +96,6 @@ Runs as composable post-blend passes directly on `JOINT_POSE` arrays (so IK work
 
 Each step fits roughly one session.
 
-### 1. Unified Curve Core & Property Timelines
-- **Is there already:** events in clips, told once in both directions and across loops (`animation_layer_advance`), and clips made in code.
-- **Scope:** Build the shared curve/keyframe evaluator (`STEP`/`LINEAR`/`CUBIC_BEZIER`/`HERMITE` + tween easings), `.y_anim` canonical `ytext` clip format, generic `YPROPERTY_DESC` property-track binding (for lights, cameras, transforms, audio, UI), with events as they are now. Clips made in code can be saved as `.y_anim`, and an entity's Animator can name such files besides its model's own clips, as a new property.
-- **Files:** `engine/src/animation/{yanim_curve,yanim_clip,yanim_timeline}.{h,c}`, tests in `test/src/animation/`.
-- **Watch out:** Keep `animation_system.h` backwards compatible while refactoring skeletal sampling onto the shared curve core; ensure zero per-frame allocations.
-- **Done when:** Unit tests verify curve accuracy, tweening reflected `YWORLD` properties, and zero allocations during playback.
-
-### 3. Root Motion Extraction & `YWORLD` ECS Integration
-- **Is there already:** the `Animator` component, poses on all cores, and skipping those of hidden entities (`mesh_instance.is_hidden`).
-- **Scope:** Add a `TimelinePlayer` component, fewer updates for characters that are far away or outside of the view, rigid parts that hang on a joint (now they stay where they are), and optional root-motion delta extraction forwarding to `CharacterController` / `RigidBody`.
-- **Files:** `engine/src/scene/scene_animation.{h,c}`, `engine/src/animation/`, tests in `test/src/animation/`.
-- **Watch out:** Keep loop-wrap root motion deltas continuous (never teleport backward when a walk cycle loops).
-- **Done when:** Root-motion locomotion drives a testbed character cleanly across loops and state transitions, and 100+ animated characters update in parallel across `job_system`.
-
 ### 4. Procedural IK Suite (Two-Bone, FABRIK, Look-At, Foot Grounding, VR Rig)
 - **Scope:** Add composable post-blend IK solvers operating on `JOINT_POSE`: Two-Bone analytical (with pole vector & soft limit), FABRIK chains, clamped Look-At/Aim, physics-raycast foot grounding with pelvis adjustment, and an OpenXR HMD/controller/hand target helper for VR avatars.
 - **Files:** `engine/src/animation/yanim_ik.{h,c}`, tests in `test/src/animation/`.
@@ -139,6 +130,12 @@ Each step fits roughly one session.
 
 ## Decisions
 
+- **Steps 1 & 3 design** (owner, 2026-12-28):
+  - **Root motion & trajectory foundation:** unified `yanim_root_motion.{h,c}` with precomputed 30 Hz `YANIM_ROOT_TRAJECTORY`, parallel `root_regs[]` blended across the entire `ANIM_GRAPH` DAG, modes `OFF` / `XZ_YAW` (keeps Y hip bob & pitch/roll in pose) / `FULL_3D`, named or auto-detected root joint, continuous forward/reverse/multi-loop wrap deltas, and both pull API (`scene_animation_root_motion_get`) and optional auto-apply (`MANUAL` / `TRANSFORM` / `CHARACTER` / `RIGID_BODY`, optional `root_motion_target`, preserving gravity/jump Y in `XZ_YAW`).
+  - **Distance matching (+ Motion Matching readiness):** full distance matching (`ADVANCE`, `FROM_START`, `TO_END`, `HEIGHT`) via O(log N) binary search over `YANIM_ROOT_TRAJECTORY` with optional `distance_mode`/`distance_param`/`min_rate`/`max_rate` on clip nodes and states; Motion Matching database itself stays deferred, sharing `yanim_root_trajectory_sample_relative()`.
+  - **Joint attachments:** all three paths — model-internal rigid parts hanging on a joint (no cooked version bump, zero GPU skinning cost), authored named sockets in `.import` (`skel:<name>.sockets`) + `SKELETON_SOCKET` on `SKELETON`, and reflected `JointAttachment` ECS component (`target`, `joint` with socket preferred/joint fallback, `inherit_rotation`, `inherit_scale`, immediate subtree `WorldTransform` propagation).
+  - **Distance / frustum LOD throttling (URO):** screen-size/distance tiers (1/2/4/8 frames) + Gribb-Hartmann frustum culling + deterministic stagger `((frame_index + entity.index) % interval) == 0` + off-screen `CullPose` (default for `AUTO`: advance state/slots/events/root-motion with zero bone work) or `CullCompletely` + optional skipped-frame pose interpolation batch. Disabled (full-rate) when headless with no camera or manual `lod_view`.
+  - **Unified curve core & `TimelinePlayer`:** Step 1 bundled with Step 3 (`yanim_curve`, canonical `ytext` `.y_anim` codec & `ASSET_TYPE_ANIM_CLIP`, `yanim_timeline` reflected `YPROPERTY_DESC` tracks, `TimelinePlayer` component, and `Animator.extra_clips`).
 - **Compiled flat `ANIM_GRAPH` design** (owner, 2026-12-28): composable pose DAG compiled via Kahn topological sort into flat `eval_order[]` with greedy pose-register reuse (zero recursion, zero per-frame allocs); default **Dead Blending / Inertialization** + optional per-transition crossfade; **Gradient Band** 2D blend trees (Cartesian & Directional, top-4 pruned) with existing `ANIMATION_EVENT.name` sync markers; feathered bone masks compiled to active-joint bitsets; named one-shot/montage **Slots**; local-space & mesh-space **Additive**; dynamic **Clip Overrides** (`Animator.clip_overrides` + runtime API); flat zero-pointer relocatable `YANIM_INSTANCE`; and live parameter/slot preview in the Editor Inspector.
 - **Events belong to the clip** (owner, 2026-12-27): in the model's `.import`, so that all scenes have the same ones and none has to say anything. Not in the Animator.
 - **Own programs get poses and clips in code** (owner, 2026-12-27): files for them come with `.y_anim` in step 1.

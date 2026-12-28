@@ -155,3 +155,34 @@ b8 animation_clip_event_remove(ANIMATION_CLIP* clip, u32 event) {
     memmove(clip->events + event, clip->events + event + 1, sizeof(ANIMATION_EVENT) * (--clip->event_count - event));
     return true;
 }
+
+u32 animation_socket_find(const SKELETON* skeleton, const char* name) {
+    for (u32 i = 0; skeleton && name && i < skeleton->socket_count; ++i) {
+        if (strcmp(skeleton->sockets[i].name, name) == 0) return i;
+    }
+    return INVALID_ID;
+}
+
+Matrice4 animation_socket_local_matrix(const SKELETON_SOCKET* socket) {
+    if (!socket) return Matrice4_identity();
+    const Matrice4 sr = Matrice4_multiply(Matrice4_scale(socket->scale), Quaternion_to_Matrice4(Quaternion_normalize(socket->rotation)));
+    return Matrice4_multiply(sr, Matrice4_translation(socket->position));
+}
+
+b8 animation_socket_add(SKELETON* skeleton, const SKELETON_SOCKET* socket) {
+    if (!skeleton || !socket || !socket->name[0] || socket->joint >= skeleton->joint_count) return false;
+    const u32 existing = animation_socket_find(skeleton, socket->name);
+    if (existing != INVALID_ID) {
+        skeleton->sockets[existing] = *socket;
+        skeleton->sockets[existing].name[SKELETON_NAME_MAX_LENGTH - 1] = 0;
+        return true;
+    }
+    SKELETON_SOCKET* list = list_make(skeleton->sockets, skeleton->socket_count, sizeof(SKELETON_SOCKET), skeleton->socket_count, 1);
+    if (!list) return false;
+    list[skeleton->socket_count] = *socket;
+    list[skeleton->socket_count].name[SKELETON_NAME_MAX_LENGTH - 1] = 0;
+    if (skeleton->sockets) yfree(skeleton->sockets);
+    skeleton->sockets = list;
+    ++skeleton->socket_count;
+    return true;
+}

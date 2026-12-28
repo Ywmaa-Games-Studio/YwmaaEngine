@@ -21,6 +21,7 @@ static const ASSET_FILE_TYPE file_types[] = {
     {".ogg", ASSET_TYPE_AUDIO, "audio"},
     {".y_material", ASSET_TYPE_MATERIAL, 0},
     {".y_sky", ASSET_TYPE_SKY, 0},
+    {".y_anim", ASSET_TYPE_ANIM_CLIP, 0},
     {".y_anim_graph", ASSET_TYPE_ANIM_GRAPH, 0},
     {".y_scene", ASSET_TYPE_SCENE, 0},
     {".y_prefab", ASSET_TYPE_PREFAB, 0},
@@ -39,7 +40,7 @@ static const struct {
 };
 
 const char* asset_type_name(E_ASSET_TYPE type) {
-    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "sky", "mesh", "skeleton", "animation", "audio", "anim_graph"};
+    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "sky", "mesh", "skeleton", "animation", "audio", "anim_graph", "anim_clip"};
     return (u32)type < ASSET_TYPE_COUNT ? names[type] : names[0];
 }
 

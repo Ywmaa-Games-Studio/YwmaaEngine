@@ -40,7 +40,7 @@ static const struct {
     const char* name;
     E_ASSET_TYPE type;
 } filters[] = {{"All Kinds", ASSET_TYPE_NONE}, {"Scenes", ASSET_TYPE_SCENE}, {"Models", ASSET_TYPE_MODEL}, {"Materials", ASSET_TYPE_MATERIAL}, {"Textures", ASSET_TYPE_TEXTURE},
-               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Anim Graphs", ASSET_TYPE_ANIM_GRAPH}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}, {"Code", ASSET_TYPE_NONE}};
+               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Anim Clips", ASSET_TYPE_ANIM_CLIP}, {"Anim Graphs", ASSET_TYPE_ANIM_GRAPH}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}, {"Code", ASSET_TYPE_NONE}};
 #define FILTER_COUNT (sizeof(filters) / sizeof(filters[0]))
 #define FILTER_CODE (FILTER_COUNT - 1)  // files that aren't assets
 

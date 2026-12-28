@@ -115,6 +115,87 @@ b8 asset_import_events_set(YTEXT* import, const char* key, const ANIMATION_EVENT
     for (u32 i = 0; i < count; ++i) list[i] = (YTEXT_VALUE){.type = YTEXT_TYPE_TABLE, .table = tables[i]};
     return true;
 }
+
+static b8 sockets_key(const char* key, char out_key[512]) {
+    const i32 length = snprintf(out_key, 512, "%s%s", key, ASSET_OVERRIDE_SOCKETS);
+    return length > 0 && length < 512;
+}
+
+static b8 read_vec_floats(const YTEXT_TABLE* table, const char* key, f32* out, u32 count) {
+    const YTEXT_VALUE* v = ytext_get(table, key);
+    if (!v || v->type != YTEXT_TYPE_ARRAY || v->count < count) return false;
+    for (u32 i = 0; i < count; ++i) {
+        if (v->items[i].type == YTEXT_TYPE_FLOAT) out[i] = (f32)v->items[i].real;
+        else if (v->items[i].type == YTEXT_TYPE_INT) out[i] = (f32)v->items[i].integer;
+        else return false;
+    }
+    return true;
+}
+
+u32 asset_import_sockets_get(YTEXT* import, const char* key, ASSET_IMPORT_SOCKET out_sockets[ASSET_SOCKETS_MAX]) {
+    const YTEXT_SECTION* overrides = import ? ytext_section(import, "sub_asset_overrides") : 0;
+    char name[512];
+    const YTEXT_VALUE* list = overrides && sockets_key(key, name) ? ytext_get(&overrides->values, name) : 0;
+    if (!list) return 0U;
+    if (list->type != YTEXT_TYPE_ARRAY) {
+        PRINT_WARNING("'%s' has to be a list, such as [{ joint = \"hand_r\", name = \"weapon\" }].", name);
+        return 0U;
+    }
+    u32 count = 0U;
+    for (u32 i = 0; i < list->count; ++i) {
+        const YTEXT_TABLE* table = list->items[i].type == YTEXT_TYPE_TABLE ? list->items[i].table : 0;
+        const char* sname = ytext_get_string(table, "name", "");
+        const char* jname = ytext_get_string(table, "joint", "");
+        if (!table || !sname[0] || !jname[0] || count == ASSET_SOCKETS_MAX) {
+            PRINT_WARNING("Socket %u of '%s' needs both 'name' and 'joint', max %u.", i + 1U, name, ASSET_SOCKETS_MAX);
+            continue;
+        }
+        ASSET_IMPORT_SOCKET s = {
+            .position = {{{0.0f, 0.0f, 0.0f}}},
+            .rotation = {{{0.0f, 0.0f, 0.0f, 1.0f}}},
+            .scale = {{{1.0f, 1.0f, 1.0f}}},
+        };
+        snprintf(s.name, sizeof(s.name), "%s", sname);
+        snprintf(s.joint, sizeof(s.joint), "%s", jname);
+        read_vec_floats(table, "position", s.position.elements, 3U);
+        read_vec_floats(table, "rotation", s.rotation.elements, 4U);
+        read_vec_floats(table, "scale", s.scale.elements, 3U);
+        out_sockets[count++] = s;
+    }
+    return count;
+}
+
+b8 asset_import_sockets_set(YTEXT* import, const char* key, const ASSET_IMPORT_SOCKET* sockets, u32 count) {
+    char name[512];
+    if (!sockets_key(key, name) || count > ASSET_SOCKETS_MAX) return false;
+    YTEXT_SECTION* section = ytext_section_ensure(import, "sub_asset_overrides");
+    if (!count) {
+        ytext_remove(&section->values, name);
+        if (!section->values.count) ytext_section_remove(import, section);
+        return true;
+    }
+    YTEXT_VALUE* list = ytext_set_array(import, &section->values, name, count);
+    YTEXT_TABLE* tables[ASSET_SOCKETS_MAX];
+    static const char* const place = "~";
+    for (u32 i = 0; i < count; ++i) {
+        const ASSET_IMPORT_SOCKET* s = &sockets[i];
+        tables[i] = ytext_set_table(import, &section->values, place);
+        ytext_remove(&section->values, place);
+        ytext_set_string(import, tables[i], "joint", s->joint);
+        ytext_set_string(import, tables[i], "name", s->name);
+        if (s->position.x != 0.0f || s->position.y != 0.0f || s->position.z != 0.0f) {
+            ytext_set_f32s(import, tables[i], "position", s->position.elements, 3U);
+        }
+        if (s->rotation.x != 0.0f || s->rotation.y != 0.0f || s->rotation.z != 0.0f || s->rotation.w != 1.0f) {
+            ytext_set_f32s(import, tables[i], "rotation", s->rotation.elements, 4U);
+        }
+        if (s->scale.x != 1.0f || s->scale.y != 1.0f || s->scale.z != 1.0f) {
+            ytext_set_f32s(import, tables[i], "scale", s->scale.elements, 3U);
+        }
+    }
+    for (u32 i = 0; i < count; ++i) list[i] = (YTEXT_VALUE){.type = YTEXT_TYPE_TABLE, .table = tables[i]};
+    return true;
+}
 //END Settings
 
 //START Files with a .import file

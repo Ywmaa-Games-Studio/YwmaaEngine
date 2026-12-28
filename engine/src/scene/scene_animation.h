@@ -24,7 +24,9 @@
 //
 // Everything here is for one thread at a time.
 
+#include "animation/yanim_clip.h"
 #include "animation/yanim_graph.h"
+#include "animation/yanim_root_motion.h"
 #include "scene_tree.h"
 #include "systems/animation_clip.h"
 #include "systems/animation_system.h"
@@ -38,6 +40,8 @@ typedef struct SCENE_ANIMATION_CONFIG {
     struct RENDER_SCENE* render_scene;
     /** @brief Plays the sounds of events. It has to outlive the animations. 0: they are silent. */
     struct SCENE_AUDIO* audio;
+    /** @brief Optional camera for automatic distance/screen-size and frustum LOD throttling. 0: full-rate unless lod_view_set is called. */
+    struct Camera* camera;
     /** @brief Nothing plays by itself, for an editor. */
     b8 ignores_plays_at_start;
 } SCENE_ANIMATION_CONFIG;
@@ -141,9 +145,80 @@ YAPI b8 scene_animation_pose_callback_set(SCENE_ANIMATION* animation, ENTITY_HAN
 
 /** @brief The pose of the last update, with one element per joint of the skeleton. 0 while the model is loading. Until the next update. */
 YAPI const JOINT_POSE* scene_animation_pose_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity);
-/** @brief Where a joint is in the world, such as for a sword in a hand. False while the model is loading, or without such a joint. */
+/** @brief Where a joint (or socket) is in the world, such as for a sword in a hand. False while the model is loading, or without such a joint/socket. */
 YAPI b8 scene_animation_joint_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* joint, Matrice4* out_matrix);
+/** @brief Where a named socket (or joint fallback) is in the world. False while loading or missing. */
+YAPI b8 scene_animation_socket_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* socket_or_joint, Matrice4* out_matrix);
 //END For own tools and movement
+
+//START Root motion
+typedef struct SCENE_ROOT_MOTION {
+    /** @brief Local-space delta over the last update (in the entity's frame at the start of the tick). */
+    Vector3 local_translation;
+    Quaternion local_rotation;
+    /** @brief World-space delta over the last update (ready for Transform/CharacterController/RigidBody). */
+    Vector3 world_translation;
+    Quaternion world_rotation;
+    /** @brief Active root motion weight [0, 1] and dt used to compute velocity. */
+    f32 weight;
+    f32 delta_time;
+    b8 valid;
+} SCENE_ROOT_MOTION;
+
+/** @brief Returns the root motion delta extracted during the last update for `entity`. False if none/disabled. */
+YAPI b8 scene_animation_root_motion_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, SCENE_ROOT_MOTION* out_motion);
+//END Root motion
+
+//START Distance & frustum LOD throttling
+typedef struct SCENE_ANIMATION_LOD_CONFIG {
+    b8 enabled;
+    b8 interpolate_skipped_frames;
+    f32 tier1_screen_frac;  // Below this: update every 2 frames (default 0.15)
+    f32 tier2_screen_frac;  // Below this: update every 4 frames (default 0.06)
+    f32 tier3_screen_frac;  // Below this: update every 8 frames (default 0.025)
+    f32 bounds_margin;      // Bounding sphere safety scale (default 1.25)
+} SCENE_ANIMATION_LOD_CONFIG;
+
+typedef struct SCENE_ANIMATION_LOD_STATS {
+    u32 total_animated;
+    u32 evaluated_full;
+    u32 interpolated;
+    u32 culled_pose;
+    u32 culled_completely;
+    u32 skipped_throttled;
+} SCENE_ANIMATION_LOD_STATS;
+
+#define SCENE_ANIMATION_LOD_CONFIG_DEFAULT ((SCENE_ANIMATION_LOD_CONFIG){ \
+    .enabled = true, .interpolate_skipped_frames = true, \
+    .tier1_screen_frac = 0.15f, .tier2_screen_frac = 0.06f, .tier3_screen_frac = 0.025f, .bounds_margin = 1.25f})
+
+YAPI void scene_animation_lod_config_set(SCENE_ANIMATION* animation, const SCENE_ANIMATION_LOD_CONFIG* config);
+YAPI SCENE_ANIMATION_LOD_CONFIG scene_animation_lod_config_get(const SCENE_ANIMATION* animation);
+/** @brief Overrides the camera view used for LOD & frustum culling (useful in tests or multi-view apps). */
+YAPI void scene_animation_lod_view_set(SCENE_ANIMATION* animation, Vector3 cam_pos, const Matrice4* view_proj, f32 tan_half_fov);
+YAPI void scene_animation_lod_view_clear(SCENE_ANIMATION* animation);
+YAPI SCENE_ANIMATION_LOD_STATS scene_animation_lod_stats(const SCENE_ANIMATION* animation);
+//END Distance & frustum LOD throttling
+
+//START Timelines (.y_anim)
+typedef struct SCENE_TIMELINE_STATE {
+    f32 time;
+    f32 duration;
+    f32 speed;
+    b8 is_looping;
+    b8 is_paused;
+    b8 has_ended;
+    b8 is_loading;
+} SCENE_TIMELINE_STATE;
+
+YAPI b8 scene_animation_timeline_play(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, b8 is_looping);
+YAPI b8 scene_animation_timeline_stop(SCENE_ANIMATION* animation, ENTITY_HANDLE entity);
+YAPI void scene_animation_timeline_pause(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, b8 is_paused);
+YAPI b8 scene_animation_timeline_time_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, f32 seconds);
+YAPI b8 scene_animation_timeline_state_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, SCENE_TIMELINE_STATE* out_state);
+/** @brief Binds a code-created YANIM_CLIP_ASSET (not owned; must stay alive until cleared with 0) to a TimelinePlayer entity. */
+YAPI b8 scene_animation_timeline_clip_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const YANIM_CLIP_ASSET* clip);
+//END Timelines (.y_anim)
 
 //START Animation graphs (.y_anim_graph)
 /** @brief Returns the active compiled animation graph on an entity, or 0 if it uses single-clip playback or is still loading. */

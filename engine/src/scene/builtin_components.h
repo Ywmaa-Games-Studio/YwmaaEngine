@@ -3,6 +3,7 @@
 // one starts with the name it is registered with, which is also its name in files. What files, the Inspector and undo know
 // of them is in builtin_components.c. WorldTransform and Hierarchy aren't there: they are made while the program runs.
 
+#include "animation/yanim_root_motion.h"
 #include "resources/text_model.h"
 #include "core/uuid.h"
 #include "core/yname.h"
@@ -329,6 +330,15 @@ typedef struct AUDIO_LISTENER_COMP {
 
 /** @brief Maximum dynamic clip remaps on one Animator component. */
 #define ANIMATOR_CLIP_OVERRIDES_MAX 16U
+/** @brief Maximum extra .y_anim skeletal clips referenced by one Animator component. */
+#define ANIMATOR_EXTRA_CLIPS_MAX 8U
+
+typedef enum E_ANIMATOR_LOD_MODE {
+    ANIMATOR_LOD_AUTO = 0,            // Screen-size/distance throttling + off-screen CullPose
+    ANIMATOR_LOD_ALWAYS_FULL = 1,     // Always evaluate at full frame rate
+    ANIMATOR_LOD_CULL_POSE = 2,       // Off-screen ticks state/events/root-motion with zero bone sampling
+    ANIMATOR_LOD_CULL_COMPLETELY = 3, // Off-screen pauses completely and catches up on re-entry
+} E_ANIMATOR_LOD_MODE;
 
 typedef struct ANIMATOR_CLIP_OVERRIDE {
     /** @brief Clip name as referenced by the animation graph. */
@@ -355,7 +365,43 @@ typedef struct ANIMATOR_COMP {
     ASSET_ID graph;
     /** @brief Optional clip remaps so one graph can drive multiple characters with different clip names. */
     YLIST(ANIMATOR_CLIP_OVERRIDE, ANIMATOR_CLIP_OVERRIDES_MAX) clip_overrides;
+    /** @brief Optional external .y_anim skeletal clip assets usable beside the model's own clips. */
+    YLIST(ASSET_ID, ANIMATOR_EXTRA_CLIPS_MAX) extra_clips;
+    /** @brief Optional root motion extraction mode (Off, XZ+Yaw keeping Y bob, or Full 3D). */
+    E_YANIM_ROOT_MOTION_MODE root_motion;
+    /** @brief Optional root joint name for extraction (YNAME_NONE = auto-detect root/hips). */
+    yname root_joint;
+    /** @brief How extracted root motion deltas are applied (Manual pull API, Transform, CharacterController, or RigidBody). */
+    E_YANIM_ROOT_MOTION_APPLY root_motion_apply;
+    /** @brief Target entity receiving auto-applied root motion (ENTITY_HANDLE_INVALID = self). */
+    ENTITY_HANDLE root_motion_target;
+    /** @brief Distance/frustum update-rate LOD policy. */
+    E_ANIMATOR_LOD_MODE lod_mode;
 } ANIMATOR_COMP;
+
+/**
+ * @brief "JointAttachment": rigidly follows a skeleton joint or named socket on a target entity
+ * (or parent entity if target is invalid), propagating world transforms to descendants with zero 1-frame lag.
+ */
+typedef struct JOINT_ATTACHMENT_COMP {
+    /** @brief Animated entity carrying the Animator/MeshInstance. ENTITY_HANDLE_INVALID: parent entity. */
+    ENTITY_HANDLE target;
+    /** @brief Socket name (checked first) or skeleton joint name. */
+    yname joint;
+    b8 inherit_rotation;
+    b8 inherit_scale;
+} JOINT_ATTACHMENT_COMP;
+
+/**
+ * @brief "TimelinePlayer": plays a unified .y_anim timeline clip driving reflected YPROPERTY_DESC
+ * component properties (Transform, Light, Camera, AudioSource, etc.) and events on this entity/subtree.
+ */
+typedef struct TIMELINE_PLAYER_COMP {
+    ASSET_ID clip;
+    f32 speed;
+    b8 is_looping;
+    b8 plays_at_start;
+} TIMELINE_PLAYER_COMP;
 
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only
 // some fields. The other components start with zeros.
@@ -371,5 +417,7 @@ typedef struct ANIMATOR_COMP {
 #define TRIGGER_AREA_COMP_DEFAULT ((TRIGGER_AREA_COMP){.is_active = true})
 #define AUDIO_SOURCE_COMP_DEFAULT ((AUDIO_SOURCE_COMP){.volume = 1.0f, .pitch = 1.0f, .is_3d = true, .min_distance = 1.0f, .max_distance = 50.0f, .max_voices = 1})
 #define ANIMATOR_COMP_DEFAULT ((ANIMATOR_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
+#define JOINT_ATTACHMENT_COMP_DEFAULT ((JOINT_ATTACHMENT_COMP){.inherit_rotation = true, .inherit_scale = true})
+#define TIMELINE_PLAYER_COMP_DEFAULT ((TIMELINE_PLAYER_COMP){.speed = 1.0f, .is_looping = true, .plays_at_start = true})
 #define AUDIO_LISTENER_COMP_DEFAULT ((AUDIO_LISTENER_COMP){.is_active = true})
 #define CHARACTER_CONTROLLER_COMP_DEFAULT ((CHARACTER_CONTROLLER_COMP){.height = 1.8f, .radius = 0.3f, .slope_limit = 45.0f, .step_height = 0.3f, .gravity_factor = 1.0f, .up = {{{0, 1, 0}}}, .mass = 70.0f, .push_force = 300.0f, .layer = 1U, .mask = 0xFFFFFFFFU, .is_solid = true, .turns_with_ground = true})

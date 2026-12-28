@@ -79,6 +79,7 @@ static void* model_finish(ASSET_LOAD* load, void* old_value) {
         }
         part->material = material_acquire(part->config.material_name);
         part->material_slot = part->config.material_slot;
+        part->attached_joint = part->config.attached_joint_plus1 > 0U ? (i32)(part->config.attached_joint_plus1 - 1U) : -1;
         if (part->config.skin_vertices && model->skeleton) continue;
         if (has_gpu) {
             part->geometry = geometry_system_create(&part->config);

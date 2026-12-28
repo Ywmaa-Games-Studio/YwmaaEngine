@@ -151,13 +151,46 @@ YPROPERTY_STRUCT(ANIMATOR_CLIP_OVERRIDE, ((ANIMATOR_CLIP_OVERRIDE){0}),
     YPROPERTY_YNAME(ANIMATOR_CLIP_OVERRIDE, clip, YPROP_ALL, .tooltip = YHELP("Clip name in the animation graph")),
     YPROPERTY_YNAME(ANIMATOR_CLIP_OVERRIDE, replacement, YPROP_ALL, .tooltip = YHELP("Clip name in the model to play instead")));
 
+static const YENUM_VALUE root_motion_modes[] = {
+    YENUM("off", YANIM_ROOT_MOTION_OFF, .label = "Off"),
+    YENUM("xz_yaw", YANIM_ROOT_MOTION_XZ_YAW, .label = "XZ + Yaw"),
+    YENUM("full_3d", YANIM_ROOT_MOTION_FULL_3D, .label = "Full 3D")};
+static const YENUM_VALUE root_motion_applies[] = {
+    YENUM("manual", YANIM_ROOT_APPLY_MANUAL, .label = "Manual"),
+    YENUM("transform", YANIM_ROOT_APPLY_TRANSFORM, .label = "Transform"),
+    YENUM("character", YANIM_ROOT_APPLY_CHARACTER, .label = "Character Controller"),
+    YENUM("rigid_body", YANIM_ROOT_APPLY_RIGID_BODY, .label = "Rigid Body")};
+static const YENUM_VALUE animator_lod_modes[] = {
+    YENUM("auto", ANIMATOR_LOD_AUTO, .label = "Auto"),
+    YENUM("always_full", ANIMATOR_LOD_ALWAYS_FULL, .label = "Always Full"),
+    YENUM("cull_pose", ANIMATOR_LOD_CULL_POSE, .label = "Cull Pose"),
+    YENUM("cull_completely", ANIMATOR_LOD_CULL_COMPLETELY, .label = "Cull Completely")};
+
 YPROPERTY_STRUCT(ANIMATOR_COMP, ANIMATOR_COMP_DEFAULT,
     YPROPERTY_YNAME(ANIMATOR_COMP, clip, YPROP_ALL, .tooltip = YHELP("An animation of the model. Empty: its first one")),
     YPROPERTY_F32(ANIMATOR_COMP, speed, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.05, .tooltip = YHELP("2: twice as fast. 0: it stands still. Below 0: backwards")),
     YPROPERTY_BOOL(ANIMATOR_COMP, is_looping, YPROP_ALL, .label = "Looping", .tooltip = YHELP("From the beginning again after the end")),
     YPROPERTY_BOOL(ANIMATOR_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start", .tooltip = YHELP("When the game starts, or when the entity is made. Without, the game's code starts it")),
     YPROPERTY_ASSET_ID(ANIMATOR_COMP, graph, YPROP_ALL, .asset_type = ASSET_TYPE_ANIM_GRAPH, .tooltip = YHELP("A .y_anim_graph file. When set, drives the animation instead of clip")),
-    YPROPERTY_LIST(ANIMATOR_COMP, clip_overrides, YPROPERTY_NESTED(ANIMATOR_COMP, clip_overrides.items[0], ANIMATOR_CLIP_OVERRIDE, 0), YPROP_ALL, .tooltip = YHELP("Remap graph clip names to different clips on this character")));
+    YPROPERTY_LIST(ANIMATOR_COMP, clip_overrides, YPROPERTY_NESTED(ANIMATOR_COMP, clip_overrides.items[0], ANIMATOR_CLIP_OVERRIDE, 0), YPROP_ALL, .tooltip = YHELP("Remap graph clip names to different clips on this character")),
+    YPROPERTY_LIST(ANIMATOR_COMP, extra_clips, YPROPERTY_ASSET_ID(ANIMATOR_COMP, extra_clips.items[0], 0, .asset_type = ASSET_TYPE_ANIM_CLIP), YPROP_ALL, .tooltip = YHELP("Additional .y_anim skeletal clips usable beside the model's own clips")),
+    YPROPERTY_ENUM(ANIMATOR_COMP, root_motion, root_motion_modes, YPROP_ALL, .label = "Root Motion", .tooltip = YHELP("Extract root bone deltas (XZ+Yaw preserves hip bob; Full 3D extracts all axes)")),
+    YPROPERTY_YNAME(ANIMATOR_COMP, root_joint, YPROP_ALL, .label = "Root Joint", .tooltip = YHELP("Root joint name for extraction. Empty: auto-detect root/hips")),
+    YPROPERTY_ENUM(ANIMATOR_COMP, root_motion_apply, root_motion_applies, YPROP_ALL, .label = "Apply Root Motion", .tooltip = YHELP("Where extracted root deltas are applied")),
+    YPROPERTY_ENTITY_HANDLE(ANIMATOR_COMP, root_motion_target, YPROP_ALL, .label = "Root Motion Target", .tooltip = YHELP("Entity driven by root motion. Empty: self")),
+    YPROPERTY_ENUM(ANIMATOR_COMP, lod_mode, animator_lod_modes, YPROP_ALL, .label = "LOD Mode", .tooltip = YHELP("Distance/frustum update-rate throttling policy")));
+
+YPROPERTY_STRUCT(JOINT_ATTACHMENT_COMP, JOINT_ATTACHMENT_COMP_DEFAULT,
+    YPROPERTY_ENTITY_HANDLE(JOINT_ATTACHMENT_COMP, target, YPROP_ALL, .tooltip = YHELP("Animated entity with the skeleton. Empty: parent entity")),
+    YPROPERTY_YNAME(JOINT_ATTACHMENT_COMP, joint, YPROP_ALL, .tooltip = YHELP("Socket name (preferred) or skeleton joint name")),
+    YPROPERTY_BOOL(JOINT_ATTACHMENT_COMP, inherit_rotation, YPROP_ALL, .label = "Inherit Rotation"),
+    YPROPERTY_BOOL(JOINT_ATTACHMENT_COMP, inherit_scale, YPROP_ALL, .label = "Inherit Scale"));
+
+YPROPERTY_STRUCT(TIMELINE_PLAYER_COMP, TIMELINE_PLAYER_COMP_DEFAULT,
+    YPROPERTY_ASSET_ID(TIMELINE_PLAYER_COMP, clip, YPROP_ALL, .asset_type = ASSET_TYPE_ANIM_CLIP, .tooltip = YHELP("A .y_anim timeline clip")),
+    YPROPERTY_F32(TIMELINE_PLAYER_COMP, speed, YPROP_ALL, .min = -INFINITY, .max = INFINITY, .step = 0.05),
+    YPROPERTY_BOOL(TIMELINE_PLAYER_COMP, is_looping, YPROP_ALL, .label = "Looping"),
+    YPROPERTY_BOOL(TIMELINE_PLAYER_COMP, plays_at_start, YPROP_ALL, .label = "Plays At Start"));
 
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),
@@ -177,6 +210,8 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .audio_source = YSTRUCT_OF(AUDIO_SOURCE_COMP),
     .audio_listener = YSTRUCT_OF(AUDIO_LISTENER_COMP),
     .animator = YSTRUCT_OF(ANIMATOR_COMP),
+    .joint_attachment = YSTRUCT_OF(JOINT_ATTACHMENT_COMP),
+    .timeline_player = YSTRUCT_OF(TIMELINE_PLAYER_COMP),
     .text = YSTRUCT_OF(TEXT_COMP),
     .area_switch = YSTRUCT_OF(AREA_SWITCH_COMP),
 };

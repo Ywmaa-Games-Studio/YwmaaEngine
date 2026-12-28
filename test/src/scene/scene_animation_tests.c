@@ -3,6 +3,7 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <animation/yanim_clip_system.h>
 #include <animation/yanim_graph_system.h>
 #include <core/console.h>
 #include <core/event.h>
@@ -83,6 +84,7 @@ static b8 begin(b8 ignores_plays_at_start) {
     test.assets = system_start(asset_system_init, 0);
     model_system_init();
     anim_graph_system_init();
+    anim_clip_system_init();
     if (!yname_system_init()) return false;  // Unless it runs already.
     test.tree = scene_tree_create(0);
     if (!test.console || !test.events || !test.resources || !test.jobs || !test.assets || !test.tree) return false;
@@ -470,6 +472,88 @@ static u8 graph_component_and_reload(void) {
     return end();
 }
 
+static u8 timeline_and_attachments_and_lod(void) {
+    expect_to_be_true(begin(false));
+
+    // 1. TimelinePlayer driving Transform.position & PointLight.color with events & 0 steady-state allocs.
+    const char* tl_src =
+        "!version = 1\n"
+        "duration = 1\n"
+        "name = \"move_light\"\n"
+        "\n[property component=\"Transform\" field=\"position\"]\n"
+        "type = \"vec3\"\n"
+        "keys = [{ t = 0, v = [0, 0, 0] }, { t = 1, v = [10, 0, 0] }]\n"
+        "\n[property component=\"PointLight\" field=\"color\"]\n"
+        "type = \"color\"\n"
+        "keys = [{ t = 0, v = [1, 0, 0, 1] }, { t = 1, v = [0, 1, 0, 1] }]\n"
+        "\n[event name=\"half\"]\n"
+        "time = 0.5\n";
+    YANIM_CLIP_ASSET* tl_clip = yanim_clip_parse(tl_src, strlen(tl_src), "tl.y_anim");
+    expect_to_be_true(tl_clip != 0);
+    TRANSFORM_COMP tl_tr = TRANSFORM_COMP_DEFAULT;
+    POINT_LIGHT_COMP tl_pl = POINT_LIGHT_COMP_DEFAULT;
+    TIMELINE_PLAYER_COMP tl_comp = TIMELINE_PLAYER_COMP_DEFAULT;
+    const ENTITY_HANDLE mover = yworld_spawn(test.tree->world, (COMPONENT_VALUE[]){
+        {test.tree->transform, &tl_tr},
+        {test.tree->point_light, &tl_pl},
+        {test.tree->timeline_player, &tl_comp}}, 3);
+    expect_to_be_true(scene_animation_timeline_clip_set(test.animation, mover, tl_clip));
+    frame(0.6f);
+    expect_to_be_true(fabsf(((const TRANSFORM_COMP*)yworld_get(test.tree->world, mover, test.tree->transform))->position.x - 6.0f) < 0.05f);
+    expect_to_be_true(marks(mover, "half") == 1U);
+
+    // 2. Named socket + JointAttachment following animated skeleton with 0-frame lag.
+    ANIMATOR_COMP anim = animator_make("Walk", true);
+    const ENTITY_HANDLE fox = fox_add(fox_id, anim, 0.0f);
+    models_load();
+    SKELETON* sk = (SKELETON*)scene_animation_skeleton_get(test.animation, fox);
+    expect_to_be_true(sk != 0);
+    const u32 head_j = animation_joint_find(sk, "b_Head_05");
+    expect_to_be_true(head_j != INVALID_ID);
+    expect_to_be_true(animation_socket_add(sk, &(SKELETON_SOCKET){
+        .name = "hat_socket", .joint = head_j,
+        .position = {{{0.0f, 1.0f, 0.0f}}}, .rotation = Quaternion_identity(), .scale = Vector3_one()}));
+
+    JOINT_ATTACHMENT_COMP att = JOINT_ATTACHMENT_COMP_DEFAULT;
+    att.target = fox;
+    att.joint = yname_create("hat_socket");
+    TRANSFORM_COMP hat_tr = TRANSFORM_COMP_DEFAULT;
+    const ENTITY_HANDLE hat = yworld_spawn(test.tree->world, (COMPONENT_VALUE[]){
+        {test.tree->transform, &hat_tr},
+        {test.tree->joint_attachment, &att}}, 2);
+    frame(FRAME);
+    Matrice4 sock_m;
+    expect_to_be_true(scene_animation_socket_matrix_get(test.animation, fox, "hat_socket", &sock_m));
+    const WORLD_TRANSFORM_COMP* hat_wt = yworld_get(test.tree->world, hat, test.tree->world_transform);
+    expect_to_be_true(hat_wt && fabsf(hat_wt->matrix.data[12] - sock_m.data[12]) < 1e-3f && fabsf(hat_wt->matrix.data[13] - sock_m.data[13]) < 1e-3f);
+
+    // 3. Distance & Frustum LOD throttling (CullPose off-screen ticks events with zero bone work).
+    const Matrice4 vp = Matrice4_multiply(
+        Matrice4_look_at((Vector3){{{0.0f, 0.0f, 5.0f}}}, (Vector3){{{0.0f, 0.0f, 0.0f}}}, Vector3_up()),
+        Matrice4_perspective(deg_to_rad(45.0f), 16.0f / 9.0f, 0.1f, 100.0f));
+    scene_animation_lod_view_set(test.animation, (Vector3){{{0.0f, 0.0f, 5.0f}}}, &vp, tanf(deg_to_rad(22.5f)));
+    const ENTITY_HANDLE behind = fox_add(fox_id, animator_make("Walk", true), 0.0f);
+    ((TRANSFORM_COMP*)yworld_get(test.tree->world, behind, test.tree->transform))->position = (Vector3){{{0.0f, 0.0f, 500.0f}}};
+    yworld_add(test.tree->world, behind, test.tree->dirty, 0);
+    models_load();
+    frame(FRAME);
+    const SCENE_ANIMATION_LOD_STATS stats = scene_animation_lod_stats(test.animation);
+    expect_to_be_true(stats.total_animated >= 2U && stats.culled_pose >= 1U);
+    scene_animation_lod_view_clear(test.animation);
+
+    // 4. Root motion extraction on Animator (pull API + Transform auto-apply).
+    ANIMATOR_COMP* fa = animator_get(fox);
+    fa->root_motion = YANIM_ROOT_MOTION_XZ_YAW;
+    fa->root_motion_apply = YANIM_ROOT_APPLY_MANUAL;
+    frame(FRAME);
+    SCENE_ROOT_MOTION rm;
+    expect_to_be_true(scene_animation_root_motion_get(test.animation, fox, &rm) && rm.valid);
+
+    scene_animation_timeline_clip_set(test.animation, mover, 0);
+    yanim_clip_destroy(tl_clip);
+    return end();
+}
+
 void scene_animation_register_tests(void) {
     test_manager_register_test(the_component_plays, "Animator: it plays as the component says, with every kind of model");
     test_manager_register_test(code_plays, "Animator: play, fade, stop, pause and jump from code");
@@ -477,4 +561,5 @@ void scene_animation_register_tests(void) {
     test_manager_register_test(poses_are_open, "Animator: poses, joints, callbacks and own clips");
     test_manager_register_test(many_at_once, "Animator: many at once, and some leave");
     test_manager_register_test(graph_component_and_reload, "Animator: .y_anim_graph playback, overrides, events and .y_scene round-trip");
+    test_manager_register_test(timeline_and_attachments_and_lod, "Animation Step 1+3: TimelinePlayer, sockets/JointAttachment, LOD culling & root motion");
 }

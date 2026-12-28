@@ -14,6 +14,7 @@
 // - Flat, zero-pointer, relocatable YANIM_INSTANCE suitable for memcpy snapshots & rollback.
 
 #include "animation/yanim_blend.h"
+#include "animation/yanim_root_motion.h"
 #include "core/uuid.h"
 #include "core/yname.h"
 #include "defines.h"
@@ -120,6 +121,10 @@ typedef struct YANIM_SM_STATE {
     b8 loop;
     yname sync_group;
     u16 clip_slot;   // index into graph clip_names[] (filled by compile)
+    E_YANIM_DISTANCE_MATCH_MODE distance_mode;
+    u16 distance_param;  // YANIM_PARAM_INVALID if none
+    f32 min_rate;        // 0 = unclamped
+    f32 max_rate;        // 0 = unclamped
 } YANIM_SM_STATE;
 
 typedef struct YANIM_SM_TRANSITION {
@@ -152,6 +157,10 @@ typedef struct YANIM_NODE {
             f32 speed;
             u16 speed_param;
             b8 loop;
+            E_YANIM_DISTANCE_MATCH_MODE distance_mode;
+            u16 distance_param;
+            f32 min_rate;
+            f32 max_rate;
         } clip;
         struct {
             u16 param;
@@ -210,6 +219,9 @@ typedef struct YANIM_GRAPH {
     u16 output_node;
     b8 is_compiled;
 
+    E_YANIM_ROOT_MOTION_MODE root_motion_mode;
+    yname root_joint;
+
     YANIM_PARAM_DESC* params;
     u32 param_count;
 
@@ -264,6 +276,10 @@ typedef struct YANIM_BINDING {
     YANIM_BONE_MASK* masks;   // graph->mask_count compiled masks
     f32* mask_weights;        // flat storage: mask_count * joint_count
     u64* mask_bits;           // flat storage: mask_count * yanim_mask_word_count(joint_count)
+    u32 root_joint;
+    E_YANIM_ROOT_MOTION_MODE root_motion_mode;
+    YANIM_ROOT_TRAJECTORY* trajectories;  // graph->clip_count precomputed root trajectories (NULL if unused)
+    void* traj_storage;                   // single flat block backing all trajectory arrays
 } YANIM_BINDING;
 
 /** @brief Flat, zero-pointer, relocatable runtime state of one animated character. */
@@ -308,6 +324,9 @@ YAPI u16 yanim_graph_builder_node_additive(YANIM_GRAPH_BUILDER* builder, const c
 YAPI u16 yanim_graph_builder_node_slot(YANIM_GRAPH_BUILDER* builder, const char* name, const char* slot_name, u16 source_node, const char* mask_name, f32 default_blend_in, f32 default_blend_out, E_YANIM_ADDITIVE_SPACE additive_space, E_YANIM_REF_POSE ref_pose);
 
 YAPI void yanim_graph_builder_output_set(YANIM_GRAPH_BUILDER* builder, u16 output_node);
+YAPI void yanim_graph_builder_root_motion_set(YANIM_GRAPH_BUILDER* builder, E_YANIM_ROOT_MOTION_MODE mode, const char* root_joint);
+YAPI b8 yanim_graph_builder_clip_distance_match_set(YANIM_GRAPH_BUILDER* builder, u16 clip_node, E_YANIM_DISTANCE_MATCH_MODE mode, const char* param, f32 min_rate, f32 max_rate);
+YAPI b8 yanim_graph_builder_sm_state_distance_match_set(YANIM_GRAPH_BUILDER* builder, u16 sm_node, const char* state_name, E_YANIM_DISTANCE_MATCH_MODE mode, const char* param, f32 min_rate, f32 max_rate);
 YAPI YANIM_GRAPH* yanim_graph_compile(YANIM_GRAPH_BUILDER* builder);
 YAPI void yanim_graph_destroy(YANIM_GRAPH* graph);
 
@@ -324,7 +343,9 @@ YAPI u16 yanim_graph_slot_find(const YANIM_GRAPH* graph, yname slot_name);
 
 // Skeleton binding & dynamic clip overrides.
 YAPI YANIM_BINDING* yanim_binding_create(const YANIM_GRAPH* graph, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count);
+YAPI YANIM_BINDING* yanim_binding_create_ex(const YANIM_GRAPH* graph, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count, E_YANIM_ROOT_MOTION_MODE root_motion_mode, yname root_joint);
 YAPI void yanim_binding_rebind(YANIM_BINDING* binding, const YANIM_GRAPH* graph, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count);
+YAPI void yanim_binding_rebind_ex(YANIM_BINDING* binding, const YANIM_GRAPH* graph, const SKELETON* skeleton, const YANIM_CLIP_OVERRIDE* overrides, u32 override_count, E_YANIM_ROOT_MOTION_MODE root_motion_mode, yname root_joint);
 YAPI void yanim_binding_destroy(YANIM_BINDING* binding);
 
 // Flat relocatable instance lifecycle.
@@ -373,14 +394,42 @@ YAPI void yanim_graph_evaluate(
     PFN_ANIMATION_EVENT on_event,
     void* event_user_data);
 
+YAPI void yanim_graph_evaluate_ex(
+    const YANIM_GRAPH* graph,
+    const YANIM_BINDING* binding,
+    const SKELETON* skeleton,
+    YANIM_INSTANCE* instance,
+    f32 delta_seconds,
+    JOINT_POSE* out_pose,
+    Matrice4* out_joint_matrices,
+    Matrice4* out_skin_matrices,
+    YANIM_ROOT_DELTA* out_root_delta,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data);
+
+/** @brief Off-screen CullPose tick: advances state machines, slots, clip timers, events, and root motion with zero bone sampling or matrix compute. */
+YAPI void yanim_graph_advance_no_pose(
+    const YANIM_GRAPH* graph,
+    const YANIM_BINDING* binding,
+    const SKELETON* skeleton,
+    YANIM_INSTANCE* instance,
+    f32 delta_seconds,
+    YANIM_ROOT_DELTA* out_root_delta,
+    PFN_ANIMATION_EVENT on_event,
+    void* event_user_data);
+
 typedef struct YANIM_GRAPH_BATCH_ITEM {
     const YANIM_GRAPH* graph;
     const YANIM_BINDING* binding;
     const SKELETON* skeleton;
     YANIM_INSTANCE* instance;
+    f32 dt;                // Per-item delta time when use_item_dt is true; otherwise uses batch delta_seconds.
+    b8 use_item_dt;
+    b8 skip_pose;          // True: CullPose mode (advance SM/slots/events/root motion without bone sampling).
     JOINT_POSE* out_pose;
     Matrice4* out_joint_matrices;
     Matrice4* out_skin_matrices;
+    YANIM_ROOT_DELTA out_root_delta;
     ANIMATION_EVENT events[YANIM_BATCH_EVENTS_MAX];
     u32 event_count;
     b8 evaluated;

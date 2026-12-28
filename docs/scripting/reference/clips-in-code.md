@@ -101,3 +101,27 @@ Adds an event where its time puts it. The clip gets longer if it has to.
 ```c
 b8 animation_clip_event_remove(ANIMATION_CLIP* clip, u32 event);
 ```
+
+### animation_socket_find
+
+```c
+u32 animation_socket_find(const SKELETON* skeleton, const char* name);
+```
+
+The number of a socket on a skeleton, or `INVALID_ID`.
+
+### animation_socket_local_matrix
+
+```c
+Matrice4 animation_socket_local_matrix(const SKELETON_SOCKET* socket);
+```
+
+Local transform matrix of a socket relative to its joint (row-vector convention).
+
+### animation_socket_add
+
+```c
+b8 animation_socket_add(SKELETON* skeleton, const SKELETON_SOCKET* socket);
+```
+
+Adds a socket to a skeleton (replacing any socket with the same name).

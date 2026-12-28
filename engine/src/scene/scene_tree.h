@@ -79,6 +79,8 @@ typedef struct SCENE_TREE {
     COMPONENT_ID area_switch;
     COMPONENT_ID off;  // A sparse tag: scene_tree_off_set. What is below such an entity doesn't have it.
     COMPONENT_ID switched_off;  // For scene_switch.h: a sparse tag for those that an AreaSwitch has switched off.
+    COMPONENT_ID joint_attachment;
+    COMPONENT_ID timeline_player;
 } SCENE_TREE;
 
 /** @brief 0 if there is no memory. */
@@ -121,6 +123,8 @@ YAPI ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, E
  * that is older, and a body of the physics is drawn between two steps. False if the entity is gone.
  */
 YAPI b8 scene_tree_world_matrix_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, Matrice4* out_matrix);
+/** @brief Overrides an entity's WorldTransform (e.g. for JointAttachment), propagates through its descendants, and syncs render handles immediately without modifying its local Transform. */
+YAPI void scene_tree_entity_world_override(SCENE_TREE* tree, ENTITY_HANDLE entity, const Matrice4* world_matrix);
 
 /**
  * @brief Switches an entity and everything below it off or on: what is off isn't drawn, gives no light, changes no picture and plays

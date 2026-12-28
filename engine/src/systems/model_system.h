@@ -23,6 +23,8 @@ typedef struct MODEL_PART {
     MATERIAL_HANDLE material;
     /** @brief What the model calls the material, "mat:Fur" as in the .import file. Several parts can have the same. YNAME_NONE: it has no name. */
     yname material_slot;
+    /** @brief Skeleton joint index for rigid unskinned parts hanging on a joint, or -1 if static/skinned. */
+    i32 attached_joint;
 } MODEL_PART;
 
 typedef struct MODEL {

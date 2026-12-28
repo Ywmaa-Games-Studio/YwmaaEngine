@@ -220,7 +220,156 @@ The pose of the last update, with one element per joint of the skeleton. 0 while
 b8 scene_animation_joint_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* joint, Matrice4* out_matrix);
 ```
 
-Where a joint is in the world, such as for a sword in a hand. False while the model is loading, or without such a joint.
+Where a joint (or socket) is in the world, such as for a sword in a hand. False while the model is loading, or without such a joint/socket.
+
+### scene_animation_socket_matrix_get
+
+```c
+b8 scene_animation_socket_matrix_get(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const char* socket_or_joint, Matrice4* out_matrix);
+```
+
+Where a named socket (or joint fallback) is in the world. False while loading or missing.
+
+## Root motion
+
+### SCENE_ROOT_MOTION
+
+```c
+typedef struct SCENE_ROOT_MOTION {
+    // Local-space delta over the last update (in the entity's frame at the start of the tick).
+    Vector3 local_translation;
+    Quaternion local_rotation;
+    // World-space delta over the last update (ready for Transform/CharacterController/RigidBody).
+    Vector3 world_translation;
+    Quaternion world_rotation;
+    // Active root motion weight [0, 1] and dt used to compute velocity.
+    f32 weight;
+    f32 delta_time;
+    b8 valid;
+} SCENE_ROOT_MOTION;
+```
+
+### scene_animation_root_motion_get
+
+```c
+b8 scene_animation_root_motion_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, SCENE_ROOT_MOTION* out_motion);
+```
+
+Returns the root motion delta extracted during the last update for `entity`. False if none/disabled.
+
+## Distance & frustum LOD throttling
+
+### SCENE_ANIMATION_LOD_CONFIG
+
+```c
+typedef struct SCENE_ANIMATION_LOD_CONFIG {
+    b8 enabled;
+    b8 interpolate_skipped_frames;
+    f32 tier1_screen_frac;  // Below this: update every 2 frames (default 0.15)
+    f32 tier2_screen_frac;  // Below this: update every 4 frames (default 0.06)
+    f32 tier3_screen_frac;  // Below this: update every 8 frames (default 0.025)
+    f32 bounds_margin;      // Bounding sphere safety scale (default 1.25)
+} SCENE_ANIMATION_LOD_CONFIG;
+```
+
+### SCENE_ANIMATION_LOD_STATS
+
+```c
+typedef struct SCENE_ANIMATION_LOD_STATS {
+    u32 total_animated;
+    u32 evaluated_full;
+    u32 interpolated;
+    u32 culled_pose;
+    u32 culled_completely;
+    u32 skipped_throttled;
+} SCENE_ANIMATION_LOD_STATS;
+```
+
+### scene_animation_lod_config_set
+
+```c
+void scene_animation_lod_config_set(SCENE_ANIMATION* animation, const SCENE_ANIMATION_LOD_CONFIG* config);
+```
+
+### scene_animation_lod_config_get
+
+```c
+SCENE_ANIMATION_LOD_CONFIG scene_animation_lod_config_get(const SCENE_ANIMATION* animation);
+```
+
+### scene_animation_lod_view_set
+
+```c
+void scene_animation_lod_view_set(SCENE_ANIMATION* animation, Vector3 cam_pos, const Matrice4* view_proj, f32 tan_half_fov);
+```
+
+Overrides the camera view used for LOD & frustum culling (useful in tests or multi-view apps).
+
+### scene_animation_lod_view_clear
+
+```c
+void scene_animation_lod_view_clear(SCENE_ANIMATION* animation);
+```
+
+### scene_animation_lod_stats
+
+```c
+SCENE_ANIMATION_LOD_STATS scene_animation_lod_stats(const SCENE_ANIMATION* animation);
+```
+
+## Timelines (.y_anim)
+
+### SCENE_TIMELINE_STATE
+
+```c
+typedef struct SCENE_TIMELINE_STATE {
+    f32 time;
+    f32 duration;
+    f32 speed;
+    b8 is_looping;
+    b8 is_paused;
+    b8 has_ended;
+    b8 is_loading;
+} SCENE_TIMELINE_STATE;
+```
+
+### scene_animation_timeline_play
+
+```c
+b8 scene_animation_timeline_play(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, b8 is_looping);
+```
+
+### scene_animation_timeline_stop
+
+```c
+b8 scene_animation_timeline_stop(SCENE_ANIMATION* animation, ENTITY_HANDLE entity);
+```
+
+### scene_animation_timeline_pause
+
+```c
+void scene_animation_timeline_pause(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, b8 is_paused);
+```
+
+### scene_animation_timeline_time_set
+
+```c
+b8 scene_animation_timeline_time_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, f32 seconds);
+```
+
+### scene_animation_timeline_state_get
+
+```c
+b8 scene_animation_timeline_state_get(const SCENE_ANIMATION* animation, ENTITY_HANDLE entity, SCENE_TIMELINE_STATE* out_state);
+```
+
+### scene_animation_timeline_clip_set
+
+```c
+b8 scene_animation_timeline_clip_set(SCENE_ANIMATION* animation, ENTITY_HANDLE entity, const YANIM_CLIP_ASSET* clip);
+```
+
+Binds a code-created `YANIM_CLIP_ASSET` (not owned; must stay alive until cleared with 0) to a TimelinePlayer entity.
 
 ## Animation graphs (.y_anim_graph)
 

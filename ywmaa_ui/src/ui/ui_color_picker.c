@@ -520,6 +520,17 @@ b8 ui_color_picker_window_key(const char* key, const char* title, Vector2* posit
     if (ui_theme_has_density(theme)) size.x = panel_width(theme) + theme->padding + (theme->padding > UI_SCROLLBAR_PADDING ? theme->padding : UI_SCROLLBAR_PADDING) + (theme->border_width + 1.0f) * 2.0f;
     if (!ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.key = key, .position = position, .size = &size, .open = open})) return false;
     b8 changed = ui_color_picker("##picker", color, state, show_alpha);
+    const UI_CONTEXT* context = ui_context_get_current();
+    const UI_BOX* window = ui_box_parent();
+    while (window && !(window->flags & UI_BOX_FLAG_WINDOW)) window = window->parent == UI_INDEX_NONE ? 0 : &context->boxes[window->parent];
+    // Not with the press that opened it: then it wasn't there to be pressed beside.
+    if (window && open && context->press_started && window->rect.w > 0.0f) {
+        const UI_BOX* pressed = ui_box_from_id(context->active_id);
+        while (pressed && pressed != window) pressed = pressed->parent == UI_INDEX_NONE ? 0 : &context->boxes[pressed->parent];
+        const Vector2 at = ui_box_local_pointer(window);
+        const b8 is_inside = at.x >= 0.0f && at.y >= 0.0f && at.x < window->rect.w && at.y < window->rect.h;
+        if (!pressed && !is_inside) *open = false;
+    }
     ui_window_end();
     return changed;
 }

@@ -2513,7 +2513,34 @@ u8 ui_cursor_shapes() {
     return true;
 }
 
+static b8 color_window_frame(b8* is_open, f32 x, f32 y, b8 is_down) {
+    static UI_COLOR_PICKER_STATE picker;
+    static Color color = {{{1.0f, 0.5f, 0.2f, 1.0f}}};
+    static Vector2 place = {{{100.0f, 50.0f}}};
+    test_pointer_set(&(TEST_POINTER){.pointer = {{{x, y}}}, .pointer_present = true, .pointer_down = is_down, .delta_time = 0.016f});
+    ui_begin_frame(800.0f, 600.0f);
+    ui_color_picker_window("Color", &place, is_open, &color, &picker, true);
+    ui_end_frame();
+    return *is_open;
+}
+
+static u8 ui_color_window_closes(void) {
+    UI_CONTEXT context;
+    ui_context_create(&(UI_CONFIG){.measure_text = mock_measure_text, .default_backend = UI_BACKEND_RENDERED}, &context);
+    ui_context_set_current(&context);
+    b8 is_open = true;
+    for (u32 i = 0; i < 3; ++i) expect_to_be_true(color_window_frame(&is_open, 700.0f, 500.0f, false));
+    // A press in it, also one that is dragged out of it, keeps it.
+    expect_to_be_true(color_window_frame(&is_open, 150.0f, 120.0f, false) && color_window_frame(&is_open, 150.0f, 120.0f, true));
+    expect_to_be_true(color_window_frame(&is_open, 700.0f, 500.0f, true) && color_window_frame(&is_open, 700.0f, 500.0f, false));
+    for (u32 i = 0; i < 2; ++i) color_window_frame(&is_open, 700.0f, 500.0f, true);
+    expect_to_be_false(is_open);
+    ui_context_destroy(&context);
+    return true;
+}
+
 void ui_layout_register_tests() {
+    test_manager_register_test(ui_color_window_closes, "UI color window: a press elsewhere closes it");
     test_manager_register_test(ui_double_right_middle_click, "UI: double, right and middle clicks");
     test_manager_register_test(ui_context_menu_opens, "UI context menu: right click and Menu key");
     test_manager_register_test(ui_long_press, "UI: long press with a finger");

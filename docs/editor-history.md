@@ -584,3 +584,5 @@ A scale makes everything larger, also what is only read. A density makes larger 
 **Found with it:** asking for the video memory (`renderer_vram_budget_get`) waited for the render thread, about 50 ms each time. The memory overlay (F9) made the program stutter with it four times a second. It no longer waits.
 
 **Checked:** all suites with both UIs, with new tests for the numbers and for the pointer going through; pictures of the scene all the same in Release and Debug; stress runs with the overlay shown; Windows, web, Android and Quest builds. Looked at in Gem Run on Vulkan and WebGPU, in the testbed with both UIs, and in the editor with a restart. It costs about 0.1 ms per frame in the detailed mode. **Not tried:** in a browser, on Windows, the phone and the headset, and on a real screen with VSync: the virtual one allows about 40 FPS.
+
+**Afterwards, so that it can be read (2026-12-28):** the overlay always has the same lines and the same width, with a dash for what isn't known; before, lines without a value were left out, and everything below them moved. The graph's scale stays the same, and the numbers change twice a second in place of four times.

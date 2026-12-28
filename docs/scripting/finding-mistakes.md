@@ -75,12 +75,14 @@ More shapes: [Lines for finding mistakes](reference/debug-lines.md).
 | Line | What it tells |
 |---|---|
 | FPS, Frame | How many pictures there were in a second, and how long one took, with all waiting. With VSync it can't be more than your screen shows |
-| The bars | The last 120 pictures. The line is at 16.7 ms, which is 60 a second. High bars are what one feels as stutter |
+| The bars | The last 120 pictures. The top is 50 ms, and longer ones are cut off. The line is at 16.7 ms, which is 60 a second. High bars are what one feels as stutter |
 | Slowest, 1% low | The slowest picture of the last 480, and the frame rate of the slowest hundredth |
 | CPU: game and UI | Your code, physics, animations and menus. If this is high, look at your `update` |
 | CPU: drawing | Telling the graphics card what to draw. Many draw calls make it high |
 | CPU: other threads | How busy the threads are that help |
 | GPU | The graphics card's own time, and its parts. In the editor only the whole |
+
+A dash means that there is nothing to tell, such as no shadows that had to be drawn again. The numbers are averages, and change twice a second.
 
 To start with it: `ywmaa --run my_game --performance=detailed`, or `fps`. While it is shown, the editor draws all the time, so hide it again on a battery.
 

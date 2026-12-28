@@ -83,7 +83,7 @@ Builds it into the box or window that is being built, in place of the whole wind
 
 ```c
 typedef struct PERFORMANCE_TIMES {
-    f32 fps;         // of the last quarter of a second
+    f32 fps;         // of the last half second
     f32 frame_ms;    // the same as a time
     f32 low_fps;     // the slowest hundredth of the frames that are remembered
     f32 slowest_ms;  // of those

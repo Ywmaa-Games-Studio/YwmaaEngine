@@ -13,8 +13,9 @@
 #define FRAMES_MAX 480   // for the slowest ones: 8 seconds at 60 Hz
 #define GRAPH_FRAMES 120
 #define LINES_MAX 24
-#define REFRESH_SECONDS 0.25f  // faster can't be read
+#define REFRESH_SECONDS 0.5f  // faster can't be read
 #define GOOD_MS (1000.0f / 60.0f)
+#define GRAPH_MS (GOOD_MS * 3.0f)  // always the same, so that bars don't change their height afterwards
 
 static const char* const names[PERFORMANCE_OVERLAY_COUNT] = {"hidden", "fps", "detailed"};
 
@@ -168,24 +169,23 @@ static void count_write(char text[32], u64 count) {
     else snprintf(text, 32, "%llu", (unsigned long long)count);
 }
 
+// Always the same lines, so that nothing moves while one reads. What isn't known, or didn't happen, has a dash.
+#define NOTHING "-"
 static void details_write(void) {
     const Color normal = {0};
     const SUMS* sums = &state.sums;
     LINE("Frame", normal, "%.1f ms", state.times.frame_ms);
     LINE("Slowest", normal, "%.1f ms", state.times.slowest_ms);
     LINE("1% low", normal, "%.0f FPS", state.times.low_fps);
-    if (sums->game_count) LINE("CPU: game and UI", normal, "%.2f ms", sums->game_ms / sums->game_count);
+    LINE("CPU: game and UI", normal, "%.2f ms", sums->game_ms / YMAX(sums->game_count, 1u));
     LINE("CPU: drawing", normal, "%.2f ms", sums->drawing_ms / sums->frames);
     thread_profiler_snapshot(&state.threads);
     LINE("CPU: other threads", normal, "%.0f %%", state.threads.frame_avg_util_pct);
-    if (sums->gpu_count) {
-        static const char* const labels[RHI_GPU_TIMING_SCOPE_COUNT] = {"GPU", "   Shadows", "   World", "   Effects", "   UI"};
-        for (u32 i = 0; i < RHI_GPU_TIMING_SCOPE_COUNT; ++i) {
-            // Not every picture is measured in parts, such as that of the editor's Viewport.
-            if (!i || sums->gpu_ms[i] > 0.0) LINE(labels[i], i ? quiet : normal, "%.2f ms", sums->gpu_ms[i] / sums->gpu_count);
-        }
-    } else {
-        LINE("GPU", normal, "unknown");
+    static const char* const labels[RHI_GPU_TIMING_SCOPE_COUNT] = {"GPU", "   Shadows", "   World", "   Effects", "   UI"};
+    for (u32 i = 0; i < RHI_GPU_TIMING_SCOPE_COUNT; ++i) {
+        // Not every picture is measured in parts, such as that of the editor's Viewport.
+        if (sums->gpu_ms[i] > 0.0) LINE(labels[i], i ? quiet : normal, "%.2f ms", sums->gpu_ms[i] / sums->gpu_count);
+        else LINE(labels[i], i ? quiet : normal, NOTHING);
     }
 
     RENDERER_FRAME_STATS stats;
@@ -200,6 +200,7 @@ static void details_write(void) {
     LINE("Memory", normal, "%.0f MiB", (f64)heap.used / MEBIBYTES(1));
     RHI_VRAM_BUDGET video = {0};
     if (renderer_vram_budget_get(&video) && video.valid) LINE("Video memory", normal, "%.0f of %.0f MiB", (f64)video.usage_bytes / MEBIBYTES(1), (f64)video.budget_bytes / MEBIBYTES(1));
+    else LINE("Video memory", normal, NOTHING);
 
     const UI_HOST* host = ui_host_get_current();
     if (host) LINE("Window", quiet, "%.0f x %.0f", host->frame.width, host->frame.height);
@@ -213,7 +214,7 @@ static void lines_update(void) {
     if (!is_due || !state.sums.frames) return;
     times_update();
     state.line_count = 0;
-    LINE(0, fps_color(state.times.fps), "%.0f FPS", state.times.fps);
+    LINE("FPS", fps_color(state.times.fps), "%.0f", state.times.fps);
     state.lines[0].is_large = true;
     if (state.mode == PERFORMANCE_OVERLAY_DETAILED) details_write();
     state.sums = (SUMS){0};
@@ -240,21 +241,18 @@ static void build(b8 is_inside) {
     lines_update();
     if (!state.line_count) return;
     UI_COMMON_OVERLAY overlay = {
-        .key = "performance_overlay", .corner = state.has_own_corner ? state.corner : UI_COMMON_CORNER_TOP_RIGHT, .is_inside = is_inside, .lines = state.lines, .line_count = state.line_count};
+        .key = "performance_overlay", .corner = state.has_own_corner ? state.corner : UI_COMMON_CORNER_TOP_RIGHT, .is_inside = is_inside, .width = 8.0f, .lines = state.lines, .line_count = state.line_count};
     if (state.mode == PERFORMANCE_OVERLAY_DETAILED) {
         // The newest at the right; at first the left is empty.
         const u32 count = YMIN(state.frame_count, GRAPH_FRAMES);
         yzero_memory(state.graph, sizeof(state.graph));
-        f32 highest = GOOD_MS * 2.0f;
         for (u32 i = 0; i < count; ++i) {
-            const f32 ms = state.frames[(state.frame_next + FRAMES_MAX - 1 - i) % FRAMES_MAX];
-            state.graph[GRAPH_FRAMES - 1 - i] = ms;
-            highest = YMAX(highest, ms);
+            state.graph[GRAPH_FRAMES - 1 - i] = state.frames[(state.frame_next + FRAMES_MAX - 1 - i) % FRAMES_MAX];
         }
         overlay.width = 19.0f;
         overlay.graph = state.graph;
         overlay.graph_count = GRAPH_FRAMES;
-        overlay.graph_max = YMIN(highest, GOOD_MS * 6.0f);
+        overlay.graph_max = GRAPH_MS;
         overlay.graph_good = GOOD_MS;
     }
     gui_overlay(&overlay);

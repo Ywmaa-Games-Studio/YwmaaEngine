@@ -6,6 +6,30 @@
 
 struct EDITOR;
 
+/** @brief A file of the engine that a copy still needs. */
+typedef struct EDITOR_COPY_NEED {
+    char* path;
+    char* to;
+    char* user_path;
+    b8 is_there;  // the same file has a copy already
+    b8 is_chosen;
+} EDITOR_COPY_NEED;
+
+/** @brief The question whether files of the engine get copies too, as others that are copied need them. */
+typedef struct EDITOR_COPY_QUESTION {
+    b8 is_asking;
+    char** from;  // darrays
+    char** to;
+    EDITOR_COPY_NEED* needs;
+} EDITOR_COPY_QUESTION;
+
+void editor_copy_question_build(struct EDITOR* editor);
+/** @brief The answer. Those that aren't chosen stay the engine's. */
+b8 editor_copy_question_answer(struct EDITOR* editor, b8 copies);
+
+/** @brief Copies one file into a folder of res://, or asks first whether what it needs comes along. */
+b8 editor_file_copy_to(struct EDITOR* editor, const char* path, const char* folder);
+
 void editor_clipboard_destroy(struct EDITOR* editor);
 /** @brief A file or folder has another path now. */
 void editor_clipboard_moved(struct EDITOR* editor, const char* from, const char* to);

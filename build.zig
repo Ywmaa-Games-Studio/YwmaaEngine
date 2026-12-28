@@ -2770,16 +2770,24 @@ fn addDocsTests(b: *std.Build, step: *std.Build.Step, tool: *std.Build.Step.Comp
         } else library.linker_allow_shlib_undefined = true;
         run.addPrefixedArtifactArg(b.fmt("{s}=", .{page.name}), library);
     }
-    // And with the guide's own build.zig.
-    for ([_][]const u8{ "first-steps", "zig" }) |page| {
+    // And as projects that the editor makes: as they are at first, and with the code of the page.
+    const Project = struct { name: []const u8, template: []const u8, page: ?[]const u8 = null, file: []const u8 = "" };
+    for ([_]Project{
+        .{ .name = "first-steps", .template = "c" },
+        .{ .name = "first-steps-zig", .template = "zig" },
+        .{ .name = "zig", .template = "zig", .page = "zig", .file = "src/my_game.zig" },
+    }) |project| {
+        const files = b.addWriteFiles();
+        const folder = files.addCopyDirectory(b.path(b.fmt("editor_lib/templates/{s}", .{project.template})), "project", .{ .exclude_extensions = if (project.page != null) &.{"my_game.zig"} else &.{} });
+        if (project.page) |page| _ = files.addCopyFile(examples.path(b, b.pathJoin(&.{ page, project.file })), b.pathJoin(&.{ "project", project.file }));
         const build_it = b.addSystemCommand(&.{ b.graph.zig_exe, "build" });
         build_it.addPrefixedDirectoryArg("-Dengine=", b.path("."));
-        build_it.setName(b.fmt("zig build, as in docs/scripting/{s}.md", .{page}));
-        build_it.setCwd(examples.path(b, page));
+        build_it.setName(b.fmt("zig build of a new project, {s}", .{project.name}));
+        build_it.setCwd(folder);
         build_it.addArg("--prefix");
         const out = build_it.addOutputDirectoryArg("out");
         build_it.has_side_effects = true; // headers can have changed
-        run.addPrefixedFileArg(b.fmt("{s}=", .{page}), out.path(b, if (target.result.os.tag == .windows) "bin/my_game.dll" else b.fmt("lib/libmy_game{s}", .{target.result.dynamicLibSuffix()})));
+        run.addPrefixedFileArg(b.fmt("{s}=", .{project.name}), out.path(b, if (target.result.os.tag == .windows) "bin/my_game.dll" else b.fmt("lib/libmy_game{s}", .{target.result.dynamicLibSuffix()})));
     }
 }
 

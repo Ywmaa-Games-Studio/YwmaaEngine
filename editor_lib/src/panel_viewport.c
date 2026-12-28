@@ -370,6 +370,7 @@ static void pick_begin(EDITOR* editor, const SIGN_PLACE* signs, u32 sign_count, 
     PANEL_VIEWPORT_STATE* state = &editor->viewport;
     // A new click is what the user wants now.
     state->pick_request = 0;
+    editor_gizmo_point_leave(&editor->gizmo);
     const SIGN_PLACE* found = 0;
     // As large as other things that are pressed, also if the sign looks smaller.
     const f32 reach = YMAX(sign_size() * 0.72f, editor_sizes()->control_height * 0.5f) * state->ui_scale;

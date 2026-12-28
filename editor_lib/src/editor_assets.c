@@ -26,7 +26,7 @@ const char* editor_assets_name(const char* path) {
     const char* name = path;
     for (const char* c = path; *c; ++c) if (*c == '/') name = c + 1;
     if (*name) return name;
-    return strncmp(path, "engine://", 9) == 0 ? "Engine" : "Assets";
+    return strncmp(path, "engine://", 9) == 0 ? "Engine" : editor_code_is_path(path) ? "Code" : "Assets";
 }
 
 void editor_assets_folder_of(const char* path, char out_folder[VFS_PATH_MAX]) {
@@ -120,7 +120,10 @@ void editor_assets_update(EDITOR* editor) {
         editor_place_models_free(editor);
     }
     const b8 has_focus = input_has_focus();
-    if (has_focus && !assets->had_focus && editor->has_project) asset_system_look(assets->can_change);
+    if (has_focus && !assets->had_focus && editor->has_project) {
+        asset_system_look(assets->can_change);
+        editor->code_files.is_old = true;
+    }
     assets->had_focus = has_focus;
     ASSET_REGISTRY* registry = resource_system_registry();
     const u64 revision = registry ? asset_registry_revision_get(registry) : 0;
@@ -210,6 +213,7 @@ static void on_moved(const char* from, const char* to, void* user) {
 
 static void on_corrected(const char* path, void* user) {
     editor_scene_file_corrected(user, path);
+    editor_materials_file_corrected(user, path);
 }
 
 b8 editor_assets_move(EDITOR* editor, const ASSET_MOVE* moves, u32 count) {

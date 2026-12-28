@@ -1280,6 +1280,9 @@ typedef struct RENDER_CAMERA_PACKET {
     struct CAMERA_TEXTURE* texture;  // 0: none
     u32 width, height;
     b8 shows_debug_lines;
+    /** @brief In place of all lights of the scenes. */
+    b8 has_own_light;
+    Vector4 light_color, light_direction;
     /** @brief Of the sky and the world. */
     u32 view_count;
     RENDER_VIEW_PACKET* views;

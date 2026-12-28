@@ -1006,8 +1006,7 @@ What a camera sees can be a texture that the UI shows: the editor's viewport, a 
 - **Picking in it** uses `render_view_pick_request`, which answers for the scene and camera of that texture. The web can't read pixels back, so there the nearest box under the pointer is the answer.
 
 **Known limits:**
-- Changed values of a material aren't noticed: call `camera_texture_redraw`.
-- Lights belong to all scenes together.
+- Lights belong to all scenes together. A texture can bring one of its own (`has_own_light`), as the ball of the editor's materials does.
 - Not in VR.
 - Up to 4 sets of images for different sizes stay allocated.
 

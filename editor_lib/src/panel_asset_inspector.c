@@ -89,7 +89,9 @@ void panel_asset_inspector_refresh(EDITOR* editor) {
     const u64 revision = asset_registry_revision_get(registry);
     const E_ASSET_IMPORT import_state = state->is_known ? asset_system_import_state(state->id) : ASSET_IMPORT_NONE;
     if (strcmp(path, state->path) == 0 && state->revision == revision && state->import_state == (u32)import_state) return;
+    const b8 is_other = strcmp(path, state->path) != 0;
     shown_free(state);
+    state->is_other = is_other;
     snprintf(state->path, sizeof(state->path), "%s", path);
     state->revision = revision;
     state->type = editor_assets_type(path);
@@ -313,33 +315,13 @@ b8 panel_asset_inspector_import(EDITOR* editor) {
 //END Edits
 
 //START Building
-
-static void form_begin(const char* label) {
-    static UI_SIZE columns[3];
-    columns[0] = UI_FIT();
-    columns[1] = UI_GROW(1);
-    columns[1].min = editor_sizes()->font_size * 7.0f;
-    columns[2] = UI_FIT();
-    UI_BOX* form = ui_grid_begin(label, columns, 3);
-    form->size[UI_AXIS_X] = UI_GROW(1);
-    form->layout.cross_align = UI_ALIGN_CENTER;
-}
-
-static b8 default_button(b8 is_shown, const char* key) {
-    if (!is_shown) {
-        ui_box_make(key, 0);
-        return false;
-    }
-    return editor_icon_button(key, UI_ICON_ROTATE_CCW, "Back to the default");
-}
-
 static void settings_build(EDITOR* editor, b8 is_readonly) {
     PANEL_ASSET_INSPECTOR_STATE* state = &editor->asset_inspector;
     u32 count;
     const ASSET_SETTING* settings = asset_import_settings(state->type, &count);
     if (!count) return;
     ui_separator("Import Settings");
-    form_begin("settings");
+    editor_form_begin("settings");
     for (u32 i = 0; i < count; ++i) {
         const ASSET_SETTING* setting = &settings[i];
         ui_push_id_str(setting->key);
@@ -370,7 +352,7 @@ static void settings_build(EDITOR* editor, b8 is_readonly) {
         }
         if (is_readonly && ui_last_box()) ui_last_box()->flags |= UI_BOX_FLAG_DISABLED;
         ui_accessible_name(setting->label);
-        if (default_button(!is_readonly && now != setting_default(setting), "##default")) wanted = setting_default(setting);
+        if (editor_default_button(!is_readonly && now != setting_default(setting), "##default")) wanted = setting_default(setting);
         if (!is_readonly && wanted != now) panel_asset_inspector_setting_set(state, setting->key, wanted);
         ui_pop_id();
     }
@@ -385,7 +367,7 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         if (part->type != ASSET_TYPE_MATERIAL) continue;
         if (!has_any) {
             ui_separator("Materials");
-            form_begin("materials");
+            editor_form_begin("materials");
         }
         has_any = true;
         ui_push_id_str(part->key);
@@ -398,7 +380,7 @@ static void materials_build(EDITOR* editor, b8 is_readonly) {
         ASSET_ID id = material_get(state, part->key);
         const b8 is_own = !asset_id_is_valid(id);
         b8 is_new = edit_asset_field_build(&editor->edit, &(ASSET_SLOT){.key = "##slot", .label = part->key + 4, .type = ASSET_TYPE_MATERIAL, .none = "(From the Model)", .is_readonly = is_readonly}, &id);
-        if (default_button(!is_readonly && !is_own, "##default")) {
+        if (editor_default_button(!is_readonly && !is_own, "##default")) {
             id = ASSET_ID_NONE;
             is_new = true;
         }
@@ -663,9 +645,29 @@ static void buttons_build(EDITOR* editor, b8 is_readonly) {
     ui_tooltip(!editor->assets.can_import ? "This program was built without the importers" : is_changed ? "Writes the changes to the .import file, and imports it with them" : "Reads the file again, everywhere it is used");
     if (is_changed && ui_button_key("revert", UI_ICON_UNDO_2 " Revert")) panel_asset_inspector_revert(state);
     if (state->type == ASSET_TYPE_SCENE && !editor->is_embedded && ui_button_key("open", UI_ICON_FOLDER_OPEN " Open")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, state->path);
+    if (state->type == ASSET_TYPE_SHADER && editor_text_editor_is_supported() && ui_button_key("edit", UI_ICON_EXTERNAL_LINK " Open in Text Editor")) editor_text_open(editor, state->path, 0);
     ui_row_end();
     if (is_changed && !is_readonly) editor_muted(ui_paragraph("The changes are not imported yet."));
     if (imports && !is_running && editor->assets.can_import) panel_asset_inspector_import(editor);
+}
+
+static void title_build(const char* icon, const char* path) {
+    char text[VFS_PATH_MAX + 16];
+    snprintf(text, sizeof(text), "%s %s", icon, editor_assets_name(path));
+    ui_paragraph(text)->style.font_size = editor_sizes()->font_size_heading;
+}
+
+static void code_build(EDITOR* editor, const char* path) {
+    title_build(UI_ICON_FILE_CODE, path);
+    u64 size = 0;
+    i64 modified;
+    char text[64];
+    filesystem_file_info(path, &size, &modified);
+    const char* kind = editor_code_kind(path);
+    snprintf(text, sizeof(text), "%s, file of %s", strcmp(kind, "file") == 0 ? "Code" : strcmp(kind, "header") == 0 ? "C header" : kind, size_text(size));
+    editor_muted(ui_paragraph(text));
+    editor_muted(ui_text_selectable(ui_paragraph(path + sizeof(EDITOR_CODE_ROOT) - 1)));
+    if (ui_button(UI_ICON_EXTERNAL_LINK " Open in Text Editor")) editor_text_open(editor, path, 0);
 }
 
 void panel_asset_inspector_build(EDITOR* editor) {
@@ -675,6 +677,13 @@ void panel_asset_inspector_build(EDITOR* editor) {
     if (!state->path[0]) {
         // A folder, or several things.
         const u32 count = editor_assets_selected_count(editor);
+        const char* last = count == 1 ? editor->assets.selected[0] : "";
+        u64 size;
+        i64 modified;
+        if (editor_code_is_path(last) && filesystem_file_info(last, &size, &modified)) {
+            code_build(editor, last);
+            return;
+        }
         char text[96];
         snprintf(text, sizeof(text), count > 1 ? "%u selected in the Asset Browser." : "Select an asset to see its settings.", count);
         editor_muted(ui_paragraph(text));
@@ -684,10 +693,10 @@ void panel_asset_inspector_build(EDITOR* editor) {
     const b8 is_readonly = !editor->assets.can_change || !editor->assets.can_import || !state->import || !is_own;
     UI_BOX* scroll = ui_scroll_begin("asset_inspector", 0.0f);
     scroll->size[UI_AXIS_X] = UI_GROW(1);
+    if (state->is_other) ui_scroll_set(scroll, 0.0f, 0.0f);
+    state->is_other = false;
     char text[VFS_PATH_MAX + 64];
-    snprintf(text, sizeof(text), "%s %s", editor_assets_icon(state->type), editor_assets_name(state->path));
-    UI_BOX* title = ui_paragraph(text);
-    title->style.font_size = editor_sizes()->font_size_heading;
+    title_build(editor_assets_icon(state->type), state->path);
     char kind[32];
     snprintf(kind, sizeof(kind), "%s", asset_type_name(state->type));
     kind[0] = (char)(kind[0] - 32);
@@ -702,6 +711,11 @@ void panel_asset_inspector_build(EDITOR* editor) {
         editor_muted(ui_paragraph(editor->assets.can_change ? "It has no ID of its own. If another file has the same one, the Asset Browser can fix it." : "It has no ID, so nothing can refer to it."));
         ui_scroll_end();
         return;
+    }
+    if (state->type == ASSET_TYPE_MATERIAL) {
+        editor_material_ball_build(editor, state->id);
+        editor_material_build(editor, state->id);
+        ui_separator(0);
     }
     buttons_build(editor, is_readonly);
     settings_build(editor, is_readonly);

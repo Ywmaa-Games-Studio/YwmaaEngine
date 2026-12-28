@@ -89,7 +89,7 @@ static const YENUM_VALUE layers[] = {
     YENUM("25", 1LL << 24), YENUM("26", 1LL << 25), YENUM("27", 1LL << 26), YENUM("28", 1LL << 27), YENUM("29", 1LL << 28), YENUM("30", 1LL << 29), YENUM("31", 1LL << 30), YENUM("32", 1LL << 31)};
 YPROPERTY_STRUCT(COLLIDER_COMP, COLLIDER_COMP_DEFAULT,
     YPROPERTY_ENUM(COLLIDER_COMP, shape, collider_shapes, YPROP_ALL, .tooltip = YHELP("Hull: the model's outline without hollows, for things that move. Mesh: every triangle, for things that stay")),
-    YPROPERTY_VEC3(COLLIDER_COMP, center, YPROP_ALL, .tooltip = YHELP("Where its middle is, from the entity")),
+    YPROPERTY_VEC3(COLLIDER_COMP, center, YPROP_ALL | YPROP_POINT, .tooltip = YHELP("Where its middle is, from the entity")),
     YPROPERTY_VEC3(COLLIDER_COMP, size, YPROP_ALL, .min = 0.0, .max = INFINITY, .tooltip = YHELP("Box: from side to side, before the entity's scale")),
     YPROPERTY_F32(COLLIDER_COMP, radius, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("Sphere, capsule and cylinder")),
     YPROPERTY_F32(COLLIDER_COMP, height, YPROP_ALL, .max = INFINITY, .step = 0.05, .tooltip = YHELP("Capsule with its round ends, and cylinder. Along Y")),

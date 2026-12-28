@@ -312,6 +312,64 @@ static u8 files_are_copied(void) {
     return true;
 }
 
+static void on_need(const ASSET_COPY_NEED* need, void* user) {
+    TEST* test = user;
+    const u64 length = strlen(test->log);
+    snprintf(test->log + length, sizeof(test->log) - length, "%s>%s%s;", need->path, need->to, need->is_there ? "!" : "");
+}
+
+static u8 files_come_with_what_they_need(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test));
+    test_end(&test);
+    // The same files, but in another place, as the engine's are for a project.
+    expect_to_be_true(vfs_mount("engine", TEST_FOLDER "/assets", false) && vfs_mount("res", TEST_FOLDER "/mine", false) && vfs_mount("cooked", TEST_FOLDER "/cooked", false));
+    static const char* const import = "!version = 1\nid = \"" FOX_ID "\"\nimporter = \"gltf\"\ntype = \"model\"\n\n[ext_resource]\n1 = { id = \"" COAT_ID "\", path = \"res://materials/coat.y_material\" }\n\n"
+                                      "[sub_asset_overrides]\nmat:Fur.material = @ext(1)  # the winter one\n\n[sub_assets]\nmat:Fur = \"66666666-6666-4666-8666-666666666666\"\nmesh:Fox = \"" MESH_ID "\"\n";
+    expect_to_be_true(write_file("engine://models/fox.gltf.import", import) && write_file("engine://models/fox_license.txt", "CC0") && write_file("engine://models/fo_license.txt", "no") && filesystem_create_parent_folders("res://zoo/x"));
+    test.registry = asset_registry_create();
+    asset_registry_target_set(test.registry, ASSET_TARGET_PC);
+    test.cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_PC});
+    expect_to_be_true(asset_registry_scan(test.registry, true, 0) && asset_cook_path(test.cooker, "engine://models/fox.gltf", 0));
+
+    // The model needs a material by its ID, and a picture by its place, which the material needs too: only once.
+    const ASSET_MOVE model = {"engine://models/fox.gltf", "res://zoo/fox.gltf"};
+    test.log[0] = 0;
+    expect_should_be(2, asset_files_copy_needs(test.registry, &model, 1, on_need, &test));
+    expect_to_be_true(strcmp(test.log, "engine://materials/coat.y_material>res://materials/coat.y_material;engine://textures/fur.tga>res://textures/fur.tga;") == 0);
+    // Only the picture and what the project has aren't asked for again.
+    const ASSET_MOVE picture = {"engine://textures/fur.tga", "res://textures/fur.tga"}, all[] = {model, {"engine://materials/coat.y_material", "res://materials/coat.y_material"}};
+    expect_to_be_true(asset_files_copy_linked(test.registry, &picture, 1, 0, 0, test.reason));
+    test.log[0] = 0;
+    expect_should_be(2, asset_files_copy_needs(test.registry, &model, 1, on_need, &test));
+    expect_to_be_true(strstr(test.log, "res://textures/fur.tga!;") && !strstr(test.log, "coat.y_material!"));
+
+    expect_to_be_true(asset_files_copy_linked(test.registry, all, 2, &picture, 1, test.reason));
+    ASSET_INFO fox_copy, coat_copy, fur_copy;
+    expect_to_be_true(asset_registry_find(test.registry, "res://zoo/fox.gltf", "", &fox_copy) && asset_registry_find(test.registry, "res://materials/coat.y_material", "", &coat_copy) && asset_registry_find(test.registry, "res://textures/fur.tga", "", &fur_copy));
+    expect_to_be_true(fox_copy.dependency_count == 1 && asset_id_equal(fox_copy.dependencies[0], coat_copy.id));
+    expect_to_be_true(coat_copy.dependency_count == 1 && asset_id_equal(coat_copy.dependencies[0], fur_copy.id));
+    // What its author wrote stays, and the engine's files too.
+    u64 size = 0;
+    char* text = filesystem_read_file("res://materials/coat.y_material", &size);
+    expect_to_be_true(text && strstr(text, "# A coat. \"res://textures/fur.tga\" is its picture") && strstr(text, "{path = \"res://textures/fur.tga\",id = \"") && strstr(text, "# not in its usual form") && !strstr(text, FUR_ID));
+    yfree(text);
+    expect_to_be_true(file_is("engine://materials/coat.y_material", coat, "res://textures/fur.tga", ""));
+    // Its license, but not that of another one.
+    expect_to_be_true(file_is("res://zoo/fox_license.txt", "CC0%s", "", "") && !filesystem_exists("res://zoo/fo_license.txt"));
+    // A second copy has the license of the first one. Under another name it has its own.
+    expect_to_be_true(copy(&test, "engine://models/fox.gltf", "res://zoo/fox 2.gltf") && !filesystem_exists("res://zoo/fox 2_license.txt"));
+    expect_to_be_true(copy(&test, "engine://models/fox.gltf", "res://zoo/wolf.gltf") && file_is("res://zoo/wolf_license.txt", "CC0%s", "", ""));
+    // Another file with its name is in the way: the copy gets a free one.
+    expect_to_be_true(write_file("res://materials/coat.y_material", "!version = 1\nid = \"" COAT_ID "\"\n"));
+    test.log[0] = 0;
+    asset_files_copy_needs(test.registry, &model, 1, on_need, &test);
+    expect_to_be_true(strstr(test.log, "engine://materials/coat.y_material>res://materials/coat 2.y_material;") != 0);
+    vfs_unmount("engine");
+    test_end(&test);
+    return true;
+}
+
 static u8 files_are_deleted(void) {
     TEST test;
     expect_to_be_true(test_begin(&test) && asset_cook_path(test.cooker, "res://models/fox.gltf", 0));
@@ -523,6 +581,7 @@ void asset_files_register_tests(void) {
     test_manager_register_test(files_that_cant_move, "Moves that aren't possible change nothing");
     test_manager_register_test(files_found_by_their_place, "Files that are found by their place are named before a move, or corrected");
     test_manager_register_test(files_are_copied, "Copied files are assets of their own");
+    test_manager_register_test(files_come_with_what_they_need, "Asset files: copies come with what they need, and with their licenses");
     test_manager_register_test(files_are_deleted, "What uses an asset is known before it is deleted, also into the trash");
     test_manager_register_test(scans_read_only_changes, "Scans read only what changed, and tell of files with the same ID");
     test_manager_register_test(imports_name_materials_by_id, "Models get other materials by their ID, and the memory on the Quest is known on a PC");

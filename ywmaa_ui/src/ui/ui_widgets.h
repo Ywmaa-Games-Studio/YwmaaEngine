@@ -171,6 +171,8 @@ YAPI b8 ui_dropdown(const char* label, i32* selected, const char* const* items, 
 
 // The same for long lists: typing filters the items, the arrow keys and Enter choose one. *selected may be -1.
 YAPI b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item_count);
+// With a smaller text beside each item, such as the folder of a file. The filter looks at both. Each of them can be 0.
+YAPI b8 ui_combo_details(const char* label, i32* selected, const char* const* items, const char* const* details, u32 item_count);
 
 // Horizontal tab bar over labels[0..count-1]. Returns true when *active_tab changes.
 YAPI b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 count);

@@ -328,11 +328,19 @@ static u8 scenes_in_scenes(void) {
 
     // A part of the scene becomes one of its own, and another copy of it is added.
     const ENTITY_HANDLE stone = named(editor, "Stone");
+    TRANSFORM_COMP moved = *(const TRANSFORM_COMP*)yworld_get(tree->world, stone, tree->transform);
+    moved.position = (Vector3){{{3.0f, 4.0f, 5.0f}}};
+    moved.scale = (Vector3){{{2.0f, 2.0f, 2.0f}}};
+    expect_to_be_true(scene_undo_property_set(editor->edit.undo, stone, tree->transform, yname_hash("position"), &moved.position));
+    expect_to_be_true(scene_undo_property_set(editor->edit.undo, stone, tree->transform, yname_hash("scale"), &moved.scale));
     expect_to_be_true(editor_scene_branch_save(editor, stone, "res://stone"));
+    // It stays where it is, and the other scene begins in the middle.
+    expect_to_be_true(((const TRANSFORM_COMP*)yworld_get(tree->world, stone, tree->transform))->position.y == 4.0f);
+    expect_to_be_true(!has_text("res://stone.y_scene", "position") && has_text("res://stone.y_scene", "scale"));
     expect_to_be_true(editor_scene_is_unsaved(editor) && strcmp(scene_instance_path(tree, editor->edit.root, stone), "res://stone.y_scene") == 0);
     expect_to_be_false(editor_scene_branch_save(editor, stone, "res://stone_2"));  // it has one already
     expect_to_be_true(editor_scene_add(editor, "res://stone.y_scene", editor->edit.root));
-    expect_to_be_true(editor_scene_save(editor) && has_text(MAIN, "res://stone.y_scene"));
+    expect_to_be_true(editor_scene_save(editor) && has_text(MAIN, "res://stone.y_scene") && has_text(MAIN, "position = [3.0, 4.0, 5.0]"));
     expect_to_be_true(editor_undo(editor) && editor_scene_is_unsaved(editor));
     // Not a scene in itself.
     expect_to_be_true(editor_scene_open(editor, LAMP));

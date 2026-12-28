@@ -717,15 +717,22 @@ static u8 ui_text_composition(void) {
     return true;
 }
 
-static f32 g_number, g_other_number;
+static f32 g_number, g_other_number, g_other_step = 1.0f;
 static b8 g_number_changed;
+static u32 g_edits_started, g_edits_committed;
+
+static UI_BOX* g_other_box;
 
 static UI_BOX* number_frame(void) {
     test_pointer_set(&g_pointer);
     ui_begin_frame(300, 400);
-    ui_number_input("other", &g_other_number, 0.0f, 0.0f, 1.0f);
+    ui_number_input("other", &g_other_number, 0.0f, 0.0f, g_other_step);
+    g_other_box = ui_last_box();
     g_number_changed = ui_number_input("number", &g_number, 0.0f, 10.0f, 0.25f);
     UI_BOX* box = ui_last_box();
+    const UI_SIGNAL signal = ui_box_signal(box);
+    g_edits_started += signal.edit_started;
+    g_edits_committed += signal.edit_committed;
     ui_end_frame();
     return box;
 }
@@ -740,6 +747,7 @@ static u8 ui_number_input_test(void) {
     widgets_begin();
     g_number = 2.0f;
     g_other_number = 7.0f;
+    g_edits_started = g_edits_committed = 0;
     number_frame();
     UI_BOX* box = number_frame();
     expect_to_be_true(strings_equal(box->text, "2.00"));
@@ -754,10 +762,35 @@ static u8 ui_number_input_test(void) {
     number_frame();
     expect_to_be_true(g_number_changed);
     expect_float_to_be(3.25f, g_number);
+    // The whole drag is one edit: one step to undo.
+    g_pointer.pointer.x = 124.0f;
+    number_frame();
+    g_pointer.pointer.x = 120.0f;
+    number_frame();
+    expect_should_be(1u, g_edits_started);
+    expect_should_be(0u, g_edits_committed);
     g_pointer.pointer_down = false;
     number_frame();
     number_frame();
+    expect_should_be(1u, g_edits_started);
+    expect_should_be(1u, g_edits_committed);
     expect_should_be(UI_ID_NONE, ui_focus_get());
+
+    // 20 steps of 0.01 are 0.2, not 0.19999999 as with the step's f32.
+    g_other_number = 0.0f;
+    g_other_step = 0.01f;
+    g_pointer.pointer = (Vector2){{{100.0f, other_y}}};
+    number_frame();
+    g_pointer.pointer_down = true;
+    number_frame();
+    g_pointer.pointer.x = 180.0f;
+    number_frame();
+    expect_to_be_true(g_other_number == 0.2f);
+    g_pointer.pointer_down = false;
+    number_frame();
+    number_frame();
+    g_other_number = 7.0f;
+    g_other_step = 1.0f;
 
     // A click selects it all; typing counts when it is entered, within the limits.
     press_at(100.0f, y, number_frame);
@@ -794,6 +827,22 @@ static u8 ui_number_input_test(void) {
     number_frame();
     expect_float_to_be(6.0f, g_number);
     expect_float_to_be(7.0f, g_other_number);
+
+    ui_focus_set(UI_ID_NONE);
+    number_frame();
+    // More decimals than the step has are shown, up to three: 0.75 isn't 0.8. What is only looked at stays as it is.
+    static const struct { f32 number; const char* text; } shown[] = {{0.75f, "0.75"}, {2.0f, "2"}, {0.125f, "0.125"}, {1.0f / 3.0f, "0.333"}, {44.99999f, "45"}, {-0.00001f, "0"}, {-1.5f, "-1.5"}, {1.0f / 3.0f, "0.333"}};
+    for (u32 i = 0; i < sizeof(shown) / sizeof(shown[0]); ++i) {
+        g_other_number = shown[i].number;
+        number_frame();
+        expect_to_be_true(strings_equal(g_other_box->text, shown[i].text));
+    }
+    press_at(100.0f, other_y, number_frame);
+    ui_event_key(UI_KEY_ENTER, 0);
+    number_frame();
+    press_at(100.0f, y, number_frame);
+    number_frame();
+    expect_to_be_true(g_other_number == 1.0f / 3.0f);
     widgets_end();
     return true;
 }

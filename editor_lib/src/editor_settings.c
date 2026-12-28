@@ -35,6 +35,8 @@ void editor_settings_load(const char* path, EDITOR_SETTINGS* out_settings) {
     for (u32 i = 0; i < EDITOR_DENSITY_COUNT; ++i) if (strings_equal(density, density_names[i])) out_settings->density = (E_EDITOR_DENSITY)i;
     const char* performance = ytext_get_string(root, "performance", "");
     for (u32 i = 0; i < PERFORMANCE_OVERLAY_COUNT; ++i) if (strings_equal(performance, performance_overlay_name((E_PERFORMANCE_OVERLAY)i))) out_settings->performance = (E_PERFORMANCE_OVERLAY)i;
+    string_ncopy(out_settings->text_editor.id, ytext_get_string(root, "text_editor", ""), sizeof(out_settings->text_editor.id) - 1);
+    string_ncopy(out_settings->text_editor.command, ytext_get_string(root, "text_editor_command", ""), sizeof(out_settings->text_editor.command) - 1);
     ytext_destroy(text);
 }
 
@@ -46,6 +48,8 @@ b8 editor_settings_save(const char* path, const EDITOR_SETTINGS* settings) {
     ytext_set_string(text, root, "theme", theme_names[settings->theme < EDITOR_THEME_COUNT ? settings->theme : 0]);
     ytext_set_string(text, root, "density", density_names[settings->density < EDITOR_DENSITY_COUNT ? settings->density : 0]);
     ytext_set_string(text, root, "performance", performance_overlay_name(settings->performance));
+    ytext_set_string(text, root, "text_editor", settings->text_editor.id);
+    ytext_set_string(text, root, "text_editor_command", settings->text_editor.command);
     const b8 result = ytext_save(text, path, 0);
     ytext_destroy(text);
     if (!result) PRINT_WARNING("The editor's settings can't be written.");

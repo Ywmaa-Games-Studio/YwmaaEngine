@@ -48,6 +48,7 @@ void editor_scene_close(EDITOR* editor) {
     // Its own scene. A game's stays with the game.
     SCENE_TREE* own = editor->edit.is_document ? editor->edit.tree : 0;
     edit_context_close(&editor->edit);
+    editor_materials_journal_set(editor);
     if (own) {
         scene_tree_destroy(own);
         if (editor->viewport.render_scene) render_scene_unload_world_deferred(editor->viewport.render_scene);
@@ -86,6 +87,7 @@ void editor_scene_set(EDITOR* editor, SCENE_TREE* tree) {
     editor_scene_close(editor);
     if (!tree) return;
     edit_context_open(&editor->edit, tree, ENTITY_HANDLE_INVALID, false);
+    editor_materials_journal_set(editor);
 }
 
 void editor_active_set(EDITOR* editor, b8 is_active) {
@@ -206,7 +208,7 @@ void editor_title_update(EDITOR* editor) {
     if (editor->is_embedded) return;
     char title[sizeof(editor->title)] = "Ywmaa Editor";
     if (editor->has_project) {
-        snprintf(title, sizeof(title), "%.200s%s - %s - Ywmaa Editor", editor_scene_name(editor), editor_scene_is_unsaved(editor) ? "*" : "", editor->project.name);
+        snprintf(title, sizeof(title), "%.200s%s - %s - Ywmaa Editor", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "", editor->project.name);
     }
     if (strings_equal(title, editor->title)) return;
     memcpy(editor->title, title, sizeof(title));
@@ -266,10 +268,13 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor->message[0] = 0;
     if (!editor->is_embedded) string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
     editor_scenes_find(editor);
+    editor_materials_clear(editor);
     panel_asset_browser_reset(&editor->asset_browser);
     panel_asset_inspector_reset(&editor->asset_inspector);
     editor_assets_project_opened(editor);
+    editor_code_files_open(editor);
     if (!editor->is_embedded) {
+        editor_engine_tell(&editor->project, editor->play.program);
         editor_game_lib_open(editor);  // first, so that the scene's components have their types
         scene_open_entry(editor);
     }
@@ -284,12 +289,28 @@ const PROJECT* editor_project_get(const EDITOR* editor) {
 }
 
 void editor_project_create(EDITOR* editor, const char* folder) {
-    PROJECT project;
-    if (project_exists(folder) || project_create(folder, 0, &project)) {
+    EDITOR_NEW_PROJECT* wanted = &editor->new_project;
+    if (project_exists(folder)) {
         editor_project_open(editor, folder);
-    } else {
-        string_format(editor->message, "No project could be made in %.200s", folder);
+        return;
     }
+    PROJECT project;
+    if (!filesystem_exists(folder)) filesystem_folder_create(folder);
+    if (!project_create(folder, wanted->name, &project)) {
+        string_format(editor->message, "No project could be made in %.200s", folder);
+        return;
+    }
+    const b8 has_code = wanted->code != EDITOR_CODE_NONE && !editor_code_exists(&project);
+    const b8 is_whole = !has_code || editor_code_create(&project, (E_EDITOR_CODE)wanted->code);
+    wanted->builds_first = has_code && is_whole;
+    if (editor_project_open(editor, folder)) {
+        if (!is_whole) ui_toast(UI_TOAST_ERROR, "The project has no code: its files couldn't be written. The console says why.", 10.0f);
+        if (has_code && is_whole) {
+            panel_asset_browser_code_changed(editor);
+            if (editor->game_lib.can_build) editor_game_lib_build(editor);
+        }
+    }
+    wanted->builds_first = false;
 }
 //END Project
 
@@ -320,7 +341,7 @@ b8 editor_dialog_open(EDITOR* editor, E_EDITOR_DIALOG kind) {
         u32 filter_count;
     } dialogs[] = {
         [EDITOR_DIALOG_PROJECT_OPEN] = {PLATFORM_FILE_DIALOG_OPEN, "Open a project", &projects, 1},
-        [EDITOR_DIALOG_PROJECT_NEW] = {PLATFORM_FILE_DIALOG_FOLDER, "A folder for the new project", 0, 0},
+        [EDITOR_DIALOG_PROJECT_NEW] = {PLATFORM_FILE_DIALOG_FOLDER, "The folder that the new project's folder goes into", 0, 0},
         [EDITOR_DIALOG_SCENE_OPEN] = {PLATFORM_FILE_DIALOG_OPEN, "Open a scene", &scenes, 1},
         [EDITOR_DIALOG_SCENE_INHERIT] = {PLATFORM_FILE_DIALOG_OPEN, "The scene that the new one is based on", all, 2},
         [EDITOR_DIALOG_SCENE_ADD] = {PLATFORM_FILE_DIALOG_OPEN, "A scene or model to add", all, 2},
@@ -378,8 +399,8 @@ static void dialog_answer_take(EDITOR* editor) {
         return;
     }
     if (!path) return;
-    if (kind == EDITOR_DIALOG_PROJECT_OPEN) editor_request(editor, EDITOR_REQUEST_PROJECT_OPEN, path);
-    else if (kind == EDITOR_DIALOG_PROJECT_NEW) editor_request(editor, EDITOR_REQUEST_PROJECT_NEW, path);
+    if (kind == EDITOR_DIALOG_PROJECT_NEW) editor_new_project_folder_set(editor, path);
+    else if (kind == EDITOR_DIALOG_PROJECT_OPEN) editor_request(editor, EDITOR_REQUEST_PROJECT_OPEN, path);
     else if (kind == EDITOR_DIALOG_SCENE_OPEN) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
     else if (kind == EDITOR_DIALOG_SCENE_INHERIT) editor_request(editor, EDITOR_REQUEST_SCENE_INHERIT, path);
     else if (kind == EDITOR_DIALOG_SCENE_ADD) editor_scene_add(editor, path, editor->dialog_entity);
@@ -424,7 +445,7 @@ static b8 on_close(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     (void)code;
     (void)sender;
     EDITOR* editor = listener;
-    if (context.data.u32[0] != 0 || (!editor_scene_is_unsaved(editor) && !editor_is_typing())) return false;
+    if (context.data.u32[0] != 0 || (!editor_is_unsaved(editor) && !editor_is_typing())) return false;
     editor_request(editor, EDITOR_REQUEST_QUIT, 0);
     return true;
 }
@@ -489,7 +510,8 @@ static void settings_save_changes(EDITOR* editor) {
     // F3 changes it, too.
     if (!editor->is_embedded) editor->settings.performance = performance_overlay_get();
     const EDITOR_SETTINGS* saved = &editor->settings_saved;
-    if (now->theme == saved->theme && now->density == saved->density && now->idle_rendering == saved->idle_rendering && now->performance == saved->performance && strcmp(now->last_project, saved->last_project) == 0) return;
+    if (now->theme == saved->theme && now->density == saved->density && now->idle_rendering == saved->idle_rendering && now->performance == saved->performance && strcmp(now->last_project, saved->last_project) == 0 &&
+        strcmp(now->text_editor.id, saved->text_editor.id) == 0 && strcmp(now->text_editor.command, saved->text_editor.command) == 0) return;
     editor->settings_saved = editor->settings;
     editor_settings_save(SETTINGS_PATH, now);
 }
@@ -511,6 +533,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
+    editor_materials_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
     events_listen(editor, true);
@@ -535,6 +558,7 @@ void editor_destroy(EDITOR* editor) {
     editor_scene_close(editor);
     if (!editor->is_embedded) editor_game_lib_close(editor);
     editor_scene_io_destroy(editor);
+    editor_materials_destroy(editor);
     edit_context_destroy(&editor->edit);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
@@ -544,6 +568,7 @@ void editor_destroy(EDITOR* editor) {
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
     editor_assets_destroy(editor);
+    editor_code_files_destroy(editor);
     editor_clipboard_destroy(editor);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
@@ -553,21 +578,35 @@ void editor_destroy(EDITOR* editor) {
 void editor_code_unload(EDITOR* editor) {
     if (!editor) return;
     events_listen(editor, false);
+    // The journal has functions of this code. What was changed stays, but can't be undone anymore.
+    if (editor->edit.journal && editor->materials.undo_type) yundo_type_remove(editor->edit.journal, editor->materials.undo_type);
+    editor->materials.undo_type = 0;
     editor_console_code_unload(&editor->console);
 }
 
 void editor_code_load(EDITOR* editor) {
     if (!editor) return;
     events_listen(editor, true);
+    editor_materials_journal_set(editor);
     editor_console_code_load(&editor->console);
     panel_help_project_changed(&editor->help);
 }
 
 //START Building
+// The console knows nothing of the project, only which line was opened.
+static void console_build(EDITOR* editor) {
+    char path[VFS_PATH_MAX];
+    u32 line;
+    const char* opened = editor_console_build(&editor->console, editor->has_project && editor_text_editor_is_supported());
+    if (!opened) return;
+    if (editor_console_place(editor, opened, path, &line)) editor_text_open(editor, path, line);
+    else ui_toast(UI_TOAST_INFO, "This line names no file that is on this computer.", 0.0f);
+}
+
 static void pane_build(u32 pane, void* user_data) {
     EDITOR* editor = user_data;
     if (pane == EDITOR_PANE_PROJECT) editor_project_pane_build(editor);
-    else if (pane == EDITOR_PANE_CONSOLE) editor_console_build(&editor->console);
+    else if (pane == EDITOR_PANE_CONSOLE) console_build(editor);
     else if (pane == EDITOR_PANE_PROFILER) panel_profiler_draw_contents(&editor->profiler);
     else if (pane == EDITOR_PANE_SCENE_TREE) editor_scene_tree_pane_build(editor);
     else if (pane == EDITOR_PANE_INSPECTOR) editor_inspector_pane_build(editor);
@@ -621,7 +660,7 @@ static void menus_build(EDITOR* editor) {
         } else {
             if (ui_menu_item_ex("Save Scene As...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SAVE_ALL, .shortcut = "Ctrl+Shift+S", .is_disabled = !has_scene})) editor_request(editor, EDITOR_REQUEST_SAVE_AS, 0);
             ui_separator(0);
-            if (ui_menu_item_ex("New Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS})) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_NEW);
+            if (ui_menu_item_ex("New Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS})) editor_new_project_open(editor);
             if (ui_menu_item_ex("Open Project...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN, .shortcut = "Ctrl+Shift+O"})) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_OPEN);
             ui_separator(0);
             if (ui_menu_item_ex("Quit", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_LOG_OUT, .shortcut = "Ctrl+Q"})) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
@@ -703,6 +742,7 @@ static void menus_build(EDITOR* editor) {
             if (ui_menu_item_ex(is_building ? "Building the Game Library..." : "Build Game Library", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_HAMMER, .shortcut = "Ctrl+B", .is_disabled = is_building || !editor->game_lib.can_build})) {
                 editor_game_lib_build(editor);
             }
+            editor_text_editor_menu_build(editor);
         }
         ui_submenu_end();
     }
@@ -728,7 +768,7 @@ static void start_screen_build(EDITOR* editor) {
     } else {
         ui_row_begin("choices");
         if (ui_button(UI_ICON_FOLDER_OPEN " Open Project...")) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_OPEN);
-        if (ui_button(UI_ICON_FOLDER_PLUS " New Project...")) editor_dialog_open(editor, EDITOR_DIALOG_PROJECT_NEW);
+        if (ui_button(UI_ICON_FOLDER_PLUS " New Project...")) editor_new_project_open(editor);
         if (ui_button(UI_ICON_CIRCLE_HELP " First Steps")) panel_help_open(editor, "first-steps");
         ui_row_end();
     }
@@ -742,7 +782,7 @@ b8 editor_is_typing(void) {
 
 static void shortcuts_update(EDITOR* editor) {
     // A question or a file dialog has all keys.
-    if (editor->dialog || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser)) {
+    if (editor->dialog || editor->new_project.is_open || editor->text_editor_menu.is_open || editor->copy_question.is_asking || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser)) {
         editor->shortcut = (E_KEYS)0;
         return;
     }
@@ -800,6 +840,7 @@ static void parts_build(EDITOR* editor) {
     dialog_answer_take(editor);
     edit_selection_prune(&editor->edit);
     editor_assets_update(editor);
+    editor_materials_update(editor);
     shortcuts_update(editor);
 
     if (editor->is_embedded) panel_viewport_game_build(editor);
@@ -834,7 +875,7 @@ static void parts_build(EDITOR* editor) {
         memcpy(titles, pane_titles, sizeof(titles));
         char scene_title[160];
         if (editor->has_project && !editor->is_embedded) {
-            snprintf(scene_title, sizeof(scene_title), "%.140s%s", editor_scene_name(editor), editor_scene_is_unsaved(editor) ? "*" : "");
+            snprintf(scene_title, sizeof(scene_title), "%.140s%s", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "");
             titles[EDITOR_PANE_VIEWPORT] = scene_title;
         }
         ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
@@ -848,10 +889,13 @@ static void parts_build(EDITOR* editor) {
     if (editor->is_embedded) panel_viewport_game_drop_update(editor);
     editor_inspector_popups_build(editor);
     if (editor->has_project) panel_asset_browser_dialogs_build(editor);
+    if (editor->has_project) editor_copy_question_build(editor);
     if (!editor->is_embedded) {
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);
         editor_game_lib_update(editor);
+        editor_new_project_build(editor);
+        editor_text_editor_question_build(editor);
         editor_scene_io_build(editor);
         editor_play_update(editor);
         editor_title_update(editor);

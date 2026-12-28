@@ -59,9 +59,36 @@ YAPI b8 asset_files_move(ASSET_REGISTRY* registry, const ASSET_MOVE* moves, u32 
  * @brief Copies files and folders. Each copy is an asset of its own right away, with a new ID also for the parts of a model.
  * @param copies The paths of the copies are new ones. The files can also be in engine://.
  * What a copy refers to stays the same: a scene that is copied together with its material still has the first one.
+ * A license beside a file always comes along: "fox_license.txt" is for all files there that begin with "fox".
  * @returns False, and there are no copies, if one of them can't be made.
  */
 YAPI b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, char* out_reason);
+
+/**
+ * @brief The same, but the copies refer to each other, and no longer to what they are copies of. For taking assets out of engine://.
+ * The folders of the copies are made.
+ * @param links Files that have a copy already, which is used too.
+ */
+YAPI b8 asset_files_copy_linked(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, const ASSET_MOVE* links, u32 link_count, char* out_reason);
+
+/** @brief A file that a copy needs. */
+typedef struct ASSET_COPY_NEED {
+    const char* user_path;
+    const char* path;
+    /** @brief Where its own copy goes: the same place in res://, or where the model that needs it finds it. */
+    const char* to;
+    /** @brief The same file is there already, so it is one for `links`. */
+    b8 is_there;
+} ASSET_COPY_NEED;
+typedef void (*PFN_asset_copy_need)(const ASSET_COPY_NEED* need, void* user);
+
+/**
+ * @brief Calls a function for each file outside of res:// that copies would still need from there, and for what those need in turn.
+ * Each once, and none that is copied anyway. Pictures that a model finds by their place are only known if it was cooked.
+ * @param function Can be 0. The texts are only valid in it.
+ * @returns How many there are.
+ */
+YAPI u32 asset_files_copy_needs(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, PFN_asset_copy_need function, void* user);
 
 /** @brief As asset_files_move_breaks(), for the models that are copied. */
 YAPI u32 asset_files_copy_breaks(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, PFN_asset_files_use function, void* user);

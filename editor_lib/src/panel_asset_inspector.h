@@ -51,6 +51,7 @@ typedef struct PANEL_ASSET_INSPECTOR_STATE {
     char** uses;
     ASSET_MEMORY_FOOTPRINT pc, quest;
     b8 has_pc, has_quest;
+    b8 is_other;  // than in the last frame: it starts at its top
     //END Of the file that is shown
 
     ASSET_EDIT* edits;  // darray, of all files

@@ -67,7 +67,7 @@ static u8 builtin_tables(void) {
             const YPROPERTY_DESC* property = property_of(world, types[i].component, types[i].fields[count]);
             // What only the running game knows isn't saved.
             const b8 is_result = strcmp(types[i].fields[count], "is_on_ground") == 0 || strcmp(types[i].fields[count], "air_time") == 0;
-            expect_to_be_true(property && property->flags == (is_result ? YPROP_INSPECT | YPROP_READONLY : YPROP_ALL));
+            expect_to_be_true(property && (property->flags & ~(u32)YPROP_POINT) == (is_result ? YPROP_INSPECT | YPROP_READONLY : YPROP_ALL));
         }
         expect_should_be(count, desc->properties->property_count);
         expect_to_be_true(yworld_add(world, entity, types[i].component, 0));

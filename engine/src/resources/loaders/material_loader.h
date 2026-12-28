@@ -37,6 +37,14 @@
 
 RESOURCE_LOADER material_resource_loader_create(void);
 
+/**
+ * @brief Another text in place of what is in a .y_material file, for an editor that shows changes before they are saved. It counts
+ * from the next time that the material is loaded: asset_system_reload(). The file stays as it is.
+ * @param path Of the file, "res://materials/bricks.y_material".
+ * @param text Copied. 0: the file counts again.
+ */
+YAPI void material_file_text_set(const char* path, const char* text);
+
 /** @brief What a material without any lines is like. It has no name and no shader. */
 YAPI MATERIAL_CONFIG material_config_default(void);
 

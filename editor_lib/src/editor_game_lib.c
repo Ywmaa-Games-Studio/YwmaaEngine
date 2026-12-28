@@ -68,6 +68,10 @@ static b8 load(EDITOR* editor, GAME_LIB_LOADED* out) {
     *out = (GAME_LIB_LOADED){0};
     const char* rest = lib->is_loaded ? " The one that was loaded before stays in use." : "";
     const i32 place = place_choose(lib);
+    if (place < 0 && editor->new_project.builds_first) {
+        message_set(lib, EDITOR_GAME_LIB_MISSING, lib->can_build ? "The game library '%s' is built for the first time." : "The game library '%s' can't be built: there is no Zig on this computer. Get version 0.17 from ziglang.org.", lib->name);
+        return lib->can_build ? false : problem_tell(lib);
+    }
     if (place < 0) {
         message_set(lib, EDITOR_GAME_LIB_MISSING, "The game library '%s' isn't built yet. Its components can't be edited, but they stay in the files. Looked in zig-out/lib, zig-out/bin and bin.%s",
                     lib->name, rest);
@@ -328,9 +332,10 @@ void editor_game_lib_build(EDITOR* editor) {
     if (editor->is_embedded || !editor->has_project || lib->process) return;
     zig_find(editor);  // it can have been installed since
     if (!lib->can_build) {
-        ui_toast(UI_TOAST_WARNING, "There is no Zig, or the project has no build.zig.", 0.0f);
+        ui_toast(UI_TOAST_WARNING, editor_code_exists(&editor->project) ? "There is no Zig on this computer. Get version 0.17 from ziglang.org." : "The project has no code. It can be added in the pane Project.", 8.0f);
         return;
     }
+    editor_engine_tell(&editor->project, editor->play.program);
     lib->build_error[0] = 0;
     PRINT_INFO("[build] %s build, in %s", lib->zig, editor->project.folder);
     const char* const arguments[] = {lib->zig, "build", 0};

@@ -14,6 +14,15 @@ E_PLATFORM_ERROR_CODE platform_process_start(const PLATFORM_PROCESS_CONFIG* conf
     *out_process = 0;
     return PLATFORM_ERROR_UNSUPPORTED;
 }
+E_PLATFORM_ERROR_CODE platform_process_leave(const char* const* arguments, const char* folder) {
+    (void)arguments;
+    (void)folder;
+    return PLATFORM_ERROR_UNSUPPORTED;
+}
+E_PLATFORM_ERROR_CODE platform_file_show(const char* path) {
+    (void)path;
+    return PLATFORM_ERROR_UNSUPPORTED;
+}
 void platform_process_stop(u32 process) { (void)process; }
 void platform_process_quit_ask(u32 process) { (void)process; }
 void platform_process_quit_listen(void) {}
@@ -30,6 +39,7 @@ void platform_process_stop_all(void) {}
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 typedef struct SYSTEM_PROCESS {
     HANDLE process, job, output;
 } SYSTEM_PROCESS;
@@ -126,6 +136,36 @@ static b8 system_start(const PLATFORM_PROCESS_CONFIG* config, SYSTEM_PROCESS* ou
     return ok;
 }
 
+E_PLATFORM_ERROR_CODE platform_process_leave(const char* const* arguments, const char* folder) {
+    char* command = yallocate(WIDE_MAX, MEMORY_TAG_STRING);
+    wchar_t* wide = yallocate(WIDE_MAX * sizeof(wchar_t), MEMORY_TAG_STRING);
+    wchar_t wide_folder[VFS_PATH_MAX + 64];
+    u64 length = 0;
+    for (u32 i = 0; arguments[i]; ++i) length = argument_write(arguments[i], command, length, WIDE_MAX);
+    b8 ok = length < WIDE_MAX;
+    if (ok) command[length] = 0;
+    ok = ok && to_wide(command, wide, WIDE_MAX) && (!folder || to_wide(folder, wide_folder, VFS_PATH_MAX + 64));
+    STARTUPINFOW startup = {.cb = sizeof(startup)};
+    PROCESS_INFORMATION info = {0};
+    ok = ok && CreateProcessW(0, wide, 0, 0, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, 0, folder ? wide_folder : 0, &startup, &info);
+    if (ok) {
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+    }
+    yfree(command);
+    yfree(wide);
+    return ok ? PLATFORM_ERROR_SUCCESS : PLATFORM_ERROR_UNKNOWN;
+}
+
+E_PLATFORM_ERROR_CODE platform_file_show(const char* path) {
+    wchar_t wide[VFS_PATH_MAX + 64];
+    if (!to_wide(path, wide, VFS_PATH_MAX + 64)) return PLATFORM_ERROR_UNKNOWN;
+    for (wchar_t* c = wide; *c; ++c) if (*c == L'/') *c = L'\\';
+    if ((INT_PTR)ShellExecuteW(0, 0, wide, 0, 0, SW_SHOWNORMAL) > 32) return PLATFORM_ERROR_SUCCESS;
+    // Nothing is chosen for files like this: the system asks.
+    return (INT_PTR)ShellExecuteW(0, L"openas", wide, 0, 0, SW_SHOWNORMAL) > 32 ? PLATFORM_ERROR_SUCCESS : PLATFORM_ERROR_UNKNOWN;
+}
+
 // What there is now, without waiting.
 static u32 system_read(SYSTEM_PROCESS* process, char* out, u32 size) {
     DWORD waiting = 0, read = 0;
@@ -215,6 +255,53 @@ static b8 system_start(const PLATFORM_PROCESS_CONFIG* config, SYSTEM_PROCESS* ou
     setpgid(process, process);  // here too, so that it is done when this returns
     *out = (SYSTEM_PROCESS){process, output[0]};
     return true;
+}
+
+E_PLATFORM_ERROR_CODE platform_process_leave(const char* const* arguments, const char* folder) {
+    int result[2];  // the second child writes here only if it can't become the program
+    if (pipe(result) != 0) return PLATFORM_ERROR_UNKNOWN;
+    for (u32 i = 0; i < 2; ++i) fcntl(result[i], F_SETFD, FD_CLOEXEC);
+    const pid_t process = fork();
+    if (process == 0) {
+        // Its own child has no parent when this one ends, so the system takes it, and nobody has to wait for its end.
+        setsid();
+        const pid_t child = fork();
+        if (child != 0) _exit(child < 0);
+        const int nothing = open("/dev/null", O_RDWR);
+        for (int i = 0; nothing >= 0 && i < 3; ++i) dup2(nothing, i);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, 0);
+        if (!folder || chdir(folder) == 0) execv(arguments[0], (char* const*)arguments);
+        const char failed = 1;
+        if (write(result[1], &failed, 1) < 0) {}
+        _exit(127);
+    }
+    close(result[1]);
+    int status = 1;
+    while (process > 0 && waitpid(process, &status, 0) < 0 && errno == EINTR) {}
+    char failed = 0;
+    ssize_t count;
+    do count = read(result[0], &failed, 1);
+    while (count < 0 && errno == EINTR);
+    close(result[0]);
+    if (process > 0 && status == 0 && count == 0) return PLATFORM_ERROR_SUCCESS;
+    PRINT_ERROR("The program '%s' can't be started.", arguments[0]);
+    return PLATFORM_ERROR_UNKNOWN;
+}
+
+E_PLATFORM_ERROR_CODE platform_file_show(const char* path) {
+    char program[VFS_PATH_MAX];
+#ifdef __APPLE__
+    const char* const name = "open";
+#else
+    const char* const name = "xdg-open";
+#endif
+    if (!platform_process_find(name, program)) {
+        PRINT_ERROR("There is no program '%s', which opens files with what the user chose for them.", name);
+        return PLATFORM_ERROR_UNSUPPORTED;
+    }
+    return platform_process_leave((const char* const[]){program, path, 0}, 0);
 }
 
 static u32 system_read(SYSTEM_PROCESS* process, char* out, u32 size) {

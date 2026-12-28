@@ -392,8 +392,8 @@ static u32 input_update(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER* e
         if (is_multiline(box) && !ui_in_html_scope() && (moved || (result & UI_TEXT_INPUT_CHANGED))) caret_reveal(context, box, edit);
         if (result & UI_TEXT_INPUT_CHANGED) ui_edit_begin(box->id);
         if ((result & UI_TEXT_INPUT_SUBMITTED) && ui_edit_is_active(box->id)) ui_edit_commit(box->id);
-    } else if (ui_edit_is_active(box->id)) {
-        ui_edit_commit(box->id);
+    } else if (ui_edit_is_active(box->id) && !(context->number_dragged && context->number_drag_id == box->id)) {
+        ui_edit_commit(box->id);  // a number that is dragged isn't focused: its edit ends when it is let go
     }
     const UI_THEME* theme = ui_theme_get();
     box->style.border_color = is_focused ? theme->input_border_focus : theme->input_border;
@@ -464,6 +464,8 @@ b8 ui_number_parse(const char* text, f64* out_value) {
 
 static f64 round_f64(f64 value) { return value < 0.0 ? -(f64)(i64)(-value + 0.5) : (f64)(i64)(value + 0.5); }
 
+#define NUMBER_DECIMALS_SHOWN 3
+
 static u32 step_decimals(f64 step) {
     u32 decimals = 0;
     for (f64 scaled = step; decimals < 6; ++decimals, scaled *= 10.0) {
@@ -474,9 +476,27 @@ static u32 step_decimals(f64 step) {
     return decimals;
 }
 
+// With as many decimals as the step has, and up to three if the number needs them: 0.75 isn't 0.8, also with steps of 0.1.
+static void number_write(char* out, f64 value, u32 decimals) {
+    const u32 most = decimals > NUMBER_DECIMALS_SHOWN ? decimals : NUMBER_DECIMALS_SHOWN;
+    string_format(out, "%.*f", (i32)most, value);
+    u64 length = string_length(out);
+    for (u32 i = most; i > decimals && out[length - 1] == '0'; --i) out[--length] = 0;
+    if (length && out[length - 1] == '.') out[--length] = 0;
+    if (out[0] == '-' && out[1] == '0' && !out[2]) out[0] = '0', out[1] = 0;
+}
+
 static f64 number_clamp(f64 value, f64 min, f64 max) {
     if (max <= min) return value;
     return value < min ? min : (value > max ? max : value);
+}
+
+// What was typed, or the number as it was if nothing was: it can have more decimals than are shown.
+static f64 number_typed(const char* text, f64 value, u32 decimals, f64 min, f64 max) {
+    char shown[UI_NUMBER_TEXT_CAPACITY];
+    f64 parsed;
+    number_write(shown, value, decimals);
+    return !strings_equal(text, shown) && ui_number_parse(text, &parsed) ? number_clamp(parsed, min, max) : value;
 }
 
 static void number_edit_begin(UI_CONTEXT* context, UI_ID id, const char* text) {
@@ -496,13 +516,16 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
     box->value.kind = UI_VALUE_RANGE;
     if (step <= 0.0) step = 0.01;
     u32 decimals = step_decimals(step);
+    // 0.01 as f32 is a little less: 20 steps would be 0.19999999.
+    f64 scale = 1.0;
+    for (u32 i = 0; i < decimals; ++i) scale *= 10.0;
+    if (round_f64(step * scale) > 0.0) step = round_f64(step * scale) / scale;
     f64 v = *value;
     char shown[UI_NUMBER_TEXT_CAPACITY];
 
     // Entered by moving to another field.
-    f64 parsed;
     if (context->number_done.id == box->id) {
-        if (!context->number_done.is_cancelled && ui_number_parse(context->number_done.text, &parsed)) v = number_clamp(parsed, min, max);
+        if (!context->number_done.is_cancelled) v = number_typed(context->number_done.text, v, decimals, min, max);
         context->number_done.id = UI_ID_NONE;
     }
 
@@ -538,7 +561,7 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
         box->style.cursor = UI_CURSOR_RESIZE_HORIZONTAL;
     }
 
-    string_format(shown, "%.*f", (i32)decimals, v);
+    number_write(shown, v, decimals);
     b8 is_focused = context->focused_id == box->id;
     if (is_focused && context->number_edit.id != box->id) number_edit_begin(context, box->id, shown);
     b8 is_editing = context->number_edit.id == box->id;
@@ -551,9 +574,9 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
         is_focused = context->focused_id == box->id;
         b8 is_entered = (result & UI_TEXT_INPUT_SUBMITTED) || context->number_steps || !is_focused;
         if (is_entered) {
-            if (!context->number_edit.is_cancelled && ui_number_parse(text, &parsed)) v = number_clamp(parsed, min, max);
+            if (!context->number_edit.is_cancelled) v = number_typed(text, v, decimals, min, max);
             v = number_clamp(v + context->number_steps * step, min, max);
-            string_format(shown, "%.*f", (i32)decimals, v);
+            number_write(shown, v, decimals);
             if (is_focused) number_edit_begin(context, box->id, shown);
             else context->number_edit.id = UI_ID_NONE;
             ui_box_text_set(box, shown);

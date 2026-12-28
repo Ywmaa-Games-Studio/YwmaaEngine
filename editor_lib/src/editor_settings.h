@@ -5,6 +5,8 @@
 #include <core/project.h>
 #include <systems/performance_overlay.h>
 
+#include "editor_text_editor.h"
+
 #define EDITOR_LAYOUT_MAX 8192
 
 typedef enum E_EDITOR_THEME {
@@ -34,6 +36,8 @@ typedef struct EDITOR_SETTINGS {
     b8 idle_rendering;
     /** @brief In the Viewport. */
     E_PERFORMANCE_OVERLAY performance;
+    /** @brief For code. */
+    EDITOR_TEXT_EDITOR text_editor;
 } EDITOR_SETTINGS;
 
 /** @brief The defaults for what isn't there or is broken. */

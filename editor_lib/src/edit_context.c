@@ -7,6 +7,7 @@
 #include <core/yname.h>
 #include <core/ystring.h>
 #include <data_structures/darray.h>
+#include <ui/ui_core.h>
 
 #include <ctype.h>
 
@@ -147,6 +148,27 @@ static void selection_remap(EDIT_CONTEXT* context) {
 void edit_drag_end(EDIT_CONTEXT* context) {
     if (context->drag_box && context->journal && yundo_is_in_group(context->journal)) yundo_group_end(context->journal);
     context->drag_box = 0;
+}
+
+void edit_drag_begin(EDIT_CONTEXT* context, u64 box, const char* label) {
+    if (context->drag_box != box) edit_drag_end(context);
+    if (!context->journal) return;
+    yundo_group_begin(context->journal, label);
+    context->drag_box = box;
+}
+
+b8 edit_drag_continue(EDIT_CONTEXT* context, const UI_BOX* box, const char* label) {
+    if (!box) return false;
+    if (ui_box_signal(box).edit_started) edit_drag_begin(context, box->id, label);
+    return context->drag_box == box->id && context->journal && yundo_is_in_group(context->journal);
+}
+
+void edit_drag_commit(EDIT_CONTEXT* context, const UI_BOX* box) {
+    if (box && context->drag_box == box->id && ui_box_signal(box).edit_committed) edit_drag_end(context);
+}
+
+void edit_drag_end_if_over(EDIT_CONTEXT* context) {
+    if (context->drag_box && !ui_edit_is_active((UI_ID)context->drag_box)) edit_drag_end(context);
 }
 
 void edit_finish(EDIT_CONTEXT* context) {

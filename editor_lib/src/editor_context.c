@@ -62,6 +62,11 @@ static b8 asset_drop(EDIT_CONTEXT* context, UI_BOX* box, const ASSET_SLOT* slot,
     return true;
 }
 
+static void material_below_build(EDIT_CONTEXT* context, u64 key, ASSET_ID material, void* user) {
+    (void)context;
+    editor_material_below_field_build(user, key, material);
+}
+
 void editor_context_init(EDITOR* editor) {
     editor->edit.host = (EDIT_HOST){
         .requests = EDIT_REQUEST_SCENE_OPEN | EDIT_REQUEST_SCENE_MAKE | EDIT_REQUEST_ASSET_SHOW | EDIT_REQUEST_HELP,
@@ -69,6 +74,7 @@ void editor_context_init(EDITOR* editor) {
         .event = on_event,
         .can_paste = can_paste,
         .asset_drop = asset_drop,
+        .material_below_build = material_below_build,
         .user = editor,
     };
 }
@@ -128,6 +134,8 @@ void editor_inspector_pane_build(EDITOR* editor) {
 void editor_inspector_popups_build(EDITOR* editor) {
     const PANEL_INSPECTOR_CONFIG config = inspector_config(editor);
     panel_inspector_popups_build(&editor->edit, &editor->inspector_panel, &config);
+    if (editor->inspector_panel.color_open) editor->materials.is_color_open = false;  // one color window is enough
+    editor_material_popups_build(editor);
 }
 //END Inspector
 #endif  // YUI_YWMAA

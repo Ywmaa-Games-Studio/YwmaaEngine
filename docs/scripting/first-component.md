@@ -75,6 +75,7 @@ Press the **?** next to SPINNER in the Inspector. The Help pane shows a page abo
 - **The struct** is plain data. It can't have pointers that the scene's file should keep.
 - **`YPROPERTY_STRUCT`** lists the fields that the editor and files should know. A field that isn't in the list is only for your code. There is a line for every kind of value, such as `YPROPERTY_BOOL`, `YPROPERTY_VEC3` and `YPROPERTY_COLOR`: see [Properties](reference/properties.md).
 - **`YPROP_ALL`** means that the field is saved, shown in the Inspector and sent to other players.
+- **`YPROP_ALL | YPROP_WAY`**, for a `YPROPERTY_VEC3`, gives the field a handle in the Viewport that can be dragged: how far something goes from where the entity is. With `YPROP_POINT` it is a place, counted from the entity.
 - **`.min` and `.max`** are the limits in the Inspector.
 - **`.tooltip` and `.description`** are what people read in the editor. With `YHELP` around them they can be left out of a small game: add `"-DYHELP_TEXTS_OFF"` to the flags in `build.zig`.
 - **`COMPONENT_ID`** is the component's number. The engine's components have theirs in `game->tree`, such as `game->tree->transform`.

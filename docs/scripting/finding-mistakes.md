@@ -90,11 +90,11 @@ A game can choose it from its own menu, move it to another corner, or keep F3 fo
 
 ## The code doesn't build
 
-The first line with `error:` counts. The others are often only because of it. It begins with the file and the line: `src/my_game.c:12:5: error: ...`
+The first line with `error:` counts. The others are often only because of it. It begins with the file and the line: `src/my_game.c:12:5: error: ...` A double-click on it opens your text editor there.
 
 | Message | What to do |
 |---|---|
-| `'core/game_lib.h' file not found` | The engine's folder in `build.zig` is wrong |
+| `'core/game_lib.h' file not found` | The engine isn't where `.ywmaa/engine.txt` says. Open the project in the editor again: it writes the file. If the Console says that it doesn't find the engine, write its folder into the file |
 | `There is no Zig, or the project has no build.zig.` | `build.zig` has to be next to `project.yproj`. Or the editor doesn't find Zig: write `zig = "/folder/zig"` under `[editor]` in `.ywmaa/local.cfg` |
 | `use of undeclared identifier` or `call to undeclared function` | A typing mistake, or an `#include` is missing. The [reference](reference/README.md) says which one for each function |
 | Something in `build.zig` itself | Look at the version: `zig version` has to say 0.17 |

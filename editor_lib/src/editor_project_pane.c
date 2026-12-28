@@ -41,11 +41,20 @@ static void scene_build(EDITOR* editor) {
     const u32 count = editor->scenes.paths ? (u32)darray_length(editor->scenes.paths) : 0;
     i32 chosen = -1;
     for (u32 i = 0; i < count; ++i) if (asset_id_equal(editor->scenes.ids[i], editor->project.entry_scene)) chosen = (i32)i;
-    if (ui_combo("##scene", &chosen, (const char* const*)editor->scenes.paths, count) && chosen >= 0 && chosen < (i32)count) {
+    const char** names = ui_frame_allocate(sizeof(const char*) * (count + 1) * 2);
+    char(*texts)[2][VFS_PATH_MAX] = ui_frame_allocate(sizeof(*texts) * (count + 1));
+    if (!names || !texts) return;
+    for (u32 i = 0; i < count; ++i) {
+        edit_asset_name(editor->scenes.paths[i], texts[i][0], texts[i][1]);
+        names[i] = texts[i][0];
+        names[count + 1 + i] = texts[i][1];
+    }
+    if (ui_combo_details("##scene", &chosen, names, names + count + 1, count) && chosen >= 0 && chosen < (i32)count) {
         editor->project.entry_scene = editor->scenes.ids[chosen];
         string_ncopy(editor->project.entry_scene_path, editor->scenes.paths[chosen], sizeof(editor->project.entry_scene_path) - 1);
     }
     ui_accessible_name("Entry scene");
+    if (chosen >= 0) ui_tooltip(editor->scenes.paths[chosen]);
 }
 //END Scenes
 
@@ -56,6 +65,19 @@ static void name_build(const char* name, const char* help) {
 
 static void library_build(EDITOR* editor, b8 is_narrow) {
     EDITOR_GAME_LIB* lib = &editor->game_lib;
+    if (!editor_code_exists(&editor->project)) {
+        if (!is_narrow) name_build("", 0);
+        UI_BOX* row = ui_row_begin("code_add");
+        row->size[UI_AXIS_X] = UI_GROW(1);
+        row->layout.wrap = 1;
+        if (ui_button(UI_ICON_FILE_PLUS " Add C Code")) editor_code_add(editor, EDITOR_CODE_C);
+        ui_tooltip("Writes build.zig and src/ with a first file, and builds them");
+        if (ui_button(UI_ICON_FILE_PLUS " Add Zig Code")) editor_code_add(editor, EDITOR_CODE_ZIG);
+        ui_tooltip("Writes build.zig and src/ with a first file, and builds them");
+        ui_row_end();
+        if (!lib->name[0]) return;
+        if (!is_narrow) name_build("", 0);
+    }
     if (!lib->name[0] && !lib->can_build) return;
     if (!is_narrow) name_build("", 0);
     UI_BOX* column = ui_column_begin("library_state");

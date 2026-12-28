@@ -3,6 +3,7 @@
 #ifdef YUI_YWMAA
 #include "editor_theme.h"
 #include "edit_context.h"
+#include "editor_text_editor.h"
 
 #include <core/console.h>
 #include <core/engine.h>
@@ -135,7 +136,8 @@ static Color level_color(E_LOG_LEVEL level, const UI_THEME* theme) {
     return level == LOG_LEVEL_INFO ? theme->text : theme->text_muted;
 }
 
-void editor_console_build(EDITOR_CONSOLE* console) {
+const char* editor_console_build(EDITOR_CONSOLE* console, b8 can_open) {
+    const char* opened = 0;
     UI_BOX* column = ui_column_begin("console");
     column->size[UI_AXIS_X] = column->size[UI_AXIS_Y] = UI_GROW(1);
 
@@ -184,17 +186,41 @@ void editor_console_build(EDITOR_CONSOLE* console) {
     for (u32 i = range.first; i < range.last; ++i) {
         const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + console->shown[i]) % EDITOR_CONSOLE_LINES];
         ui_push_id_u64(i);
+        char path[VFS_PATH_MAX];
+        u32 number;
+        const b8 is_place = can_open && editor_text_place_find(line->text, path, &number);
+        UI_BOX* row = is_place ? ui_box_begin("##line", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE) : 0;
+        if (row) {
+            row->size[UI_AXIS_X] = UI_GROW(1);
+            row->size[UI_AXIS_Y] = UI_FIXED(height);
+        }
         UI_BOX* label = ui_label(line->text);
         label->size[UI_AXIS_X] = UI_GROW(1);
         label->size[UI_AXIS_Y] = UI_FIXED(height);
         label->style.text_max_lines = 1;
         label->style.text_color = level_color(line->level, theme);
-        ui_tooltip(line->text);
+        if (is_place) ui_box_end();
+        if (row) {
+            const UI_SIGNAL signal = ui_box_signal(row);
+            if (signal.hovered) row->style.background = theme->button_hot;
+            if (signal.double_clicked) opened = line->text;
+            char tip[640];
+            snprintf(tip, sizeof(tip), "%.540s\nDouble-click: open it in the text editor", line->text);
+            ui_last_box_set(row);
+            ui_tooltip(tip);
+            if (ui_context_menu_begin("##line_menu", row)) {
+                if (ui_menu_item_ex("Open in Text Editor", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_EXTERNAL_LINK})) opened = line->text;
+                ui_menu_end();
+            }
+        } else {
+            ui_tooltip(line->text);
+        }
         ui_pop_id();
     }
     ui_vlist_end();
 
     command_line_build(console);
     ui_column_end();
+    return opened;
 }
 #endif  // YUI_YWMAA

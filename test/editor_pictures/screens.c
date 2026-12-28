@@ -185,6 +185,76 @@ static void events_use(u32 now, UI_INPUT* input) {
 
 static void add_component_use(u32 now, UI_INPUT* input) { painter_click(input, now, 5, UI_ICON_PLUS " Add Component"); }
 
+static void material_change(const char* path) {
+    ASSET_INFO info;
+    if (!asset_registry_find(resource_system_registry(), path, "", &info)) return;
+    editor_material_numbers_set(editor, info.id, "albedo", (f32[4]){0.85f, 0.2f, 0.15f, 1.0f}, 4, "Color");
+    editor_material_numbers_set(editor, info.id, "roughness", (f32[1]){0.35f}, 1, "Roughness");
+    editor_material_text_set(editor, info.id, "light", "toon", "Look");
+}
+static void material_begin(void) {
+    panel_asset_browser_show(editor, "res://materials/red.y_material");
+    panes_show(EDITOR_PANE_INSPECTOR, EDITOR_PANE_INSPECTOR, 0.0f);
+    material_change("res://materials/red.y_material");
+}
+static void material_use(u32 now, UI_INPUT* input) { painter_click(input, now, 5, "##swatch"); }
+
+static void material_below_begin(void) {
+    inspector_begin();
+    ASSET_INFO info;
+    if (asset_registry_find(resource_system_registry(), "res://materials/red.y_material", "", &info)) edit_materials_set(&editor->edit, named("Crate"), YNAME_NONE, info.id);
+}
+static void material_below_use(u32 now, UI_INPUT* input) { painter_click(input, now, 5, "Edit red"); }
+
+static void code_begin(void) {
+    char path[VFS_PATH_MAX];
+    static const char* const files[] = {"build.zig", "src/my_game.c", "src/enemies.c"};
+    for (u32 i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", project_folder, files[i]);
+        text_write(path, "\n");
+    }
+    panes_show(EDITOR_PANE_ASSETS, EDITOR_PANE_ASSETS, 0.0f);
+    editor->code_files.is_old = true;
+    panel_asset_browser_folder_open(editor, EDITOR_CODE_ROOT "src");
+    panel_asset_browser_code_changed(editor);
+}
+static void code_end(void) {
+    char path[VFS_PATH_MAX];
+    static const char* const files[] = {"build.zig", "src/my_game.c", "src/enemies.c", "src"};
+    for (u32 i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", project_folder, files[i]);
+        if (filesystem_exists(path)) filesystem_remove(path);
+    }
+}
+
+static void new_project_begin(void) {
+    editor_new_project_open(editor);
+    EDITOR_NEW_PROJECT* wanted = &editor->new_project;
+    snprintf(wanted->name, sizeof(wanted->name), "My Game");
+    snprintf(wanted->folder, sizeof(wanted->folder), ".zig-cache");
+    wanted->has_zig = true;
+}
+
+static void copy_question_begin(void) {
+    EDITOR_COPY_QUESTION* question = &editor->copy_question;
+    question->from = darray_create(char*);
+    question->to = darray_create(char*);
+    question->needs = darray_create(EDITOR_COPY_NEED);
+    char* from = string_duplicate("engine://materials/paving.y_material");
+    char* to = string_duplicate("res://materials/paving.y_material");
+    darray_push(question->from, from);
+    darray_push(question->to, to);
+    static const char* const needs[] = {"paving.png", "paving_NRM.png", "paving_SPEC.png"};
+    for (u32 i = 0; i < sizeof(needs) / sizeof(needs[0]); ++i) {
+        char path[2][64];
+        snprintf(path[0], sizeof(path[0]), "engine://textures/%s", needs[i]);
+        snprintf(path[1], sizeof(path[1]), "res://materials/%s", needs[i]);
+        const EDITOR_COPY_NEED need = {.path = string_duplicate(path[0]), .to = string_duplicate(path[1]), .user_path = string_duplicate(from), .is_chosen = i != 1};
+        darray_push(question->needs, need);
+    }
+    question->is_asking = true;
+}
+
 static void grid_begin(void) {
     panes_show(EDITOR_PANE_ASSETS, EDITOR_PANE_ASSETS, 0.0f);
     editor->asset_browser.is_grid = true;
@@ -372,6 +442,12 @@ static const SCREEN screens[] = {
     {"model-touch", 1280, 1100, TOUCH, model_begin},
     {"events-compact", 420, 640, COMPACT, events_begin, events_use},
     {"events-touch", 560, 1000, TOUCH, events_begin, events_use},
+    {"material-compact", 400, 960, COMPACT, material_begin},
+    {"material-touch", 520, 1500, TOUCH, material_begin},
+    {"material-color-compact", 760, 640, COMPACT, material_begin, material_use},
+    {"material-below-compact", 400, 960, COMPACT, material_below_begin, material_below_use},
+    {"code-compact", 700, 260, COMPACT, code_begin},
+    {"code-touch", 1000, 460, TOUCH, code_begin},
     {"grid-compact", 700, 300, COMPACT, grid_begin},
     {"grid-touch", 1000, 460, TOUCH, grid_begin},
     {"search-compact", 700, 260, COMPACT, search_begin},
@@ -389,6 +465,10 @@ static const SCREEN screens[] = {
     {"menu-density-touch", 900, 860, TOUCH, 0, density_menu_use},
     {"menu-edit-compact", 560, 400, COMPACT, scene_begin, edit_menu_use},
     {"menu-row-touch", 1000, 900, TOUCH, 0, row_menu_use},
+    {"question-new-project-compact", 800, 460, COMPACT, new_project_begin},
+    {"question-new-project-touch", 900, 640, TOUCH, new_project_begin},
+    {"question-copy-compact", 800, 460, COMPACT, copy_question_begin},
+    {"question-copy-touch", 900, 640, TOUCH, copy_question_begin},
     {"question-delete-compact", 800, 420, COMPACT, delete_begin},
     {"question-delete-touch", 900, 560, TOUCH, delete_begin},
     {"question-twins-compact", 960, 560, COMPACT, grid_begin, twins_use},
@@ -547,6 +627,7 @@ static void editor_end(void) {
     if (editor->has_project) editor->project = editor->project_saved;
     editor_destroy(editor);
     editor = 0;
+    code_end();
     work_wait();
 }
 

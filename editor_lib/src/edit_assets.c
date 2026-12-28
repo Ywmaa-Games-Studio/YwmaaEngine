@@ -5,6 +5,7 @@
 #include "editor_theme.h"
 
 #include <core/yname.h>
+#include <core/ystring.h>
 #include <data_structures/darray.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
@@ -18,9 +19,23 @@
 #define MATERIAL_KEY "mat:"
 #define CLIP_KEY "anim:"
 
+static void choices_clear(ASSET_CHOICES* choices) {
+    for (u32 i = 0; i < darray_length(choices->names); ++i) {
+        string_free(choices->names[i]);
+        string_free(choices->folders[i]);
+    }
+    darray_clear(choices->names);
+    darray_clear(choices->folders);
+    darray_clear(choices->paths);
+    darray_clear(choices->ids);
+}
+
 void edit_assets_destroy(EDIT_ASSETS* assets) {
     for (u32 i = 0; assets->choices && i < darray_length(assets->choices); ++i) {
+        choices_clear(&assets->choices[i]);
         darray_destroy(assets->choices[i].names);
+        darray_destroy(assets->choices[i].folders);
+        darray_destroy(assets->choices[i].paths);
         darray_destroy(assets->choices[i].ids);
     }
     if (assets->choices) darray_destroy(assets->choices);
@@ -29,7 +44,30 @@ void edit_assets_destroy(EDIT_ASSETS* assets) {
     *assets = (EDIT_ASSETS){0};
 }
 
+void edit_asset_name(const char* path, char out_name[VFS_PATH_MAX], char out_folder[VFS_PATH_MAX]) {
+    const char* start = strstr(path, "://");
+    start = start ? start + 3 : path;
+    const char* name = strrchr(start, '/');
+    name = name ? name + 1 : start;
+    snprintf(out_name, VFS_PATH_MAX, "%s", name);
+    // What the engine's own kinds are, the field says already. "fox.glb" and "fox.obj" are two models.
+    char* ending = strstr(out_name, ".y_");
+    if (ending && ending != out_name) *ending = 0;
+    const i32 length = name > start ? (i32)(name - start - 1) : 0;
+    const b8 is_engine = strncmp(path, "engine://", 9) == 0;
+    snprintf(out_folder, VFS_PATH_MAX, "%s%s%.*s", is_engine ? "Engine" : "", is_engine && length ? "/" : "", length, start);
+}
+
 //START Field
+static void choice_add(ASSET_CHOICES* choices, const char* name, const char* folder, const char* path, ASSET_ID id) {
+    char* kept_name = string_duplicate(name);
+    char* kept_folder = string_duplicate(folder);
+    darray_push(choices->names, kept_name);
+    darray_push(choices->folders, kept_folder);
+    darray_push(choices->paths, path);
+    darray_push(choices->ids, id);
+}
+
 static const ASSET_CHOICES* choices_get(EDIT_ASSETS* assets, const ASSET_SLOT* slot) {
     ASSET_REGISTRY* registry = resource_system_registry();
     const u64 revision = registry ? asset_registry_revision_get(registry) : 0;
@@ -41,30 +79,23 @@ static const ASSET_CHOICES* choices_get(EDIT_ASSETS* assets, const ASSET_SLOT* s
     }
     if (found && found->revision == revision) return found;
     if (!found) {
-        ASSET_CHOICES choices = {.type = slot->type, .has_box = slot->has_box, .none = slot->none, .names = darray_create(const char*), .ids = darray_create(ASSET_ID)};
+        ASSET_CHOICES choices = {.type = slot->type, .has_box = slot->has_box, .none = slot->none, .names = darray_create(char*), .folders = darray_create(char*), .paths = darray_create(const char*), .ids = darray_create(ASSET_ID)};
         darray_push(assets->choices, choices);
         found = &assets->choices[darray_length(assets->choices) - 1];
     }
     // The registry's texts stay as long as its revision does.
     found->revision = revision;
-    darray_clear(found->names);
-    darray_clear(found->ids);
-    ASSET_ID id = ASSET_ID_NONE;
-    darray_push(found->names, slot->none);
-    darray_push(found->ids, id);
-    if (slot->has_box) {
-        const char* name = "(Builtin Box)";
-        id = SCENE_BOX_MESH;
-        darray_push(found->names, name);
-        darray_push(found->ids, id);
-    }
+    choices_clear(found);
+    choice_add(found, slot->none, "", 0, ASSET_ID_NONE);
+    if (slot->has_box) choice_add(found, "(Builtin Box)", "", 0, SCENE_BOX_MESH);
     const u32 count = registry ? asset_registry_count(registry) : 0;
     for (u32 i = 0; i < count; ++i) {
         ASSET_INFO info;
         // Files, not what is in them.
         if (!asset_registry_at(registry, i, &info) || info.key[0] || (slot->type != ASSET_TYPE_NONE && info.type != slot->type)) continue;
-        darray_push(found->names, info.path);
-        darray_push(found->ids, info.id);
+        char name[VFS_PATH_MAX], folder[VFS_PATH_MAX];
+        edit_asset_name(info.path, name, folder);
+        choice_add(found, name, folder, info.path, info.id);
     }
     return found;
 }
@@ -81,7 +112,7 @@ b8 edit_asset_field_build(EDIT_CONTEXT* context, const ASSET_SLOT* slot, ASSET_I
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.gap = editor_sizes()->gap_small;
     row->layout.cross_align = UI_ALIGN_CENTER;
-    if (ui_combo("##asset", &selected, choices->names, count) && selected >= 0 && selected < (i32)count) {
+    if (ui_combo_details("##asset", &selected, (const char* const*)choices->names, (const char* const*)choices->folders, count) && selected >= 0 && selected < (i32)count) {
         *id = choices->ids[selected];
         is_changed = true;
     }
@@ -95,11 +126,13 @@ b8 edit_asset_field_build(EDIT_CONTEXT* context, const ASSET_SLOT* slot, ASSET_I
             box->style.border_color = theme->accent;
             box->style.border_width = 1.5f;
             ui_tooltip("The asset that was here is missing.");
+        } else if (selected >= 0 && choices->paths[selected]) {
+            ui_tooltip(choices->paths[selected]);
         }
         if (context->host.asset_drop && context->host.asset_drop(context, box, slot, id, context->host.user)) is_changed = !slot->is_readonly;
     }
     if (edit_host_can(context, EDIT_REQUEST_ASSET_SHOW) && selected >= 0 && asset_id_is_valid(choices->ids[selected]) && !asset_id_equal(choices->ids[selected], SCENE_BOX_MESH)) {
-        if (editor_icon_button("##slot_show", UI_ICON_SEARCH, "Show it in the Asset Browser")) edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_ASSET_SHOW, .path = choices->names[selected]});
+        if (editor_icon_button("##slot_show", UI_ICON_SEARCH, "Show it in the Asset Browser")) edit_host_request(context, (EDIT_REQUEST){.kind = EDIT_REQUEST_ASSET_SHOW, .path = choices->paths[selected]});
     }
     ui_row_end();
     return is_changed && !slot->is_readonly;

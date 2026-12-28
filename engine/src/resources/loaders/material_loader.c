@@ -3,6 +3,7 @@
 #include "assets/asset_registry.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/ymutex.h"
 #include "core/ystring.h"
 #include "core/ytext.h"
 #include "resources/resource_types.h"
@@ -308,6 +309,50 @@ b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
 }
 //END ytext files
 
+//START Texts in place of files
+typedef struct FILE_TEXT {
+    char* path;
+    char* text;
+    struct FILE_TEXT* next;
+} FILE_TEXT;
+
+// Materials are read on worker threads.
+static FILE_TEXT* file_texts;
+static YMUTEX file_texts_mutex;
+
+void material_file_text_set(const char* path, const char* text) {
+    if (!file_texts_mutex.internal_data && (!text || !ymutex_create(&file_texts_mutex))) return;
+    ymutex_lock(&file_texts_mutex);
+    FILE_TEXT** link = &file_texts;
+    while (*link && strcmp((*link)->path, path) != 0) link = &(*link)->next;
+    FILE_TEXT* found = *link;
+    if (found) string_free(found->text);
+    if (found && text) {
+        found->text = string_duplicate(text);
+    } else if (found) {
+        *link = found->next;
+        string_free(found->path);
+        yfree(found);
+    } else if (text) {
+        *link = yallocate_aligned(sizeof(FILE_TEXT), 8, MEMORY_TAG_RESOURCE);
+        **link = (FILE_TEXT){.path = string_duplicate(path), .text = string_duplicate(text)};
+    }
+    ymutex_unlock(&file_texts_mutex);
+}
+
+// To be freed with yfree(). 0 if the file counts.
+static char* file_text_get(const char* path, u64* out_size) {
+    if (!file_texts_mutex.internal_data) return 0;
+    ymutex_lock(&file_texts_mutex);
+    const FILE_TEXT* found = file_texts;
+    while (found && strcmp(found->path, path) != 0) found = found->next;
+    char* text = found ? string_duplicate(found->text) : 0;
+    if (text) *out_size = strlen(text);
+    ymutex_unlock(&file_texts_mutex);
+    return text;
+}
+//END Texts in place of files
+
 static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
@@ -325,7 +370,8 @@ static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* pa
     char path[VFS_PATH_MAX];
     if (!resource_path_find(self, name, ".y_material", path)) return false;
     u64 size = 0;
-    char* bytes = filesystem_read_file(path, &size);
+    char* bytes = file_text_get(path, &size);
+    if (!bytes) bytes = filesystem_read_file(path, &size);
     if (!bytes) return false;
 
     // TODO: Should be using an allocator here.

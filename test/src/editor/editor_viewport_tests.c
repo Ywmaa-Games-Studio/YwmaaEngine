@@ -122,6 +122,73 @@ static u8 editor_view_there_and_back(void) {
     return true;
 }
 
+typedef struct PATROL {
+    Vector3 way;
+    f32 speed;
+    YLIST(Vector3, 4) stops;
+    Vector3 not_a_place;
+} PATROL;
+YPROPERTY_STRUCT(PATROL, ((PATROL){.way = {{{0.0f, 1.5f, 0.0f}}}, .stops = {.count = 2, .items = {{{{2.0f, 0.0f, 0.0f}}}, {{{2.0f, 0.0f, 1.0f}}}}}}),
+    YPROPERTY_VEC3(PATROL, way, YPROP_ALL | YPROP_WAY),
+    YPROPERTY_F32(PATROL, speed, YPROP_ALL),
+    YPROPERTY_LIST(PATROL, stops, YPROPERTY_VEC3(PATROL, stops.items[0], 0), YPROP_ALL | YPROP_POINT),
+    YPROPERTY_VEC3(PATROL, not_a_place, YPROP_ALL));
+
+static u8 editor_points_are_dragged(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    EDITOR* editor = &host.editor;
+    const COMPONENT_ID type = yworld_component_register(host.tree->world, &COMPONENT_DESC_OF(PATROL, .properties = YSTRUCT_OF(PATROL)));
+    expect_to_be_true(yworld_add(host.tree->world, host.child, type, 0) != 0);
+    EDITOR_POINT points[EDITOR_POINTS_MAX];
+    expect_should_be(0, editor_points_find(editor, points));
+    edit_selection_set(&editor->edit, host.child);
+    expect_should_be(3, editor_points_find(editor, points));
+    // The parent is twice as large and turned: along its X is along the world's -Z. A way starts at the entity.
+    const Vector3 home = world_position(&host, host.child);
+    expect_to_be_true(Vector3_compare(points[0].world, Vector3_add(home, (Vector3){{{0.0f, 3.0f, 0.0f}}}), 0.001f));
+    expect_to_be_true(Vector3_compare(points[1].world, Vector3_add(home, (Vector3){{{0.0f, 0.0f, -4.0f}}}), 0.001f));
+    expect_to_be_true(!points[1].is_next && points[2].is_next);
+
+    // One press takes it and drags it, also with another tool. The entity stays.
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    gizmo->tool = EDITOR_TOOL_ROTATE;
+    const Vector2 start = seen(&host, points[2].world);
+    expect_to_be_true(update(&host, start, false, false, false) && gizmo->hovered_point.component == type);
+    expect_to_be_true(update(&host, start, true, true, false) && editor_gizmo_is_dragging(gizmo));
+    update(&host, (Vector2){{{start.x + 40.0f, start.y}}}, true, false, false);
+    update(&host, (Vector2){{{start.x + 40.0f, start.y}}}, false, false, false);
+    const PATROL* patrol = yworld_get(host.tree->world, host.child, type);
+    expect_to_be_true(!editor_gizmo_is_dragging(gizmo) && !Vector3_compare(patrol->stops.items[1], (Vector3){{{2.0f, 0.0f, 1.0f}}}, 0.01f));
+    expect_to_be_true(patrol->stops.count == 2 && patrol->stops.items[0].x == 2.0f && Vector3_compare(world_position(&host, host.child), home, 0.0001f));
+    EDITOR_POINT now;
+    expect_to_be_true(editor_point_get(editor, &gizmo->point, &now));
+    expect_to_be_true(yabs(seen(&host, now.world).x - start.x - 40.0f) < 0.5f && yabs(seen(&host, now.world).y - start.y) < 0.5f);
+    expect_to_be_true(strcmp(yundo_undo_label(editor->edit.journal), "Move Point") == 0 && yundo_undo(editor->edit.journal));
+    patrol = yworld_get(host.tree->world, host.child, type);
+    expect_to_be_true(patrol->stops.items[1].z == 1.0f);
+
+    // Now it has the arrows: straight up in the world.
+    editor_point_get(editor, &gizmo->point, &now);
+    const Vector3 up = Vector3_up(), from = on_handle(&host, now.world, up);
+    expect_to_be_true(update(&host, seen(&host, from), false, false, false) && gizmo->hovered == GIZMO_HANDLE_Y);
+    update(&host, seen(&host, from), true, true, false);
+    update(&host, seen(&host, Vector3_add(from, up)), true, false, false);
+    update(&host, seen(&host, Vector3_add(from, up)), false, false, false);
+    patrol = yworld_get(host.tree->world, host.child, type);
+    expect_to_be_true(Vector3_compare(patrol->stops.items[1], (Vector3){{{2.0f, 0.5f, 1.0f}}}, 0.01f));
+    // Clicking the entity's own place, or choosing another entity, gives it back.
+    expect_to_be_true(update(&host, seen(&host, home), false, false, false) && gizmo->is_home_hovered);
+    update(&host, seen(&host, home), true, true, false);
+    update(&host, seen(&host, home), false, false, false);
+    expect_to_be_false(editor_point_get(editor, &gizmo->point, &now) || editor_gizmo_is_dragging(gizmo));
+    gizmo->point = points[0].id;
+    edit_selection_set(&editor->edit, host.other);
+    expect_to_be_false(editor_point_get(editor, &gizmo->point, &now));
+    host_end(&host);
+    return true;
+}
+
 static u8 editor_gizmo_moves_and_undoes(void) {
     VIEW_HOST host;
     expect_to_be_true(host_begin(&host));
@@ -533,6 +600,7 @@ static u8 collider_lines_show_what_collides(void) {
 void editor_viewport_register_tests(void) {
     test_manager_register_test(editor_view_there_and_back, "Editor view converts between the world and the picture");
     test_manager_register_test(editor_gizmo_moves_and_undoes, "Editor gizmo moves below a turned parent, one undo step for a drag");
+    test_manager_register_test(editor_points_are_dragged, "Editor: points and ways of components have handles");
     test_manager_register_test(editor_gizmo_cancels_and_snaps, "Editor gizmo snaps, and Escape takes a drag back");
     test_manager_register_test(editor_gizmo_rotates_and_scales, "Editor gizmo rotates and scales");
     test_manager_register_test(editor_gizmo_quick_moves, "Editor quick actions move along the screen, an axis or a plane, and by a number");

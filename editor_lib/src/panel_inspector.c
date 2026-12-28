@@ -350,21 +350,6 @@ static E_SCENE_OVERRIDE overrides_find(const PANE* pane, COMPONENT_ID comp_id, c
     return found;
 }
 
-static void drag_begin(EDIT_CONTEXT* context, UI_ID box, const char* label) {
-    if (context->drag_box != box) edit_drag_end(context);
-    yundo_group_begin(context->journal, label);
-    context->drag_box = box;
-}
-
-static b8 begin_or_continue_edit(EDIT_CONTEXT* context, const UI_BOX* box, const char* label) {
-    if (!box) return false;
-    if (ui_box_signal(box).edit_started) drag_begin(context, box->id, label);
-    return context->drag_box == box->id && yundo_is_in_group(context->journal);
-}
-
-static void end_edit_if_committed(EDIT_CONTEXT* context, const UI_BOX* box) {
-    if (box && context->drag_box == box->id && ui_box_signal(box).edit_committed) edit_drag_end(context);
-}
 //END Property read/write helpers
 
 //START Text field commit helper (STRING / YNAME / I64 / U64)
@@ -551,9 +536,9 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                b8 in_group = edit_drag_continue(pane->context, box, label);
                 if (changed) apply_subvalue(pane, path, prop, &val, sizeof(i32), label, in_group);
-                end_edit_if_committed(pane->context, box);
+                edit_drag_commit(pane->context, box);
             }
         } break;
 
@@ -568,12 +553,12 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                b8 in_group = edit_drag_continue(pane->context, box, label);
                 if (changed) {
                     u32 out = val < 0 ? 0u : (u32)val;
                     apply_subvalue(pane, path, prop, &out, sizeof(u32), label, in_group);
                 }
-                end_edit_if_committed(pane->context, box);
+                edit_drag_commit(pane->context, box);
             }
         } break;
 
@@ -599,9 +584,9 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                b8 in_group = edit_drag_continue(pane->context, box, label);
                 if (changed) apply_subvalue(pane, path, prop, &val, sizeof(f32), label, in_group);
-                end_edit_if_committed(pane->context, box);
+                edit_drag_commit(pane->context, box);
             }
         } break;
 
@@ -615,12 +600,12 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             ui_accessible_name(label);
             if (is_mixed) ui_label("—")->style.text_color = theme->text_muted;
             if (!readonly && box) {
-                b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                b8 in_group = edit_drag_continue(pane->context, box, label);
                 if (changed) {
                     f64 out = (f64)val;
                     apply_subvalue(pane, path, prop, &out, sizeof(f64), label, in_group);
                 }
-                end_edit_if_committed(pane->context, box);
+                edit_drag_commit(pane->context, box);
             }
         } break;
 
@@ -653,9 +638,9 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
-                    b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                    b8 in_group = edit_drag_continue(pane->context, box, label);
                     if (changed) apply_vec_axis(pane, path, a, v, label, in_group);
-                    end_edit_if_committed(pane->context, box);
+                    edit_drag_commit(pane->context, box);
                 }
                 ui_pop_id();
             }
@@ -691,7 +676,7 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
-                    b8 in_group = begin_or_continue_edit(pane->context, box, label);
+                    b8 in_group = edit_drag_continue(pane->context, box, label);
                     if (changed) {
                         deg.elements[a] = v;
                         state->euler_deg = deg;
@@ -700,7 +685,7 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                         apply_subvalue(pane, path, prop, &out_q, sizeof(Quaternion), label, in_group);
                         any_changed = true;
                     }
-                    end_edit_if_committed(pane->context, box);
+                    edit_drag_commit(pane->context, box);
                 }
                 ui_pop_id();
             }
@@ -715,27 +700,16 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             UI_BOX* row = ui_row_begin("##color_row");
             row->size[UI_AXIS_X] = UI_GROW(1);
             row->layout.cross_align = UI_ALIGN_CENTER;
-            UI_BOX* swatch = ui_box_make("##swatch", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
-            if (swatch) {
-                UI_SIGNAL sig = ui_box_signal(swatch);
-                swatch->role = UI_ROLE_BUTTON;
-                swatch->aria_label = label;
-                swatch->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->control_height * 1.75f);
-                swatch->size[UI_AXIS_Y] = UI_FIXED(editor_sizes()->control_height);
-                swatch->style.background = col;
-                swatch->style.border_color = sig.hovered ? theme->accent : theme->input_border;
-                swatch->style.border_width = sig.hovered ? 2.0f : 1.0f;
-                swatch->style.corner_radius = theme->corner_radius;
-                if (!readonly && sig.clicked) {
-                    state->color_open = true;
-                    state->color_comp = path->comp_id;
-                    state->color_top_prop = path->top_prop_name;
-                    state->color_sub_offset = path->rel_offset;
-                    state->color_current = col;
-                    string_ncopy(state->color_title, label, sizeof(state->color_title) - 1u);
-                    state->color_title[sizeof(state->color_title) - 1u] = 0;
-                    ui_color_picker_init(&state->color_picker, col);
-                }
+            if (editor_swatch("##swatch", label, col) && !readonly) {
+                if (!state->color_open) editor_color_window_place(&state->color_pos);
+                state->color_open = true;
+                state->color_comp = path->comp_id;
+                state->color_top_prop = path->top_prop_name;
+                state->color_sub_offset = path->rel_offset;
+                state->color_current = col;
+                string_ncopy(state->color_title, label, sizeof(state->color_title) - 1u);
+                state->color_title[sizeof(state->color_title) - 1u] = 0;
+                ui_color_picker_init(&state->color_picker, col);
             }
             ui_label(is_mixed ? "—" : hex)->style.text_color = theme->text_muted;
             ui_row_end();
@@ -905,11 +879,16 @@ b8 panel_inspector_field_set(const INSPECTOR_FIELD* field, const void* value) {
     const char* label = prop_label(field->property);
     // While something is dragged, all of it is one step.
     const UI_ID dragged = ui_context_get_current()->editing_id;
-    if (dragged != UI_ID_NONE && context->drag_box != dragged) drag_begin(context, dragged, label);
+    if (dragged != UI_ID_NONE && context->drag_box != dragged) edit_drag_begin(context, dragged, label);
     const b8 in_group = dragged != UI_ID_NONE && yundo_is_in_group(context->journal);
     apply_subvalue(pane, field->edit->path, field->property, value, field->property->size, label, in_group);
     pane->state->euler_valid = false;
     return true;
+}
+
+static void material_below_build(const PANE* pane, u64 key, ASSET_ID material) {
+    const EDIT_HOST* host = &pane->context->host;
+    if (host->material_below_build && !pane->config->is_readonly && asset_id_is_valid(material)) host->material_below_build(pane->context, key, material, host->user);
 }
 
 static void draw_property_recursive(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset) {
@@ -1109,6 +1088,9 @@ static void draw_property_recursive(const PANE* pane, const PROP_PATH* path, con
     }
     ui_row_end();
     if (is_above) ui_column_end();
+    if (prop->type == YPROPERTY_TYPE_ASSET_ID && prop->asset_type == ASSET_TYPE_MATERIAL && !is_mixed) {
+        material_below_build(pane, hash_combine_u64((u64)path->comp_id, hash_combine_u64((u64)path->top_prop_name, path->rel_offset)), *(const ASSET_ID*)first_val);
+    }
 }
 //END Type editors
 
@@ -1159,6 +1141,7 @@ static void material_row_build(const PANE* pane, yname slot, const char* name, b
         yundo_group_end(pane->context->journal);
     }
     ui_row_end();
+    if (!is_mixed) material_below_build(pane, slot, material);
     ui_pop_id();
 }
 
@@ -1345,6 +1328,11 @@ static void inspector_build(const PANE* pane) {
         card->style.corner_radius = theme->corner_radius;
 
         b8* open = fold_open_ptr(state, hash_combine_u64(0xC0000000ULL, cid), true);
+        if (state->added == cid) {
+            *open = true;
+            ui_scroll_into_view(card->id);
+            state->added = COMPONENT_ID_INVALID;
+        }
         UI_BOX* hdr = ui_row_begin("##comp_hdr");
         hdr->size[UI_AXIS_X] = UI_GROW(1);
         hdr->layout.cross_align = UI_ALIGN_CENTER;
@@ -1501,6 +1489,8 @@ static void inspector_build(const PANE* pane) {
                 scene_undo_component_add(context->undo, e, pending_add, 0);
             }
         }
+        state->added = pending_add;
+        ui_redraw_after(0.0f);
         yundo_group_end(context->journal);
     }
 
@@ -1518,16 +1508,12 @@ void panel_inspector_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, 
     if (config->key) ui_pop_id();
 }
 
-// Ends the group of a slider or of the color window when nothing drags it anymore.
-static void drag_end_if_over(EDIT_CONTEXT* context) {
-    if (context->drag_box && !ui_edit_is_active((UI_ID)context->drag_box)) edit_drag_end(context);
-}
-
 static void popups_build(const PANE* pane) {
     EDIT_CONTEXT* context = pane->context;
     PANEL_INSPECTOR_STATE* state = pane->state;
-    if (!state->color_open || !context->tree || !context->undo || !context->journal || context->selection.count == 0u) {
-        drag_end_if_over(context);
+    // A question isn't covered by it.
+    if (!state->color_open || ui_modal_is_active() || !context->tree || !context->undo || !context->journal || context->selection.count == 0u) {
+        edit_drag_end_if_over(context);
         return;
     }
 
@@ -1557,7 +1543,7 @@ static void popups_build(const PANE* pane) {
     const UI_ID edit_after = ctx ? ctx->editing_id : UI_ID_NONE;
 
     if (edit_after != UI_ID_NONE && edit_after != edit_before && !context->drag_box) {
-        drag_begin(context, edit_after, state->color_title);
+        edit_drag_begin(context, edit_after, state->color_title);
         state->color_box = edit_after;
     }
 
@@ -1574,7 +1560,7 @@ static void popups_build(const PANE* pane) {
         apply_subvalue(pane, &path, &dummy, &state->color_current, sizeof(Color), state->color_title, in_group);
     }
 
-    drag_end_if_over(context);
+    edit_drag_end_if_over(context);
 }
 
 void panel_inspector_popups_build(EDIT_CONTEXT* context, PANEL_INSPECTOR_STATE* state, const PANEL_INSPECTOR_CONFIG* config) {

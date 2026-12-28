@@ -180,6 +180,10 @@ b8 editor_scene_is_unsaved(const EDITOR* editor) {
     return editor->scene_io.is_touched || !yundo_is_saved(editor->edit.journal);
 }
 
+b8 editor_is_unsaved(const EDITOR* editor) {
+    return editor_scene_is_unsaved(editor) || (!editor->is_embedded && editor_materials_are_unsaved(editor));
+}
+
 const char* editor_scene_name(const EDITOR* editor) {
     return editor->scene_io.path[0] ? file_name(editor->scene_io.path) : "New Scene";
 }
@@ -285,6 +289,7 @@ static b8 scene_replace(EDITOR* editor, KIND kind, const char* path, const char*
     editor->edit.journal = journal;
     editor->edit.undo = undo;
     editor->edit.root = root;
+    editor_materials_journal_set(editor);
     // Closing the old one asked for an empty view.
     if (editor->viewport.render_scene) render_scene_world_loaded_set(editor->viewport.render_scene);
     scene_tree_update(tree);
@@ -458,7 +463,17 @@ b8 editor_scene_branch_save(EDITOR* editor, ENTITY_HANDLE entity, const char* wa
     }
     ASSET_INFO info;
     if (resource_system_registry() && asset_registry_find(resource_system_registry(), path, "", &info)) scene_file_id_set(tree, entity, info.id);
-    if (!scene_file_save(tree, entity, path, 0)) return editor_error_end(editor, "The entity wasn't saved.");
+    // The scene begins in the middle and straight, and this one says where it stands. Its size belongs to how it looks.
+    TRANSFORM_COMP* transform = yworld_get(tree->world, entity, tree->transform);
+    const TRANSFORM_COMP place = transform ? *transform : (TRANSFORM_COMP){0};
+    if (transform) {
+        transform->position = Vector3_zero();
+        transform->rotation = Quaternion_identity();
+    }
+    const b8 is_saved = scene_file_save(tree, entity, path, 0);
+    transform = yworld_get(tree->world, entity, tree->transform);
+    if (transform) *transform = place;
+    if (!is_saved) return editor_error_end(editor, "The entity wasn't saved.");
     // The other scene stays a file, whatever is undone.
     io->is_touched = true;
     registry_update(editor, path);
@@ -525,6 +540,12 @@ static void request_do(EDITOR* editor) {
 // Saves, or asks for what is missing for that. True when it is done.
 static b8 save_or_ask(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
+    if (!editor_materials_save(editor)) {
+        request_clear(io);
+        return false;
+    }
+    // A new scene that nobody has touched needs no file.
+    if (!editor->edit.is_document || (!io->path[0] && request_goes_on(io->request) && !editor_scene_is_unsaved(editor))) return true;
     if (!io->path[0]) {
         io->waits_for_dialog = editor_dialog_open(editor, EDITOR_DIALOG_SCENE_SAVE);
         if (!io->waits_for_dialog) request_clear(io);
@@ -561,12 +582,13 @@ static void request_update(EDITOR* editor) {
     }
     if (request_loses(io->request)) {
         editor_edits_finish(editor);
-        if (editor_scene_is_unsaved(editor)) io->is_asking = true;
+        if (editor_is_unsaved(editor)) io->is_asking = true;
         else request_do(editor);
     } else if (!editor->edit.is_document) {
+        editor_materials_save(editor);
         request_clear(io);
     } else if (io->request == EDITOR_REQUEST_PLAY && !io->path[0]) {
-        request_do(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
+        if (editor_materials_save(editor)) request_do(editor);  // no other scene can refer to one without a file, so the game wouldn't show it
     } else if (request_goes_on(io->request)) {
         if (save_or_ask(editor)) request_do(editor);
     } else if (io->request == EDITOR_REQUEST_SAVE_AS) {
@@ -641,21 +663,17 @@ static void file_changes_take(EDITOR* editor) {
 //END Files that others change
 
 //START Questions
-static UI_BOX* choices_begin(void) {
-    UI_BOX* row = ui_row_begin("choices");
-    row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.main_align = UI_ALIGN_END;
-    return row;
-}
-
 static void unsaved_build(EDITOR* editor) {
     EDITOR_SCENE_IO* io = &editor->scene_io;
     b8 is_open = true;
     if (!ui_modal_begin_key("##unsaved", "Save the changes?", &is_open)) return;
     char text[VFS_PATH_MAX + 64];
-    snprintf(text, sizeof(text), "'%s' has changes that aren't saved. Without saving they are lost.", editor_scene_name(editor));
+    const char* what = !editor_materials_are_unsaved(editor) ? "'%s' has changes that aren't saved. Without saving they are lost."
+                       : editor_scene_is_unsaved(editor)     ? "'%s' and its materials have changes that aren't saved. Without saving they are lost."
+                                                             : "Materials have changes that aren't saved. Without saving they are lost.";
+    snprintf(text, sizeof(text), what, editor_scene_name(editor));
     ui_paragraph(text);
-    choices_begin();
+    editor_choices_begin();
     const b8 cancels = ui_button("Cancel");
     const b8 loses = ui_button("Don't Save");
     const b8 saves = ui_button(UI_ICON_SAVE " Save");
@@ -666,6 +684,7 @@ static void unsaved_build(EDITOR* editor) {
         io->is_asking = false;
         if (save_or_ask(editor)) request_do(editor);
     } else if (loses) {
+        editor_materials_forget_changes(editor);
         request_do(editor);
     } else if (cancels || !is_open) {
         request_clear(io);
@@ -679,7 +698,7 @@ static void disk_build(EDITOR* editor) {
     char text[VFS_PATH_MAX + 128];
     snprintf(text, sizeof(text), "Another program changed '%s', and it also has changes here that aren't saved. Which ones should stay?", editor_scene_name(editor));
     ui_paragraph(text);
-    choices_begin();
+    editor_choices_begin();
     const b8 loads = ui_button("Load From Disk");
     const b8 keeps = ui_button(io->saves_after_disk ? "Save Mine" : "Keep Mine");
     ui_row_end();

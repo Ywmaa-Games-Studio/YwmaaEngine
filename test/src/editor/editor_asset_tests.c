@@ -132,6 +132,7 @@ static b8 begin(TEST_ASSETS* test) {
     panel_viewport_init(&editor->viewport, 0, 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
+    editor_materials_init(editor);
     panel_asset_browser_init(&editor->asset_browser);
     panel_asset_inspector_init(&editor->asset_inspector);
     ui_dock_init(&editor->dock);
@@ -147,6 +148,7 @@ static void end(TEST_ASSETS* test) {
     EDITOR* editor = test->editor;
     editor_scene_close(editor);
     editor_scene_io_destroy(editor);
+    editor_materials_destroy(editor);
     edit_context_destroy(&editor->edit);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
@@ -173,6 +175,7 @@ static void frame(TEST_ASSETS* test) {
     ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
     ui_begin_frame(1280.0f, 720.0f);
     editor_assets_update(test->editor);
+    editor_materials_update(test->editor);
     UI_BOX* row = ui_row_begin("all");
     row->size[UI_AXIS_X] = row->size[UI_AXIS_Y] = UI_GROW(1);
     static const char* const keys[] = {"tree", "inspector", "assets"};
@@ -500,6 +503,123 @@ static u8 assets_are_dropped(void) {
     place.entity = ENTITY_HANDLE_INVALID;
     expect_to_be_false(editor_assets_drop(editor, editor->edit.root, ENTITY_HANDLE_INVALID, &place, Vector3_zero()));
     expect_to_be_false(editor_scene_is_unsaved(editor));
+    end(&test);
+    return true;
+}
+
+// The roughness that the engine reads for the red material now, or -1.
+static f32 roughness_loaded(const char* path) {
+    RESOURCE resource = {0};
+    if (!resource_system_load(path, RESOURCE_TYPE_MATERIAL, 0, &resource)) return -1.0f;
+    const f32 roughness = ((const MATERIAL_CONFIG*)resource.data)->roughness;
+    resource_system_unload(&resource);
+    return roughness;
+}
+
+static b8 roughness_set(EDITOR* editor, ASSET_ID id, f32 roughness) {
+    return editor_material_numbers_set(editor, id, "roughness", &roughness, 1, "Roughness");
+}
+
+static u8 materials_are_edited(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    const ASSET_ID red = id_of(RED);
+    expect_to_be_true(editor_material_get(editor, red) != 0 && !editor_material_get(editor, id_of(MAIN)));
+    expect_to_be_true(!editor_is_unsaved(editor) && roughness_loaded(RED) == 1.0f);
+
+    // It is there at once, but not in the file.
+    expect_to_be_true(roughness_set(editor, red, 0.5f) && !roughness_set(editor, red, 0.5f));
+    expect_to_be_true(editor_is_unsaved(editor) && roughness_loaded(RED) == 0.5f && text_is(RED, red_text));
+    expect_to_be_true(editor_undo(editor) && !editor_is_unsaved(editor) && roughness_loaded(RED) == 1.0f);
+    expect_to_be_true(editor_redo(editor) && roughness_loaded(RED) == 0.5f);
+    // Dragging is one step.
+    yundo_group_begin(editor->edit.journal, "Roughness");
+    for (u32 i = 1; i < 5; ++i) roughness_set(editor, red, 0.5f + 0.1f * (f32)i);
+    yundo_group_end(editor->edit.journal);
+    expect_to_be_true(roughness_loaded(RED) > 0.89f && editor_undo(editor) && roughness_loaded(RED) == 0.5f);
+
+    // It is saved together with the scene.
+    editor_request(editor, EDITOR_REQUEST_SAVE, 0);
+    frame(&test);
+    expect_to_be_true(text_has(RED, "roughness = 0.5\n") && text_has(RED, "type = \"PBR\"") && !editor_is_unsaved(editor) && roughness_loaded(RED) == 0.5f);
+    expect_to_be_true(editor_undo(editor) && editor_is_unsaved(editor) && roughness_loaded(RED) == 1.0f);
+    editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
+    frame(&test);
+    expect_to_be_true(editor->scene_io.is_asking);
+    editor->scene_io.is_asking = false;
+    editor->scene_io.request = EDITOR_REQUEST_NONE;
+    editor_materials_forget_changes(editor);
+    expect_to_be_true(!editor_materials_are_unsaved(editor) && roughness_loaded(RED) == 0.5f);
+    // Another scene has another journal.
+    expect_to_be_true(editor_scene_open(editor, LAMP) && roughness_set(editor, red, 0.25f) && editor_undo(editor) && roughness_loaded(RED) == 0.5f);
+
+    // A new one, and what the Inspector shows of it.
+    panel_asset_browser_folder_open(editor, "res://materials");
+    expect_to_be_true(panel_asset_browser_material_new(editor));
+    const char* path = editor_assets_shown_get(editor);
+    expect_to_be_true(path && strcmp(path, "res://materials/new_material.y_material") == 0);
+    const ASSET_ID made = id_of(path);
+    expect_to_be_true(asset_id_is_valid(made) && editor_material_get(editor, made));
+    for (u32 i = 0; i < 3; ++i) frame(&test);
+    expect_to_be_true(editor_material_text_set(editor, made, "light", "toon", "Look") && editor_material_switch_set(editor, made, "double_sided", true, "Both Sides"));
+    for (u32 i = 0; i < 3; ++i) frame(&test);
+    expect_to_be_true(editor_material_save(editor, made) && text_has("res://materials/new_material.y_material", "light = \"toon\"") && !editor_materials_are_unsaved(editor));
+    expect_to_be_true(editor_material_value_remove(editor, made, "light", "Look") && editor_materials_are_unsaved(editor));
+    expect_to_be_true(editor_material_revert(editor, made) && !editor_materials_are_unsaved(editor) && editor_undo(editor) && editor_materials_are_unsaved(editor));
+    end(&test);
+    return true;
+}
+
+static u8 materials_change_outside(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    const ASSET_ID red = id_of(RED);
+    expect_to_be_true(editor_material_get(editor, red) != 0);
+    static const char head[] = "!version = 1\nid = \"21111111-0000-4000-8000-000000000004\"\n";
+    char text[512];
+    snprintf(text, sizeof(text), "%s# by hand\nroughness = 0.125\n", head);
+    expect_to_be_true(text_write(RED, text));
+    EDITOR_MATERIAL* material = editor_material_get(editor, red);
+    expect_to_be_true(ytext_get_f64(ytext_root(material->values), "roughness", 0.0) == 0.125 && !editor_material_is_unsaved(material));
+    // Here and there: what is here stays until somebody decides.
+    expect_to_be_true(roughness_set(editor, red, 0.75f));
+    snprintf(text, sizeof(text), "%smetallic = 0.5\nroughness = 0.375\n", head);
+    expect_to_be_true(text_write(RED, text));
+    material = editor_material_get(editor, red);
+    expect_to_be_true(material->is_changed_outside && roughness_loaded(RED) == 0.75f);
+    expect_to_be_true(editor_material_revert(editor, red) && roughness_loaded(RED) == 0.375f && !material->is_changed_outside && !editor_materials_are_unsaved(editor));
+
+    // Changes go along with a file that moves.
+    expect_to_be_true(roughness_set(editor, red, 0.25f));
+    static const char moved[] = "res://materials/old/brick.y_material";
+    expect_to_be_true(filesystem_create_parent_folders(moved) && editor_assets_move(editor, &(ASSET_MOVE){RED, moved}, 1));
+    frame(&test);
+    expect_to_be_true(roughness_loaded(moved) == 0.25f && editor_materials_save(editor) && text_has(moved, "roughness = 0.25") && !filesystem_exists(RED));
+
+    // With a shader of its own, it has only the values of that one.
+    static const char shader_text[] = "struct material_values {\n    tint: vec4f,  // @color @default(0.1, 0.3, 0.4, 1)\n    wave_speed: f32,  // @range(0, 4) @default(1)\n};\n// @texture ripples: normal\n"
+                                      "fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>) {\n    (*s).albedo = m.tint.rgb;\n}\n";
+    expect_to_be_true(text_write("res://shaders/water.y_shader.wgsl", shader_text) && asset_registry_scan(resource_system_registry(), true, 0));
+    const ASSET_ID water = id_of("res://shaders/water.y_shader.wgsl");
+    expect_to_be_true(asset_id_is_valid(water) && editor_material_asset_set(editor, red, "shader", water, "Shader"));
+    material = editor_material_get(editor, red);
+    expect_to_be_true(material->shader_info && material->shader_info->value_count == 2 && !ytext_get(ytext_root(material->values), "roughness"));
+    expect_to_be_true(editor_material_numbers_set(editor, red, "tint", (f32[4]){1.0f, 0.0f, 0.0f, 1.0f}, 4, "Tint"));
+    editor_assets_select(editor, moved);
+    for (u32 i = 0; i < 3; ++i) frame(&test);
+    expect_to_be_true(asset_id_equal(editor_material_asset_get(material, "shader"), water) && editor_materials_save(editor) && text_has(moved, "[ext_resource]"));
+    expect_to_be_true(editor_material_asset_set(editor, red, "shader", ASSET_ID_NONE, "Shader") && !material->shader[0] && !ytext_get(ytext_root(material->values), "tint"));
+    expect_to_be_true(editor_materials_save(editor) && !text_has(moved, "[ext_resource]"));
+    expect_to_be_true(editor_undo(editor) && material->shader_info && ytext_get(ytext_root(material->values), "tint"));
+    // Without a file there is nothing to edit, and nothing is left behind.
+    const char* const paths[] = {moved};
+    expect_to_be_true(editor_assets_remove(editor, paths, 1, false));
+    frame(&test);
+    expect_to_be_true(!editor_materials_are_unsaved(editor) && !editor_material_get(editor, red) && !editor_undo(editor) && !editor_material_get(editor, red));
     end(&test);
     return true;
 }
@@ -886,6 +1006,8 @@ void editor_asset_register_tests(void) {
     test_manager_register_test(drags_are_shown, "Editor preview: what is dragged is shown, and isn't in the scene");
     test_manager_register_test(entities_are_copied, "Editor clipboard: entities are copied, cut, pasted and duplicated, also into another scene");
     test_manager_register_test(files_are_copied, "Editor clipboard: files are copied and get their own IDs");
+    test_manager_register_test(materials_are_edited, "Editor materials: values are changed, undone, saved with the scene and taken back");
+    test_manager_register_test(materials_change_outside, "Editor materials: other programs, moving, shaders of their own, and the engine's");
     test_manager_register_test(twins_get_own_ids, "Asset Browser: copies get their own IDs, and what uses an asset is said before it is deleted");
 }
 #endif  // YUI_YWMAA

@@ -4,10 +4,11 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 
 **Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
 
-1. [What the first game was missing](roadmap-editor.md#19-what-the-first-game-was-missing). [Gem Run](../games/gem_run/README.md), a small, complete game made in the editor, is finished ([how it went](editor-history.md#a-first-game-made-in-the-editor-2026-12-28))
-2. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines); steps 1 and 3 when something needs them
-3. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
-4. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots. Networking step 7 (snapshots of the world, the same result everywhere) can come earlier, also for [time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings)
+1. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines); steps 1 and 3 when something needs them
+2. [Assets](roadmap-assets.md) step 5 (`.ypak`), then [export](roadmap-editor.md) (step 8 of the editor)
+3. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots. Networking step 7 (snapshots of the world, the same result everywhere) can come earlier, also for [time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings)
+
+Done: [Gem Run](../games/gem_run/README.md), a small, complete game made in the editor ([how it went](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)), and [what it was missing](editor-history.md#what-the-first-game-was-missing-2026-12-28).
 
 YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come first.
 
@@ -57,7 +58,7 @@ Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: socket
 
 ### Scenes and game objects
 
-Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). What is done: [scenes-history.md](scenes-history.md). Left: example scenes and a fair of the features.
+Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). What is done: [scenes-history.md](scenes-history.md).
 
 - A game is built from scenes, as in Godot: trees of entities with components
 - Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games

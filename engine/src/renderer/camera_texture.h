@@ -6,7 +6,8 @@
 // frame may grow later without a change for those who use them.
 //
 // In a frame whose window shows a world itself (render_scene_build_packet with a scene), camera textures keep their
-// pictures. Lights belong to all scenes together (systems/light_system.h). Headsets don't show camera textures.
+// pictures. Lights belong to all scenes together (systems/light_system.h), unless a texture has a light of its own. Headsets
+// don't show camera textures.
 
 #include "defines.h"
 #include "math/math_types.h"
@@ -27,6 +28,9 @@ typedef struct CAMERA_TEXTURE_CONFIG {
     struct Camera* camera;
     /** @brief Whether renderer/debug_lines.h appears in it. */
     b8 shows_debug_lines;
+    /** @brief Only this sun shines in it, and none of the lights of the scenes: for a preview, which looks the same everywhere. */
+    b8 has_own_light;
+    Vector4 light_color, light_direction;
 } CAMERA_TEXTURE_CONFIG;
 
 YAPI CAMERA_TEXTURE* camera_texture_create(const CAMERA_TEXTURE_CONFIG* config);

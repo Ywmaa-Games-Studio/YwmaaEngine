@@ -69,6 +69,8 @@ typedef struct EDIT_HOST {
     b8 (*can_paste)(EDIT_CONTEXT* context, void* user);
     /** @brief For the field of an asset, after it was built: something of the program's own that is dragged onto it. True if id is another one now. */
     b8 (*asset_drop)(EDIT_CONTEXT* context, struct UI_BOX* box, const ASSET_SLOT* slot, ASSET_ID* id, void* user);
+    /** @brief Below the field of an entity's material, such as for its values. @param key Another one for each field. */
+    void (*material_below_build)(EDIT_CONTEXT* context, u64 key, ASSET_ID material, void* user);
     void* user;
 } EDIT_HOST;
 //END What the program around it can do
@@ -109,6 +111,15 @@ b8 edit_redo(EDIT_CONTEXT* context);
 void edit_finish(EDIT_CONTEXT* context);
 /** @brief Only the group of drag_box. */
 void edit_drag_end(EDIT_CONTEXT* context);
+//START For panes: what is changed while a slider or number is held is one step
+void edit_drag_begin(EDIT_CONTEXT* context, u64 box, const char* label);
+/** @brief After a slider or number was built. @returns Whether its group is open, so that a change goes into it. */
+b8 edit_drag_continue(EDIT_CONTEXT* context, const struct UI_BOX* box, const char* label);
+/** @brief After its change: ends the group if it was let go. */
+void edit_drag_commit(EDIT_CONTEXT* context, const struct UI_BOX* box);
+/** @brief After all of them: ends a group whose box isn't held anymore, such as when it is gone. */
+void edit_drag_end_if_over(EDIT_CONTEXT* context);
+//END For panes
 //END Undo
 
 //START Selection

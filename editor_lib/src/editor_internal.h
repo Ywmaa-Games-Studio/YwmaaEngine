@@ -5,14 +5,19 @@
 #include "editor_animation.h"
 #include "editor_assets.h"
 #include "editor_clipboard.h"
+#include "editor_code.h"
+#include "editor_code_files.h"
 #include "editor_console.h"
 #include "editor_game_lib.h"
 #include "editor_gizmo.h"
+#include "editor_materials.h"
 #include "editor_memory_overlay.h"
+#include "editor_new_project.h"
 #include "editor_play.h"
 #include "editor_preview.h"
 #include "editor_scene_io.h"
 #include "editor_settings.h"
+#include "editor_text_editor.h"
 #include "editor_theme.h"
 #include "panel_asset_browser.h"
 #include "panel_asset_inspector.h"
@@ -78,6 +83,9 @@ struct EDITOR {
     PROJECT project;
     PROJECT project_saved;
     EDITOR_SCENE_LIST scenes;
+    EDITOR_NEW_PROJECT new_project;
+    EDITOR_CODE_FILES code_files;
+    EDITOR_TEXT_EDITOR_MENU text_editor_menu;
 
     EDIT_CONTEXT edit;  // the open scene, its own (is_document) or that of the game around it
     EDITOR_SCENE_IO scene_io;
@@ -86,8 +94,10 @@ struct EDITOR {
     EDITOR_ASSETS assets;
     EDITOR_ANIMATION animation;
     EDITOR_PREVIEW preview;
+    EDITOR_MATERIALS materials;
     SCENE_SURROUNDINGS surroundings;  // only for a scene of its own, not in a game
     char** copied_files;  // darray, see editor_clipboard.h
+    EDITOR_COPY_QUESTION copy_question;
     char title[VFS_PATH_MAX];  // the window's, as it is shown
 
     UI_DOCK_SPACE dock;

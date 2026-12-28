@@ -24,6 +24,7 @@ typedef struct PANEL_INSPECTOR_STATE {
     u32 scene_revision, undo_revision, finish_revision;  // of the EDIT_CONTEXT, when it was looked at last
     u64 color_box;  // EDIT_CONTEXT.drag_box while the color window is dragged in
     b8 euler_valid;
+    COMPONENT_ID added;  // is scrolled to when it is built
 
     // Text editing buffer for STRING / YNAME / I64 / U64 (commit on Enter or blur).
     u64 text_edit_id;

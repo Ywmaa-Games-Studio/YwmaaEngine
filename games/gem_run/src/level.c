@@ -17,7 +17,7 @@ YPROPERTY_STRUCT(GEM, ((GEM){.points = 100}),
 YPROPERTY_STRUCT(HAZARD, ((HAZARD){.push = 7.0f}),
     YPROPERTY_F32(HAZARD, push, YPROP_ALL, .tooltip = YHELP("How fast it throws the player away, in meters per second"), .min = 0.0));
 YPROPERTY_STRUCT(MOVER, ((MOVER){.way = {{{3.0f, 0.0f, 0.0f}}}, .seconds = 4.0f}),
-    YPROPERTY_VEC3(MOVER, way, YPROP_ALL, .tooltip = YHELP("How far it goes from where it was put, in meters")),
+    YPROPERTY_VEC3(MOVER, way, YPROP_ALL | YPROP_WAY, .tooltip = YHELP("How far it goes from where it was put, in meters")),
     YPROPERTY_F32(MOVER, seconds, YPROP_ALL, .tooltip = YHELP("For the way there and back"), .min = 0.1),
     YPROPERTY_F32(MOVER, start, YPROP_ALL, .tooltip = YHELP("Where in this time it begins. 0.5: at the other end"), .min = 0.0, .max = 1.0));
 YPROPERTY_STRUCT(SPINNER, ((SPINNER){.speed = 90.0f}),

@@ -88,12 +88,13 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Panes for other programs** ([editor-history.md](editor-history.md#panes-for-other-programs-2026-12-28)): `edit_context.{h,c}` has what panes share (scene, selection, undo, copying, and what the program around them can do), and the Scene Tree and the Inspector take it with a config, in the editor (`editor_context.c`) and in any other program (`game_level_builder.c` in the testbed).
 - **Compact and Touch, and themes** ([editor-history.md](editor-history.md#compact-and-touch-and-themes-2026-12-28)): `editor_theme.{h,c}` has the looks, the sizes (`editor_sizes()`) and the small parts that all panes share. A new pane takes every size from there and gets a screen in `test/editor_pictures/screens.c`, which also fails if something that is pressed is too low for a finger.
+- **Code and materials** ([editor-history.md](editor-history.md#what-the-first-game-was-missing-2026-12-28)): projects with C or Zig code from templates (`editor_code.{h,c}`), a text editor that opens at a line (`editor_text_editor.{h,c}`), materials that are changed while seeing them (`editor_materials.{h,c}`), and handles for points and ways (`editor_points.{h,c}`).
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 6, 10 (panes for other programs), 14 (Compact and Touch) and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 11 and 12 open the editor to plugins and more of it to other programs, and don't need 7 to 9. Step 13 needs step 7. Steps 15 and 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
+Each step fits roughly one session. Steps 1 to 6, 10 (panes for other programs), 14 (Compact and Touch), 19 (what the first game was missing) and the documentation for scripting are done: [editor-history.md](editor-history.md). Steps 7 to 9 come after v0.1. Steps 11 and 12 open the editor to plugins and more of it to other programs, and don't need 7 to 9. Step 13 needs step 7. Steps 15 and 16 bring the whole editor to phones and tablets. Step 17 brings edits and new code into the running game, and is best done right after step 7. Step 18 goes back in time in a running game. What the whole engine needs first, such as animation, is in the [suggested order](roadmap-engine.md).
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -191,24 +192,6 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **Watch out:** going back works in every game, because it restores snapshots. Playing a recording exactly needs a deterministic game and the same build, so say clearly when it isn't. State that a game keeps outside its world doesn't go back. Sounds and effects aren't played while moving the slider. In a network match only the own view stops. Memory for the kept seconds has a limit that can be set.
 - **Done when:** in a physics scene, a moment 5 seconds ago is found with the slider, its values are inspected, and the game continues from there. A recording from another PC gives the same hashes, and a mistake made on purpose is shown with tick and property.
 
-### 19. What the First Game Was Missing
-
-[Gem Run](../games/gem_run/README.md) was made in the editor from an empty project ([history](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)). The level, the character, lights and sounds needed nothing else. For the rest one had to leave the editor. In the order of how much it was in the way:
-
-- **Scope:**
-  - **New Project with code:** a choice that also writes `build.zig` and a first source file, as in [First steps](scripting/first-steps.md), with the right path to the engine and the library already entered. Now every new project begins with copying files.
-  - **Opening code:** a double-click on a file, and on an error in the console, opens the text editor of the system or a chosen one at that line. `src/` is shown somewhere.
-  - **Materials in the Inspector:** make one in the Asset Browser, and change its color, look and outline while seeing it. Now they are text files.
-  - **Copies of engine assets with what they need:** the copied Rogue still plays the engine's `step.wav`, and its license stayed behind. Ask whether to copy the files it refers to, and always take a `_license.txt` along.
-  - **Names that can be read:** lists of assets show `res://materials/haza...`, cut at the end, where the names differ. Show the name first and the folder small, or cut in the middle.
-- **Smaller things:**
-  - A component that was just added isn't scrolled into view.
-  - Fields for X, Y and Z show one decimal, so 0.75 looks like 0.8.
-  - An entity saved as a scene keeps its place in that scene. The place should stay with the instance, and the scene begin at 0.
-  - A MOVER's way can only be typed. A property that is a point or a way should have a handle in the Viewport.
-- **Files:** `core/project.c`, `editor_project_pane.c`, `panel_asset_browser.c`, `panel_inspector.c`, `editor_console.c`, `scene_file.c`.
-- **Done when:** the game of the [guide](scripting/README.md) and a level with own materials can be made without a file manager, and the text editor is only needed for code and opens by itself.
-
 ## Later / Backlog
 
 - **Balls, cylinders and capsules in the "+" menu,** beside the box (found with the example scenes, 2026-12-28). `ball.obj`, `cylinder.obj` and `capsule.obj` in the testbed's assets are such models; other projects don't have them. The same for a Collider that gets the shape of what it is added to.
@@ -222,6 +205,7 @@ Pause the game, go back to the moment where something went wrong, and look at it
 - **Several copies in a row or a grid** with a distance, such as for pillars and dominoes.
 - **Material & Shader Node Graph Editor** built on existing `ui_graph.c` (pairs with [Renderer Step 4](roadmap-renderer.md#4-materials-and-custom-shaders)).
 - **Animation Timeline & Curve Editor** (now an Animator can be previewed, and a clip's events are a list in the Inspector of its model) built on the mockup curve canvas for skeletal clips and keyframed entity properties.
+- **More for materials:** Escape cancels a drag in an asset's Inspector, lists and matrices of an own shader as fields, keeping comments of a changed file, and other shapes than the ball.
 - **More for the Asset Browser:** Play a sound, and warn when an asset is over a budget.
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.

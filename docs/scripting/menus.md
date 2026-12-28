@@ -122,7 +122,7 @@ All widgets are in `ywmaa_ui/src/ui/ui_widgets.h`.
 
 - **The mouse:** a game that catches it with `input_mouse_lock(true)` has to give it back for a menu.
 - **Without a window,** such as in a test or on a server, there is no UI. Then `game->render_scene` is 0, and your code shouldn't build any.
-- **"undeclared function" or `ui_widgets.h` not found:** your `build.zig` is from an older version of [First steps](first-steps.md) and has no `ywmaa_ui/src`.
+- **"undeclared function" or `ui_widgets.h` not found:** your `build.zig` is an old one without `ywmaa_ui/src`. Take the one of a new project.
 - **A gamepad in menus:** `ui_host_nav_begin("ywmaa_ui")` from `ui/ui_host.h` gives it to the menu: the left stick goes from button to button, and South presses. `ui_host_nav_end()` gives it back to the game.
 
 More: [`GAME`](reference/game.md#game) and `game_scene_change` in the reference.

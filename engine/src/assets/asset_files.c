@@ -4,6 +4,7 @@
 #include "assets/asset_import.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/uuid.h"
 #include "core/ytext.h"
 #include "data_structures/darray.h"
 #include "io/filesystem.h"
@@ -655,10 +656,219 @@ static b8 path_copy(LINEAR_ALLOCATOR* arena, const char* from, const char* to, c
     return result;
 }
 
-b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, char* out_reason) {
+static b8 files_are_same(const char* a, const char* b) {
+    u64 size_a = 0, size_b = 0;
+    if (!filesystem_exists(a) || !filesystem_exists(b)) return false;
+    void* bytes_a = filesystem_read_file(a, &size_a);
+    void* bytes_b = filesystem_read_file(b, &size_b);
+    const b8 result = bytes_a && bytes_b && size_a == size_b && memcmp(bytes_a, bytes_b, size_a) == 0;
+    if (bytes_a) yfree(bytes_a);
+    if (bytes_b) yfree(bytes_b);
+    return result;
+}
+
+//START Licenses
+#define LICENSE_END "_license.txt"
+
+typedef struct LICENSES {
+    MOVER* mover;
+    ASSET_MOVE move;  // the file that is copied
+} LICENSES;
+
+// "fox_license.txt" is for fox.glb, fox 2.glb and fox_fur.png, but not for foxes.glb.
+static b8 license_is_for(const char* license, const char* name) {
+    const u64 length = strlen(license) - (sizeof(LICENSE_END) - 1);
+    const u8 next = strlen(name) > length ? (u8)name[length] : 'x';
+    const b8 is_word = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next >= 128;
+    return strncmp(name, license, length) == 0 && !is_word;
+}
+
+static b8 license_entry(const FILESYSTEM_ENTRY* entry, void* user) {
+    LICENSES* licenses = user;
+    const ASSET_MOVE* move = &licenses->move;
+    if (entry->is_folder || !has_end(entry->name, LICENSE_END) || !license_is_for(entry->name, name_of(move->from))) return true;
+    if (same_folder(move->from, move->to) && license_is_for(entry->name, name_of(move->to))) return true;
+    char from[VFS_PATH_MAX], to[VFS_PATH_MAX], known[VFS_PATH_MAX];
+    if (snprintf(from, sizeof(from), "%.*s%s", (int)folder_length(move->from), move->from, entry->name) >= (int)sizeof(from)) return true;
+    MOVER* mover = licenses->mover;
+    if (path_map(mover->all, (u32)darray_length(mover->all), from, known)) return true;
+    const char* name = name_of(move->to);
+    for (u32 way = license_is_for(entry->name, name) ? 0 : 1; way < 2; ++way) {
+        // With the name of the copy if that is another one, or if the license of something else is there.
+        const int length = way ? (int)strcspn(name, ".") : 0;
+        const int written = snprintf(to, sizeof(to), "%.*s%.*s%s", (int)folder_length(move->to), move->to, length, name, way ? LICENSE_END : entry->name);
+        if (written >= (int)sizeof(to)) return true;
+        if (files_are_same(from, to)) return true;
+        if (filesystem_exists(to)) continue;
+        for (u32 i = 0; i < darray_length(mover->all); ++i) if (strcmp(mover->all[i].to, to) == 0) return true;
+        move_add(mover, from, to);
+        return true;
+    }
+    PRINT_WARNING("The license '%s' didn't come along, as there is another one at '%s'.", from, to);
+    return true;
+}
+
+static void licenses_add(MOVER* mover) {
+    for (u32 i = 0, count = (u32)darray_length(mover->moves); i < count; ++i) {
+        LICENSES licenses = {mover, mover->moves[i]};
+        if (is_folder(licenses.move.from)) continue;  // it has them in it
+        char folder[VFS_PATH_MAX];
+        snprintf(folder, sizeof(folder), "%.*s", (int)folder_length(licenses.move.from), licenses.move.from);
+        // Without the last '/', except in "engine://".
+        const u64 length = strlen(folder);
+        if (length > 1 && folder[length - 2] != '/') folder[length - 1] = 0;
+        filesystem_visit(folder, license_entry, &licenses);
+    }
+}
+//END Licenses
+
+//START Copies that refer to copies
+// The text in quotes from `at` on, if there is one before `end`.
+static b8 quotes_find(const char* bytes, u64 at, u64 end, u64* out_start, u64* out_length) {
+    while (at < end && bytes[at] != '"') ++at;
+    const u64 start = ++at;
+    while (at < end && bytes[at] != '"') ++at;
+    *out_start = start;
+    *out_length = at - start;
+    return at < end;
+}
+
+// Gives the entry of an asset in [ext_resource], such as { id = "...", path = "..." }, another ID and path.
+static b8 reference_write(char** bytes, u64* size, ASSET_ID old_id, ASSET_ID new_id, const char* new_path) {
+    char old_text[UUID_TEXT_SIZE], new_text[UUID_TEXT_SIZE];
+    asset_id_to_string(old_id, old_text);
+    asset_id_to_string(new_id, new_text);
+    const u64 id_length = strlen(old_text);
+    b8 is_changed = false;
+    for (u64 i = 1; i + id_length < *size; ++i) {
+        char* text = *bytes;
+        if (text[i - 1] != '"' || text[i + id_length] != '"' || strncmp(text + i, old_text, id_length) != 0) continue;
+        u64 start = i, end = i;
+        while (start > 0 && text[start] != '{' && text[start] != '\n') --start;
+        while (end < *size && text[end] != '}' && text[end] != '\n') ++end;
+        if (text[start] != '{' || end == *size || text[end] != '}') continue;  // one of the file's own IDs
+        memcpy(text + i, new_text, id_length);
+        is_changed = true;
+        for (u64 k = start + 1; k + 4 < end; ++k) {
+            if (strncmp(text + k, "path", 4) != 0 || !strchr(" {,", text[k - 1])) continue;
+            u64 at, length;
+            if (!quotes_find(text, k, end, &at, &length)) break;
+            const u64 new_length = strlen(new_path);
+            char* longer = yallocate(*size + new_length, MEMORY_TAG_STRING);
+            memcpy(longer, text, at);
+            memcpy(longer + at, new_path, new_length);
+            memcpy(longer + at + new_length, text + at + length, *size - at - length);
+            *size += new_length - length;
+            yfree(text);
+            *bytes = longer;
+            break;
+        }
+    }
+    return is_changed;
+}
+
+// Everything that was copied, and has a dependency with a copy, gets that one.
+static b8 references_link(const MOVER* mover, const ASSET_MOVE* links, u32 link_count) {
+    ASSET_REGISTRY* registry = mover->registry;
+    const u32 all = (u32)darray_length(mover->all), count = asset_registry_count(registry);
+    b8 result = true;
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO info;
+        char path[VFS_PATH_MAX], file[VFS_PATH_MAX];
+        if (!asset_registry_at(registry, i, &info) || info.key[0] || !info.dependency_count || !path_map(mover->all, all, info.path, path)) continue;
+        const ASSET_FILE_TYPE* type = asset_file_type(info.path);
+        if (!type) continue;
+        if (!type->importer) snprintf(file, sizeof(file), "%s", path);
+        else if (!asset_import_path(path, file)) continue;
+        u64 size = 0;
+        char* bytes = filesystem_exists(file) ? filesystem_read_file(file, &size) : 0;
+        b8 is_changed = false;
+        for (u32 d = 0; bytes && ytext_is(bytes, size) && d < info.dependency_count; ++d) {
+            ASSET_INFO needed, copied;
+            char to[VFS_PATH_MAX];
+            if (!asset_registry_get(registry, info.dependencies[d], &needed)) continue;
+            if (!path_map(mover->all, all, needed.path, to) && !path_map(links, link_count, needed.path, to)) continue;
+            if (asset_registry_find(registry, to, needed.key, &copied)) is_changed |= reference_write(&bytes, &size, needed.id, copied.id, to);
+        }
+        if (is_changed && !filesystem_write_file(file, bytes, size)) result = false;
+        if (bytes) yfree(bytes);
+    }
+    return result;
+}
+
+typedef struct NEEDS {
+    ASSET_REGISTRY* registry;
+    LINEAR_ALLOCATOR arena;
+    ASSET_MOVE* files;  // darray: what is copied, and then what it needs
+    const char* user_path;
+    const char* user_to;
+    u32 count;
+    PFN_asset_copy_need function;
+    void* user;
+} NEEDS;
+
+static void need_add(NEEDS* needs, const char* path, b8 is_by_place) {
+    char to[VFS_PATH_MAX], way[VFS_PATH_MAX];
+    const char* start = strstr(path, "://");
+    if (!start || strncmp(path, ROOT, sizeof(ROOT) - 1) == 0 || !asset_file_type(path) || !filesystem_exists(path)) return;
+    if (path_map(needs->files, (u32)darray_length(needs->files), path, to)) return;
+    if (snprintf(to, sizeof(to), ROOT "%s", start + 3) >= (int)sizeof(to)) return;
+    // Those in res://textures are found from everywhere.
+    if (is_by_place && strncmp(to, TEXTURES_FOLDER, sizeof(TEXTURES_FOLDER) - 1) != 0 && way_follow(needs->user_path, path, needs->user_to, way) && strncmp(way, ROOT, sizeof(ROOT) - 1) == 0) memcpy(to, way, sizeof(to));
+    const b8 is_there = files_are_same(path, to);
+    if (!is_there && is_by_place && filesystem_exists(to)) return;  // the model finds that one
+    const u64 stem = strlen(to) - strlen(strrchr(name_of(to), '.'));
+    char place[VFS_PATH_MAX];
+    snprintf(place, sizeof(place), "%s", to);
+    for (u32 number = 2; !is_there && filesystem_exists(place) && number < 1000; ++number) {
+        if (snprintf(place, sizeof(place), "%.*s %u%s", (int)stem, to, number, to + stem) >= (int)sizeof(place)) return;
+        if (files_are_same(path, place)) break;
+    }
+    const ASSET_MOVE file = {text_keep(&needs->arena, path), text_keep(&needs->arena, place)};
+    darray_push(needs->files, file);
+    ++needs->count;
+    const ASSET_COPY_NEED need = {needs->user_path, file.from, file.to, filesystem_exists(file.to)};
+    if (needs->function) needs->function(&need, needs->user);
+}
+
+static void source_need(const char* path, void* user) {
+    need_add(user, path, true);
+}
+
+static void needs_look(NEEDS* needs, const ASSET_INFO* info, const char* to) {
+    needs->user_path = info->path;
+    needs->user_to = to;
+    for (u32 d = 0; d < info->dependency_count; ++d) {
+        ASSET_INFO needed;
+        if (asset_registry_get(needs->registry, info->dependencies[d], &needed)) need_add(needs, needed.path, false);
+    }
+    sources_visit(info, source_need, needs);
+}
+
+u32 asset_files_copy_needs(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, PFN_asset_copy_need function, void* user) {
+    NEEDS needs = {.registry = registry, .files = darray_create(ASSET_MOVE), .function = function, .user = user};
+    linear_allocator_create_growable(16 * 1024, 16 * 1024, &needs.arena);
+    for (u32 i = 0; i < count; ++i) darray_push(needs.files, copies[i]);
+    ASSET_INFO info;
+    char to[VFS_PATH_MAX];
+    for (u32 i = 0, asset_count = asset_registry_count(registry); i < asset_count; ++i) {
+        if (asset_registry_at(registry, i, &info) && !info.key[0] && path_map(copies, count, info.path, to)) needs_look(&needs, &info, to);
+    }
+    for (u32 i = count; i < darray_length(needs.files); ++i) {
+        const ASSET_MOVE file = needs.files[i];
+        if (asset_registry_find(registry, file.from, "", &info)) needs_look(&needs, &info, file.to);
+    }
+    darray_destroy(needs.files);
+    linear_allocator_destroy(&needs.arena);
+    return needs.count;
+}
+//END Copies that refer to copies
+
+static b8 files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, b8 is_linked, const ASSET_MOVE* links, u32 link_count, char* out_reason) {
     if (!paths_check(copies, count, true, out_reason)) return false;
     MOVER mover;
     mover_create(&mover, registry, copies, count);
+    licenses_add(&mover);
     const char** files = darray_create(const char*);
     const u32 all = (u32)darray_length(mover.all);
     b8 result = true;
@@ -680,9 +890,25 @@ b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 coun
         if (filesystem_exists(mover.all[done].to)) path_delete(&mover.arena, mover.all[done].to, false);
     }
     darray_destroy(files);
-    mover_destroy(&mover);
     asset_registry_scan(registry, true, 0);
+    if (result && is_linked) {
+        // The copies had to be known first.
+        if (!references_link(&mover, links, link_count)) PRINT_WARNING("Some copies still refer to the files that they are copies of, as they can't be written.");
+        asset_registry_scan(registry, true, 0);
+    }
+    mover_destroy(&mover);
     return result;
+}
+
+b8 asset_files_copy(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, char* out_reason) {
+    return files_copy(registry, copies, count, false, 0, 0, out_reason);
+}
+
+b8 asset_files_copy_linked(ASSET_REGISTRY* registry, const ASSET_MOVE* copies, u32 count, const ASSET_MOVE* links, u32 link_count, char* out_reason) {
+    for (u32 i = 0; i < count; ++i) {
+        if (strncmp(copies[i].to, ROOT, sizeof(ROOT) - 1) == 0) filesystem_create_parent_folders(copies[i].to);
+    }
+    return files_copy(registry, copies, count, true, links, link_count, out_reason);
 }
 //END Copying
 

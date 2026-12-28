@@ -42,6 +42,16 @@ UI_BOX* editor_name_label(const char* text);
 UI_BOX* editor_row_name(const char* text, Color color);
 /** @brief The last box becomes a button that looks like text until it is hovered. */
 void editor_quiet_style(UI_BOX* box);
+/** @brief Of the last box, a swatch: puts the window with its color beside the pane, so that it covers little of the scene. */
+void editor_color_window_place(Vector2* position);
+/** @brief A color that opens the color window. @returns True when it was pressed. */
+b8 editor_swatch(const char* key, const char* name, Color color);
+/** @brief Rows of a name, a field and editor_default_button(). End it with ui_grid_end. */
+void editor_form_begin(const char* key);
+/** @brief Not shown, it only keeps the place in the row. @returns True when it was pressed. */
+b8 editor_default_button(b8 is_shown, const char* key);
+/** @brief A row for the buttons at the end of a question. End it with ui_row_end. */
+UI_BOX* editor_choices_begin(void);
 /** @brief text_muted. box can be 0. */
 UI_BOX* editor_muted(UI_BOX* box);
 //END Parts of panes

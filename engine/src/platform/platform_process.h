@@ -7,7 +7,7 @@
 //                                                       .on_line = line, .on_end = end, .user = me}, &process);
 //
 // Only on the main thread. The functions are called between frames, also on the main thread. Programs that still run when
-// this one ends are stopped, with everything they started. If it crashes, they are asked to end (not on macOS).
+// this one ends are stopped, with everything they started (not those of platform_process_leave). If it crashes, they are asked to end (not on macOS).
 
 #include "platform.h"
 
@@ -34,6 +34,13 @@ YAPI void platform_process_stop(u32 process);
 YAPI void platform_process_quit_ask(u32 process);
 /** @brief How a program ended, for people: "It crashed: ... (SIGSEGV).", or "It ended with code 3." */
 YAPI void platform_process_end_text(i32 code, char* out_text, u64 size);
+/**
+ * @brief Starts a program that isn't this one's: it goes on when this one ends, and nobody hears from it. Such as a text editor.
+ * @param arguments As in PLATFORM_PROCESS_CONFIG. @param folder Where it runs. 0: where this program does.
+ */
+YAPI E_PLATFORM_ERROR_CODE platform_process_leave(const char* const* arguments, const char* folder);
+/** @brief Opens a file or a folder with the program that the user chose for it in the system. @param path A full path of the system. */
+YAPI E_PLATFORM_ERROR_CODE platform_file_show(const char* path);
 /** @brief Finds a program where the system looks for them (PATH), or checks a full path. @param out_path VFS_PATH_MAX bytes. */
 YAPI b8 platform_process_find(const char* name, char* out_path);
 

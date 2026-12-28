@@ -18,9 +18,12 @@ The first time takes some minutes.
 ## 1. Make a project
 
 1. Choose **File > New Project...** On the start screen there is a button for it.
-2. Make an empty folder named `my_game`, and choose it.
+2. At **Name**, type `My Game`.
+3. At **Folder**, choose where the project's own folder goes. The window shows its name below: `my_game`.
+4. At **Code**, leave **C**. This guide uses it. For Zig see [The same in Zig](zig.md), and with **No Code** you can add it later.
+5. Press **Create**.
 
-The editor opens the project with an empty scene. In the **Scene Tree** at the left is its only entity, `main`.
+The editor opens the project with an empty scene, and builds its first code at once. The first time can take up to a minute. In the **Scene Tree** at the left is the scene's only entity, `main`.
 
 These pages are now in the pane **Help**, behind the view. To see both at once, drag its tab to the side of another pane.
 
@@ -37,46 +40,9 @@ If something went wrong, **Ctrl+Z** takes it back. An entity in the wrong place 
 
 Press **F5**. A window opens and shows the box. That is your game. Close the window, or press **Shift+F5**.
 
-## 3. Write the code
+## 3. Look at the code
 
-Make two text files in the folder `my_game`, with any text editor. In the Help pane, the button **Copy** copies a whole file.
-
-The first one is `build.zig`. It says how your code is built. **Change `/home/me/YwmaaEngine` to the engine's folder on your computer.** On Windows, write it with `/` too, such as `C:/YwmaaEngine`.
-
-```zig file=build.zig
-const std = @import("std");
-
-pub fn build(b: *std.Build) void {
-    // Where YwmaaEngine is on this computer.
-    const engine = b.option([]const u8, "engine", "The folder of YwmaaEngine") orelse "/home/me/YwmaaEngine";
-
-    const target = b.standardTargetOptions(.{});
-    const library = b.addLibrary(.{
-        .name = "my_game",
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = b.standardOptimizeOption(.{}),
-            .link_libc = true,
-        }),
-    });
-    for ([_][]const u8{ "engine/src", "ywmaa_ui/src" }) |folder| {
-        library.root_module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ engine, folder }) });
-    }
-    library.root_module.addCSourceFiles(.{ .files = &.{"src/my_game.c"}, .flags = &.{"-DYIMPORT"} });
-
-    // The engine's functions are in the program that loads this library. Windows wants to know which one.
-    library.linker_allow_shlib_undefined = true;
-    if (target.result.os.tag == .windows) {
-        for ([_][]const u8{ "engine.lib", "ywmaa_ui.lib" }) |name| {
-            library.root_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ engine, "zig-out/lib", name }) });
-        }
-    }
-    b.installArtifact(library);
-}
-```
-
-The second one is `src/my_game.c`, in a new folder `src`:
+Open the pane **Asset Browser**. At its left are two folders: **Assets** with scenes, models and pictures, and **Code** with your code. Click **Code**, open `src`, and double-click `my_game.c`. It opens in your text editor:
 
 ```c file=src/my_game.c
 #include "core/game_lib.h"
@@ -96,20 +62,23 @@ GAME_LIB_EXPORT b8 my_game_create(GAME_LIB* out_library) {
 }
 ```
 
-`b8` is a value that is `true` or `false`.
+`b8` is a value that is `true` or `false`. In the Help pane, the button **Copy** copies a whole file.
 
-## 4. Build it
+If it opens in the wrong program, choose another one at **Tools > Text Editor for Code**.
 
-1. Open the pane **Project**. It is a tab next to the Scene Tree.
-2. At **Game library**, type `my_game` and press Enter. The project now knows that it has code, and that `my_game` is its name. A yellow message says that it isn't built yet. That is right: you build it now.
-3. Press **Ctrl+B**. This builds the code. The first time can take up to a minute.
-4. Open the pane **Console**. At the end it says `[build] Done.`
+`build.zig`, next to `src`, says how your code is built. You don't have to change it: it compiles every C file in `src`. To add one, right-click in the Asset Browser there and choose **New C File**.
 
-If there is a red line with `error:`, it says what is wrong and in which line. Often it is the engine's folder in `build.zig`. See [Finding mistakes](finding-mistakes.md#the-code-doesnt-build).
+## 4. Change it and build it
+
+1. Change the text `Hello from my game!` to something of your own, and save the file in your text editor.
+2. In the editor, press **Ctrl+B**. This builds the code.
+3. Open the pane **Console**. At the end it says `[build] Done.`
+
+If there is a red line with `error:`, it says what is wrong and in which line. Double-click it, and your text editor opens at that line. See [Finding mistakes](finding-mistakes.md#the-code-doesnt-build).
 
 ## 5. Play it
 
-Press **F5**. The window opens as before, and the Console now has this line:
+Press **F5**. The window opens as before, and the Console now has this line, with your text:
 
 ```text
 [game] [INFO]: Hello from my game!
@@ -126,7 +95,7 @@ From now on it is always the same: change the code, press **Ctrl+B**, press **F5
 | `project.yproj` | The project: its name, first scene, and game library |
 | `assets/` | Scenes, models, pictures and sounds. In code, `res://` is this folder |
 | `build.zig` | How your code is built |
-| `src/my_game.c` | Your code. There can be more files: add them to the list in `build.zig` |
-| `zig-out/`, `.zig-cache/`, `.ywmaa/` | Made by the programs. Don't put them into source control |
+| `src/my_game.c` | Your code. There can be more files and folders in `src/` |
+| `zig-out/`, `.zig-cache/`, `.ywmaa/` | Made by the programs. Don't put them into source control. `.ywmaa/engine.txt` tells `build.zig` where the engine is on this computer: the editor writes it each time it opens the project |
 
 Next: [A first component](first-component.md).

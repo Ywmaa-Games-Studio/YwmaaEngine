@@ -36,8 +36,9 @@ static const struct {
     const char* name;
     E_ASSET_TYPE type;
 } filters[] = {{"All Kinds", ASSET_TYPE_NONE}, {"Scenes", ASSET_TYPE_SCENE}, {"Models", ASSET_TYPE_MODEL}, {"Materials", ASSET_TYPE_MATERIAL}, {"Textures", ASSET_TYPE_TEXTURE},
-               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}};
+               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}, {"Code", ASSET_TYPE_NONE}};
 #define FILTER_COUNT (sizeof(filters) / sizeof(filters[0]))
+#define FILTER_CODE (FILTER_COUNT - 1)  // files that aren't assets
 
 //START Lists of paths
 static void paths_clear(char** paths) {
@@ -111,6 +112,7 @@ b8 panel_asset_browser_is_asking(const PANEL_ASSET_BROWSER_STATE* state) {
 
 // Whether files in this folder may be changed. What belongs to the engine may not.
 static b8 can_change(const EDITOR* editor, const char* path) {
+    if (editor_code_is_path(path)) return editor->code_files.is_mounted;
     return editor->assets.can_change && strncmp(path, ROOT, sizeof(ROOT) - 1) == 0;
 }
 
@@ -190,11 +192,14 @@ static i32 paths_compare(const char* a, const char* b) {
     }
 }
 
+// The project's own come before the engine's.
+static i32 root_order(const char* path) {
+    return strncmp(path, ROOT, sizeof(ROOT) - 1) == 0 ? 0 : editor_code_is_path(path) ? 1 : 2;
+}
+
 static i32 folders_compare(const void* a, const void* b) {
     const char *x = *(const char* const*)a, *y = *(const char* const*)b;
-    // The project's own come before the engine's.
-    const b8 is_own_x = strncmp(x, ROOT, sizeof(ROOT) - 1) == 0, is_own_y = strncmp(y, ROOT, sizeof(ROOT) - 1) == 0;
-    if (is_own_x != is_own_y) return is_own_x ? -1 : 1;
+    if (root_order(x) != root_order(y)) return root_order(x) < root_order(y) ? -1 : 1;
     const i32 order = paths_compare(x, y);
     return order ? order : strcmp(x, y);
 }
@@ -237,7 +242,7 @@ static void row_add(PANEL_ASSET_BROWSER_STATE* state, const char* path, b8 is_co
     const E_ASSET_TYPE type = editor_assets_type(path);
     const b8 is_searching = state->search[0] || state->filter;
     if (is_searching) {
-        if (state->filter && filters[state->filter].type != type) return;
+        if (state->filter && (state->filter == FILTER_CODE ? !editor_code_is_path(path) : filters[state->filter].type != type)) return;
         if (state->search[0] && !contains(editor_assets_name(path), state->search)) return;
     } else if (!is_in(path, state->folder)) {
         return;
@@ -246,12 +251,20 @@ static void row_add(PANEL_ASSET_BROWSER_STATE* state, const char* path, b8 is_co
     darray_push(state->rows, row);
 }
 
-static void folders_read(PANEL_ASSET_BROWSER_STATE* state, ASSET_REGISTRY* registry) {
-    const u32 count = asset_registry_folder_count(registry);
-    const char** paths = darray_reserve(const char*, count + 1);
+static void folders_read(PANEL_ASSET_BROWSER_STATE* state, ASSET_REGISTRY* registry, const EDITOR_CODE_FILES* code) {
+    const u32 count = asset_registry_folder_count(registry), code_count = code->folders ? (u32)darray_length(code->folders) : 0;
+    const char** paths = darray_reserve(const char*, count + code_count + 2);
     for (u32 i = 0; i < count; ++i) {
         const char* path = asset_registry_folder_at(registry, i);
         if (path) darray_push(paths, path);
+    }
+    if (code_count || (code->files && darray_length(code->files))) {
+        const char* root = EDITOR_CODE_ROOT;
+        darray_push(paths, root);
+    }
+    for (u32 i = 0; i < code_count; ++i) {
+        const char* path = code->folders[i];
+        darray_push(paths, path);
     }
     const u32 found = (u32)darray_length(paths);
     if (found) qsort(paths, found, sizeof(const char*), folders_compare);
@@ -293,6 +306,7 @@ void panel_asset_browser_refresh(EDITOR* editor) {
     ASSET_REGISTRY* registry = resource_system_registry();
     if (!registry) return;
     const u64 revision = asset_registry_revision_get(registry);
+    if (editor_code_files_refresh(editor)) state->is_old = true;
     if (!state->is_old && state->revision == revision && state->filter == state->filter_seen && strcmp(state->search, state->search_seen) == 0) return;
     state->is_old = false;
     state->revision = revision;
@@ -301,9 +315,11 @@ void panel_asset_browser_refresh(EDITOR* editor) {
     darray_clear(state->texts);
     darray_clear(state->rows);
     darray_clear(state->folders);
-    folders_read(state, registry);
+    const EDITOR_CODE_FILES* code = &editor->code_files;
+    folders_read(state, registry, code);
     const u32 count = asset_registry_count(registry);
     state->file_count = 0;
+    for (u32 i = 0; code->files && i < darray_length(code->files); ++i) row_add(state, code->files[i], false);
     for (u32 i = 0; i < count; ++i) {
         ASSET_INFO info;
         if (!asset_registry_at(registry, i, &info) || info.key[0]) continue;
@@ -338,6 +354,10 @@ static void move_do(EDITOR* editor) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     state->is_asking_move = false;
     const u32 count = (u32)darray_length(state->move_from);
+    if (count && editor_code_is_path(state->move_from[0])) {
+        for (u32 i = 0; i < count; ++i) if (!editor_code_rename(editor, state->move_from[i], state->move_to[i])) break;
+        return;
+    }
     ASSET_MOVE* moves = darray_reserve(ASSET_MOVE, count + 1);
     for (u32 i = 0; i < count; ++i) {
         ASSET_MOVE move = {.from = state->move_from[i], .to = state->move_to[i]};
@@ -351,6 +371,10 @@ static void move_ask(EDITOR* editor) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     const u32 count = (u32)darray_length(state->move_from);
     if (!count) return;
+    if (editor_code_is_path(state->move_from[0])) {
+        move_do(editor);  // nothing refers to them
+        return;
+    }
     ASSET_MOVE* moves = darray_reserve(ASSET_MOVE, count + 1);
     for (u32 i = 0; i < count; ++i) {
         ASSET_MOVE move = {.from = state->move_from[i], .to = state->move_to[i]};
@@ -382,6 +406,10 @@ void panel_asset_browser_move_dragged(EDITOR* editor, const char* folder) {
     char** dragged = editor->assets.dragged;
     for (u32 i = 0; i < darray_length(dragged); ++i) {
         char to[VFS_PATH_MAX];
+        if (editor_code_is_path(dragged[i]) != editor_code_is_path(folder)) {
+            ui_toast(UI_TOAST_INFO, "Code and assets stay in their own folders.", 0.0f);
+            continue;
+        }
         if (!can_change(editor, dragged[i]) || is_in(dragged[i], folder) || strcmp(dragged[i], folder) == 0 || !editor_assets_path_join(folder, editor_assets_name(dragged[i]), to)) continue;
         // It goes along with a folder that is dragged too.
         b8 goes_along = false;
@@ -404,7 +432,7 @@ void panel_asset_browser_rename_begin(EDITOR* editor) {
     const u32 count = editor_assets_selected_count(editor);
     if (count != 1) return;
     const char* path = editor->assets.selected[0];
-    if (!can_change(editor, path) || strcmp(path, ROOT) == 0) return;
+    if (!can_change(editor, path) || strcmp(path, ROOT) == 0 || strcmp(path, EDITOR_CODE_ROOT) == 0) return;
     snprintf(state->rename_path, sizeof(state->rename_path), "%s", path);
     const char* name = editor_assets_name(path);
     snprintf(state->rename_text, sizeof(state->rename_text), "%.*s", (int)(strlen(name) - strlen(ending_of(path))), name);
@@ -440,6 +468,16 @@ void panel_asset_browser_rename_commit(EDITOR* editor, const char* name) {
     move_ask(editor);
 }
 
+// Shows what was just made, and asks for its name.
+static void new_begin(EDITOR* editor, const char* path) {
+    char folder[VFS_PATH_MAX];
+    editor_assets_folder_of(path, folder);
+    panel_asset_browser_folder_open(editor, folder);
+    expand_to(&editor->asset_browser, folder);
+    editor_assets_select(editor, path);
+    panel_asset_browser_rename_begin(editor);
+}
+
 b8 panel_asset_browser_folder_new(EDITOR* editor) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     if (!can_change(editor, state->folder)) return false;
@@ -450,17 +488,42 @@ b8 panel_asset_browser_folder_new(EDITOR* editor) {
         if (!editor_assets_path_join(state->folder, name, path)) return false;
         if (!filesystem_exists(path)) break;
     }
-    if (!asset_files_folder_create(resource_system_registry(), path, reason)) {
+    if (editor_code_is_path(path)) {
+        editor->code_files.is_old = true;
+        if (!filesystem_folder_create(path)) snprintf(reason, sizeof(reason), "The folder can't be made there.");
+    } else if (!asset_files_folder_create(resource_system_registry(), path, reason) && !reason[0]) {
+        snprintf(reason, sizeof(reason), "The folder can't be made there.");
+    }
+    if (reason[0]) {
         ui_toast(UI_TOAST_ERROR, reason, 8.0f);
         return false;
     }
-    char folder[VFS_PATH_MAX];
-    memcpy(folder, state->folder, sizeof(folder));
-    panel_asset_browser_folder_open(editor, folder);
-    expand_to(state, folder);
-    editor_assets_select(editor, path);
-    panel_asset_browser_rename_begin(editor);
+    new_begin(editor, path);
     return true;
+}
+
+b8 panel_asset_browser_code_new(EDITOR* editor, E_EDITOR_CODE_FILE kind) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    // Only src/ is compiled.
+    const b8 is_top = strcmp(state->folder, EDITOR_CODE_ROOT) == 0;
+    char path[VFS_PATH_MAX];
+    if (!editor_code_is_path(state->folder) || !editor_code_file_new(editor, is_top ? EDITOR_CODE_ROOT "src" : state->folder, kind, path)) return false;
+    new_begin(editor, path);
+    return true;
+}
+
+b8 panel_asset_browser_material_new(EDITOR* editor) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    char path[VFS_PATH_MAX];
+    if (!can_change(editor, state->folder) || editor_code_is_path(state->folder) || !editor_material_file_new(editor, state->folder, path)) return false;
+    new_begin(editor, path);
+    return true;
+}
+
+void panel_asset_browser_code_changed(EDITOR* editor) {
+    editor->code_files.is_old = true;
+    if (paths_find(editor->asset_browser.expanded, EDITOR_CODE_ROOT) < 0) editor->asset_browser.expanded = paths_add(editor->asset_browser.expanded, EDITOR_CODE_ROOT);
+    engine_request_redraw();
 }
 
 static void delete_user_add(const char* user_path, const char* path, void* user) {
@@ -476,7 +539,7 @@ void panel_asset_browser_delete_ask(EDITOR* editor) {
     paths_clear(state->delete_paths);
     paths_clear(state->delete_users);
     char** selected = editor->assets.selected;
-    for (u32 i = 0; i < darray_length(selected); ++i) if (can_change(editor, selected[i]) && strcmp(selected[i], ROOT) != 0) state->delete_paths = paths_add(state->delete_paths, selected[i]);
+    for (u32 i = 0; i < darray_length(selected); ++i) if (can_change(editor, selected[i]) && strcmp(selected[i], ROOT) != 0 && strcmp(selected[i], EDITOR_CODE_ROOT) != 0) state->delete_paths = paths_add(state->delete_paths, selected[i]);
     const u32 count = (u32)darray_length(state->delete_paths);
     if (!count) return;
     asset_files_users(resource_system_registry(), (const char* const*)state->delete_paths, count, delete_user_add, state);
@@ -529,12 +592,6 @@ void panel_asset_browser_twins_fix(EDITOR* editor) {
 //END Changing files
 
 //START Questions
-static void choices_begin(void) {
-    UI_BOX* row = ui_row_begin("choices");
-    row->size[UI_AXIS_X] = UI_GROW(1);
-    row->layout.main_align = UI_ALIGN_END;
-}
-
 static void lines_build(char** lines) {
     const u32 count = (u32)darray_length(lines);
     for (u32 i = 0; i < count && i < LISTED_MAX; ++i) {
@@ -554,7 +611,7 @@ static void move_question_build(EDITOR* editor) {
     if (!ui_modal_begin_key("##asset_move", "Some files wouldn't be found", &is_open)) return;
     ui_paragraph("These models look for their pictures at a place, not by an ID. They wouldn't find them after this. Move both together, or export the model again afterwards.");
     lines_build(state->move_breaks);
-    choices_begin();
+    editor_choices_begin();
     const b8 cancels = ui_button("Cancel"), moves = ui_button("Move Anyway");
     ui_row_end();
     if ((cancels || moves) && is_open) ui_popup_close();
@@ -566,6 +623,25 @@ static void move_question_build(EDITOR* editor) {
 static b8 is_deleted(const PANEL_ASSET_BROWSER_STATE* state, const char* path) {
     for (u32 i = 0; path[0] && i < darray_length(state->delete_paths); ++i) if (editor_assets_is_inside(path, state->delete_paths[i])) return true;
     return false;
+}
+
+// Code and assets can be selected together.
+static void paths_remove_all(EDITOR* editor, b8 to_trash) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    const u32 count = (u32)darray_length(state->delete_paths);
+    const char** paths = darray_reserve(const char*, count + 1);
+    for (u32 is_code = 0; is_code < 2; ++is_code) {
+        darray_clear(paths);
+        for (u32 i = 0; i < count; ++i) {
+            const char* path = state->delete_paths[i];
+            if (editor_code_is_path(path) == (b8)is_code) darray_push(paths, path);
+        }
+        const u32 found = (u32)darray_length(paths);
+        if (!found) continue;
+        if (is_code) editor_code_remove(editor, paths, found, to_trash);
+        else editor_assets_remove(editor, paths, found, to_trash);
+    }
+    darray_destroy(paths);
 }
 
 static void delete_question_build(EDITOR* editor) {
@@ -584,19 +660,21 @@ static void delete_question_build(EDITOR* editor) {
         UI_BOX* warning = ui_paragraph(UI_ICON_ALERT_TRIANGLE " It is still in use, and will be missing there:");
         warning->style.text_color = ui_theme_get()->accent;
         lines_build(state->delete_users);
+    } else if (editor_code_is_path(state->delete_paths[0])) {
+        ui_paragraph("Code that includes or calls what is in it doesn't build anymore then.");
     } else {
         ui_paragraph("No other asset uses it. Code that loads it by its name isn't known here.");
     }
     if (is_deleted(state, editor->scene_io.path)) ui_paragraph("The scene that is open is among them.");
     if (is_deleted(state, editor->project.entry_scene_path)) ui_paragraph("The game starts with a scene that is among them.");
     if (!has_trash) ui_paragraph("There is no trash here: it can't be brought back.");
-    choices_begin();
+    editor_choices_begin();
     const b8 cancels = ui_button("Cancel"), deletes = ui_button_key("delete", has_trash ? UI_ICON_TRASH_2 " Move to Trash" : UI_ICON_TRASH_2 " Delete for Good");
     ui_row_end();
     if ((cancels || deletes) && is_open) ui_popup_close();
     ui_modal_end();
     if (deletes || cancels || !is_open) state->is_asking_delete = false;
-    if (deletes) editor_assets_remove(editor, (const char* const*)state->delete_paths, count, has_trash);
+    if (deletes) paths_remove_all(editor, has_trash);
 }
 
 static void twins_question_build(EDITOR* editor) {
@@ -621,7 +699,7 @@ static void twins_question_build(EDITOR* editor) {
         snprintf(text, sizeof(text), "and %u more, where the newer file gets the new ID", count - LISTED_MAX);
         ui_paragraph(text);
     }
-    choices_begin();
+    editor_choices_begin();
     const b8 cancels = ui_button("Cancel"), fixes = ui_button("Give New IDs");
     ui_row_end();
     if ((cancels || fixes) && is_open) ui_popup_close();
@@ -655,7 +733,9 @@ typedef struct ACTIONS {
     char open_folder[VFS_PATH_MAX];
     char drop_folder[VFS_PATH_MAX];
     char add[VFS_PATH_MAX];  // to the scene
-    b8 copies, pastes, duplicates, renames, deletes, makes_folder, asks_twins;
+    char edit[VFS_PATH_MAX];  // in the text editor
+    b8 copies, pastes, duplicates, renames, deletes, makes_folder, makes_code, makes_material, asks_twins;
+    E_EDITOR_CODE_FILE code;
 } ACTIONS;
 
 static void path_build(EDITOR* editor, ACTIONS* actions) {
@@ -739,7 +819,10 @@ static void toolbar_build(EDITOR* editor, ACTIONS* actions) {
     ui_accessible_name("Kind of assets");
     if (icon_button("asset_view", state->is_grid ? UI_ICON_LIST : UI_ICON_LAYOUT_GRID, state->is_grid ? "Show a list" : "Show a grid", false)) state->is_grid = !state->is_grid;
     if (icon_button("asset_folder_new", UI_ICON_FOLDER_PLUS, "New folder", !can_change(editor, state->folder))) actions->makes_folder = true;
-    if (icon_button("asset_refresh", UI_ICON_REFRESH_CW, "Look for new and changed files. This also happens when the window gets the focus", !asset_system_is_watching())) asset_system_look(editor->assets.can_change);
+    if (icon_button("asset_refresh", UI_ICON_REFRESH_CW, "Look for new and changed files. This also happens when the window gets the focus", !asset_system_is_watching())) {
+        asset_system_look(editor->assets.can_change);
+        editor->code_files.is_old = true;
+    }
     ui_row_end();
     ui_row_end();
 }
@@ -760,7 +843,7 @@ static void notes_build(EDITOR* editor, ACTIONS* actions) {
         if (editor->assets.can_change && ui_button("Fix...")) actions->asks_twins = true;
         ui_row_end();
     }
-    if (!editor->assets.can_change) {
+    if (!editor->assets.can_change && !editor_code_is_path(state->folder)) {
         editor_muted(ui_paragraph(asset_system_is_watching() ? "Read only: this program runs from a copy of the project's assets." : "Read only: this program can't import assets. They can be looked at and dragged."));
     }
 }
@@ -858,6 +941,31 @@ static void rename_build(EDITOR* editor) {
     panel_asset_browser_rename_commit(editor, name);
 }
 
+static b8 is_text(const ASSET_ROW* row, const char* path) {
+    return !row->is_folder && editor_text_editor_is_supported() && (row->type == ASSET_TYPE_SHADER || editor_code_is_path(path));
+}
+
+static void code_menu_build(EDITOR* editor, ACTIONS* actions) {
+    if (!editor_code_is_path(editor->asset_browser.folder)) return;
+    static const struct {
+        const char* name;
+        E_EDITOR_CODE_FILE kind;
+        b8 is_zig;
+    } kinds[] = {{"New C File", EDITOR_CODE_FILE_C, false}, {"New C Header", EDITOR_CODE_FILE_HEADER, false}, {"New Zig File", EDITOR_CODE_FILE_ZIG, true}};
+    for (u32 i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+        if (kinds[i].is_zig != editor->code_files.is_zig || !ui_menu_item_ex(kinds[i].name, &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_PLUS})) continue;
+        actions->makes_code = true;
+        actions->code = kinds[i].kind;
+    }
+}
+
+static void new_menu_build(EDITOR* editor, ACTIONS* actions) {
+    code_menu_build(editor, actions);
+    const b8 is_changeable = can_change(editor, editor->asset_browser.folder);
+    if (!editor_code_is_path(editor->asset_browser.folder) && ui_menu_item_ex("New Material", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PALETTE, .is_disabled = !is_changeable})) actions->makes_material = true;
+    if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !is_changeable})) actions->makes_folder = true;
+}
+
 static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const ASSET_ROW* row, ACTIONS* actions) {
     if (!ui_context_menu_begin("##asset_menu", box)) return;
     const u32 count = editor_assets_selected_count(editor);
@@ -871,6 +979,7 @@ static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const 
     if (row->type == ASSET_TYPE_SCENE || row->type == ASSET_TYPE_MODEL || row->type == ASSET_TYPE_PREFAB) {
         if (ui_menu_item_ex("Add to the Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLUS, .is_disabled = !editor->edit.tree || row->is_copy})) snprintf(actions->add, sizeof(actions->add), "%s", path);
     }
+    if (is_text(row, path) && ui_menu_item_ex("Open in Text Editor", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_EXTERNAL_LINK})) snprintf(actions->edit, sizeof(actions->edit), "%s", path);
     if (ui_menu_item_ex("Copy Path", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_COPY})) platform_clipboard_set_text(path, (u32)strlen(path));
     ui_separator(0);
     if (ui_menu_item_ex("Copy", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILES, .shortcut = "Ctrl+C", .is_disabled = !editor_can_copy(editor)})) actions->copies = true;
@@ -879,7 +988,7 @@ static void row_menu_build(EDITOR* editor, UI_BOX* box, const char* path, const 
     if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = !is_one || !is_changeable})) actions->renames = true;
     if (ui_menu_item_ex("Delete...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = !is_changeable})) actions->deletes = true;
     ui_separator(0);
-    if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !is_changeable})) actions->makes_folder = true;
+    new_menu_build(editor, actions);
     ui_menu_end();
 }
 
@@ -917,7 +1026,7 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
         box->style.background = background;
         box->style.corner_radius = theme->corner_radius;
         const Color color = is_selected ? theme->button_text : theme->text;
-        UI_BOX* icon = ui_label(row.is_copy ? UI_ICON_ALERT_TRIANGLE : row.is_folder ? UI_ICON_FOLDER : editor_assets_icon(row.type));
+        UI_BOX* icon = ui_label(row.is_copy ? UI_ICON_ALERT_TRIANGLE : row.is_folder ? UI_ICON_FOLDER : editor_code_is_path(path) ? UI_ICON_FILE_CODE : editor_assets_icon(row.type));
         icon->style.font_size = is_grid ? sizes->icon_size * 2.0f : sizes->icon_size;
         icon->style.text_color = row.is_folder || row.is_copy ? (is_selected ? color : theme->accent) : is_selected ? color : theme->text_muted;
         if (row.is_copy) ui_tooltip("Another file has the same ID");
@@ -939,7 +1048,7 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
                 editor_muted(where);
                 if (is_selected) where->style.text_color = color;
             } else if (!is_grid && !row.is_folder) {
-                UI_BOX* kind = ui_label(asset_type_name(row.type));
+                UI_BOX* kind = ui_label(editor_code_is_path(path) ? editor_code_kind(path) : asset_type_name(row.type));
                 kind->size[UI_AXIS_X] = UI_FIXED(sizes->font_size * 5.5f);
                 editor_muted(kind);
                 if (is_selected) kind->style.text_color = color;
@@ -954,6 +1063,7 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
             if (signal.double_clicked && row.is_folder) snprintf(actions->open_folder, sizeof(actions->open_folder), "%s", path);
             else if (signal.double_clicked && row.type == ASSET_TYPE_SCENE && editor->is_embedded) ui_toast(UI_TOAST_INFO, "The game opens its scenes itself. Drag this one into the Scene Tree to add it to the scene.", 6.0f);
             else if (signal.double_clicked && row.type == ASSET_TYPE_SCENE) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
+            else if (signal.double_clicked && is_text(&row, path)) snprintf(actions->edit, sizeof(actions->edit), "%s", path);
             else if (signal.clicked && shift) range_select(editor, index);
             else if (signal.clicked && control) editor_assets_select_toggle(editor, path);
             else if (signal.clicked || (signal.right_clicked && !is_selected)) editor_assets_select(editor, path);
@@ -1016,7 +1126,7 @@ static void rows_build(EDITOR* editor, ACTIONS* actions) {
     if (signal.clicked) editor_assets_select_clear(editor);
     if (!state->search[0] && !state->filter && folder_target(editor, column, state->folder)) memcpy(actions->drop_folder, state->folder, sizeof(state->folder));
     if (ui_context_menu_begin("##assets_menu", column)) {
-        if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !can_change(editor, state->folder)})) actions->makes_folder = true;
+        new_menu_build(editor, actions);
         if (ui_menu_item_ex("Paste", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_CLIPBOARD_PASTE, .shortcut = "Ctrl+V", .is_disabled = !editor_can_paste_files(editor)})) actions->pastes = true;
         ui_menu_end();
     }
@@ -1046,6 +1156,9 @@ void panel_asset_browser_build(EDITOR* editor) {
     if (actions.open_folder[0]) panel_asset_browser_folder_open(editor, actions.open_folder);
     if (actions.drop_folder[0]) panel_asset_browser_move_dragged(editor, actions.drop_folder);
     if (actions.add[0]) editor_scene_add(editor, actions.add, editor->edit.root);
+    if (actions.edit[0]) editor_text_open(editor, actions.edit, 0);
+    if (actions.makes_code) panel_asset_browser_code_new(editor, actions.code);
+    if (actions.makes_material) panel_asset_browser_material_new(editor);
     if (actions.makes_folder) panel_asset_browser_folder_new(editor);
     if (actions.copies) editor_copy(editor);
     if (actions.pastes) editor_paste(editor);

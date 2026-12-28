@@ -483,7 +483,7 @@ The guide was followed word by word in a new project. That found:
 
 **How it was made:** beginning with New Project, everything in the level was placed with the editor's own menus and fields. Code, materials and sounds are files, as the editor can't make them.
 
-**What it showed:** larger gaps are now [step 19](roadmap-editor.md#19-what-the-first-game-was-missing) of the roadmap. These were fixed:
+**What it showed:** the larger gaps were [closed later](#what-the-first-game-was-missing-2026-12-28). These were fixed at once:
 
 | Problem | Now |
 |---|---|
@@ -641,3 +641,71 @@ A game or a tool can use the Scene Tree and the Inspector without the whole edit
 - **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks.
 - **Builds:** Windows, web, Android, Quest, `-Dui=none` and `-Dui=imgui`.
 - **Not tried:** the level builder by a person, with real fingers, in a browser and on Windows.
+
+## What the first game was missing (2026-12-28)
+
+A game with code and own materials can now be made without a file manager. A text editor is only needed for code, and opens by itself.
+
+**New Project with code:** the window asks for a name, a folder and **No Code, C or Zig**. C and Zig write `build.zig` and a first source file, enter the library in the project and build it at once.
+- **Where the engine is** differs on every computer, so it is in `.ywmaa/engine.txt`, which isn't in source control. The editor writes it each time it opens the project. `build.zig` reads it and is the same for everybody, so `zig build` in a terminal works too once the editor has opened the project.
+- The files come from [templates](../editor_lib/templates), which are inside the program. `zig build test-docs` makes a project from each, builds it and plays it.
+- A project without code gets it later in the pane Project: **Add C Code** or **Add Zig Code**.
+
+**Opening code:**
+- The Asset Browser has a second folder **Code**, with `src/` and `build.zig`. New files, renaming and deleting work there too.
+- A double-click on a file opens it, and one on an error in the Console opens it at that line.
+- The editor looks for a known text editor that can jump to a line, and otherwise takes the system's program without the line. **Tools > Text Editor for Code** takes another one, or a command with `{file}` and `{line}`.
+
+**Materials** ([editor_materials.h](../editor_lib/src/editor_materials.h)):
+- **New Material** is in the Asset Browser's menu. The Inspector shows all values of a material, also those of an own shader, with a ball on top.
+- On an entity, **Edit** below the material shows the same values. Everything that uses the material changes.
+- Changes are seen at once, in the Viewport and on the ball. They can be undone together with those of the scene, and are saved with it: Ctrl+S, Play, and a question before they could be lost. Save and Revert are for one material alone.
+- Materials of the engine can only be looked at. **Copy to the Project** makes one that can be changed.
+
+**Copies of engine assets:** if other files are needed, a list asks which ones to copy too, and the copy uses the copied ones. A `_license.txt` always comes along.
+
+**Points and ways in the Viewport:** a field marked with `YPROP_POINT` or `YPROP_WAY` has a handle, such as the way of a `MOVER` or the center of a Collider. A click on it moves the arrows there.
+
+**Smaller things:**
+- Lists of assets show the name first, and the folder small beside it.
+- Numbers show up to three decimals if they have them: 0.75 isn't 0.8.
+- A component that was just added is scrolled into view, and another asset begins at its top.
+- An entity saved as a scene stays where it is, and the new scene begins at 0.
+- The color window opens beside the Inspector, not in the middle of the scene, and no longer covers questions.
+
+**How it works:**
+- A changed material that isn't saved is a text in memory, which the loader reads in place of the file (`material_file_text_set`). Numbers go to the material right away, everything else loads it again, and the old one stays until the new one is ready.
+- An undo step has the whole text of the material, which is small.
+- The ball is a [camera texture](renderer-history.md#cameras-that-draw-into-textures) with a scene and a light of its own.
+
+**Found on the way, and fixed:**
+
+| Problem | Now |
+|---|---|
+| Since the last change of the window's outputs, the Viewport had no grid, no arrows and no frame around the selection | they are back, and a build fails if the two limits differ again |
+| Dragging a number was many undo steps, in every pane | one |
+
+### How others do it
+
+| | Materials | Code of a new project |
+|---|---|---|
+| Godot | in the Inspector with a ball; a changed file is saved with the scene | none; a script is attached to a node, own editor for it |
+| Unity | in the Inspector with a ball; saved with the project | C#, made by the editor; opens the chosen editor at the line |
+| Unreal | instances in a window of their own, with a ball | C++ or none is chosen for a new project |
+| **Here** | in the Inspector with a ball, or on the entity itself | none, C or Zig |
+
+This table is from memory, not looked up again.
+
+**Known limits:**
+- Comments in a `.y_material` are lost when it is changed here and saved.
+- A copy of a material that has changes has what is in the file.
+- Inside a game (F7) there is no ball, because a frame draws either the world or a camera texture.
+- Lists and matrices of an own shader can only be changed in the file.
+
+**Checked:**
+- **Unit tests:** projects with C and Zig code, commands for text editors, copies with what they need, points, changing, undoing, saving and reverting materials, and a drag as one edit.
+- **Pictures of the editor:** 10 new ones. 14 others changed on purpose: names in place of paths, 0.35 in place of 0.3, and the buttons to add code.
+- **By script on a virtual X11 screen,** on Vulkan and WebGPU: a new Zig project up to the loaded library, opening code, a new material, all of the changes above with undo and saving, copying a material with its texture, and the way of a slider in Gem Run. In the testbed the material on an entity.
+- **All suites** with both UIs, pictures of the scene all the same in the 5 modes in Release and Debug, `--stress-swap=2` and `--stress-rebuild=2` without failures or leaks, also with the fair.
+- **Builds:** Windows, web, Android, Quest and `-Dui=none`.
+- **Not tried:** by a person, with real fingers, on Windows and macOS (also not which text editors are found there), and with a real text editor: the script had a stand-in that wrote down what it was asked to open.

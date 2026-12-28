@@ -6,6 +6,8 @@
 #include <assets/asset_types.h>
 #include <io/vfs.h>
 
+#include "editor_code_files.h"
+
 struct EDITOR;
 
 typedef struct ASSET_ROW {
@@ -93,5 +95,11 @@ void panel_asset_browser_delete_ask(struct EDITOR* editor);
 void panel_asset_browser_twins_ask(struct EDITOR* editor);
 void panel_asset_browser_twins_fix(struct EDITOR* editor);
 b8 panel_asset_browser_folder_new(struct EDITOR* editor);
+/** @brief A new file in the folder of the code that is shown. */
+b8 panel_asset_browser_code_new(struct EDITOR* editor, E_EDITOR_CODE_FILE kind);
+/** @brief A new material in the folder that is shown. */
+b8 panel_asset_browser_material_new(struct EDITOR* editor);
+/** @brief The project has got code: its folder is there, and open. */
+void panel_asset_browser_code_changed(struct EDITOR* editor);
 /** @brief Makes the lists again if they are old. */
 void panel_asset_browser_refresh(struct EDITOR* editor);

@@ -72,6 +72,8 @@ typedef enum YPROPERTY_FLAGS {
     YPROP_INSPECT = 0x2,    // In the Inspector.
     YPROP_NETWORK = 0x4,    // Sent to other players.
     YPROP_READONLY = 0x8,   // The Inspector shows it, but people can't change it there.
+    YPROP_POINT = 0x10,     // A VEC3, or an array or list of them: a place, from the entity on and along its own axes. The editor's Viewport has a handle for it.
+    YPROP_WAY = 0x20,       // The same for a way that the entity goes: added to its position, so along the axes of its parent.
     YPROP_ALL = YPROP_SERIALIZE | YPROP_INSPECT | YPROP_NETWORK,
 } YPROPERTY_FLAGS;
 

@@ -18,7 +18,7 @@ typedef struct MOVER_COMP {
 
 #define MOVER_COMP_DEFAULT ((MOVER_COMP){.seconds = 10.0f})
 YPROPERTY_STRUCT(MOVER_COMP, MOVER_COMP_DEFAULT,
-    YPROPERTY_VEC3(MOVER_COMP, way, YPROP_ALL, .tooltip = "How far it goes from where it is, first in this direction and then as far in the other one"),
+    YPROPERTY_VEC3(MOVER_COMP, way, YPROP_ALL | YPROP_WAY, .tooltip = "How far it goes from where it is, first in this direction and then as far in the other one"),
     YPROPERTY_F32(MOVER_COMP, seconds, YPROP_ALL, .min = 0.1, .max = 1000.0, .tooltip = "How long it takes to go there, to the other end and back"),
     YPROPERTY_F32(MOVER_COMP, pause, YPROP_ALL, .min = 0.0, .max = 10.0, .tooltip = "With 0 it turns around at once. The higher, the longer it waits at both ends"),
     YPROPERTY_F32(MOVER_COMP, turning, YPROP_ALL, .min = -360.0, .max = 360.0, .tooltip = "In degrees per second, around its Y axis"));

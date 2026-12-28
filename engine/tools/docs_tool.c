@@ -792,6 +792,23 @@ static EXAMPLE* examples_find(DOC* docs) {
     return examples;
 }
 
+// What the guide shows of a new project is what the editor writes.
+static void templates_check(EXAMPLE* examples) {
+    static const struct { const char* page; const char* file; const char* path; } templates[] = {
+        {"first-steps", "src/my_game.c", "editor_lib/templates/c/src/my_game.c"},
+        {"zig", "src/engine.h", "editor_lib/templates/zig/src/engine.h"},
+    };
+    for (u32 i = 0; i < sizeof(templates) / sizeof(templates[0]); ++i) {
+        char* wanted = file_read(templates[i].path);
+        if (wanted) trim_end(wanted);
+        b8 is_same = false;
+        for (u32 k = 0; wanted && k < darray_length(examples); ++k) {
+            if (strcmp(examples[k].where, templates[i].page) == 0 && strcmp(examples[k].file, templates[i].file) == 0) { trim_end(examples[k].text); is_same = strcmp(examples[k].text, wanted) == 0; }
+        }
+        if (!is_same) PROBLEM("%s.md: %s isn't the same as %s.", templates[i].page, templates[i].file, templates[i].path);
+    }
+}
+
 static void examples_check(EXAMPLE* examples, const char* header_file) {
     const u32 count = (u32)darray_length(examples);
     for (u32 i = 0; i < count; ++i) {
@@ -874,6 +891,7 @@ int main(int count, char** arguments) {
             reference_check(&folder);
             links_check(docs);
             examples_check(examples, arguments[3]);
+            templates_check(examples);
         } else {
             examples_write(examples, arguments[3]);
         }

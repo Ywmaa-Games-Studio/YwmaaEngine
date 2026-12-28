@@ -27,6 +27,8 @@ struct CAMERA_TEXTURE {
     struct RENDER_SCENE* scene;
     Camera* camera;
     b8 shows_debug_lines;
+    b8 has_own_light;
+    DIRECTIONAL_LIGHT_DATA light;
     u32 width, height;                // of the picture
     u32 wanted_width, wanted_height;  // of the place it is shown in
     u32 settle_frames;
@@ -74,6 +76,8 @@ CAMERA_TEXTURE* camera_texture_create(const CAMERA_TEXTURE_CONFIG* config) {
     texture->scene = config->scene;
     texture->camera = config->camera;
     texture->shows_debug_lines = config->shows_debug_lines;
+    texture->has_own_light = config->has_own_light;
+    texture->light = (DIRECTIONAL_LIGHT_DATA){.color = config->light_color, .direction = config->light_direction};
     texture->wanted_width = config->width;
     texture->wanted_height = config->height;
     // In the order they were made.
@@ -165,7 +169,11 @@ static u64 hash_add(u64 hash, const void* data, u64 size) {
 // What is the same for all of them.
 static u64 shared_content_get(void) {
     const u64 revisions[3] = {renderer_resources_revision_get(), renderer_graphics_settings_revision_get(), material_system_revision_get()};
-    u64 hash = hash_add(1, revisions, sizeof(revisions));
+    return hash_add(1, revisions, sizeof(revisions));
+}
+
+// Of all scenes together.
+static u64 lights_content_get(u64 hash) {
     const DIRECTIONAL_LIGHT* sun = light_system_directional_light_get();
     if (sun) hash = hash_add(hash, &sun->data, sizeof(sun->data));
     static POINT_LIGHT_DATA lights[MAX_POINT_LIGHTS];
@@ -187,11 +195,11 @@ static f32 aspect_get(const CAMERA_TEXTURE* texture) {
     return (f32)texture->wanted_width / (f32)texture->wanted_height;
 }
 
-static u64 content_get(CAMERA_TEXTURE* texture, u64 shared, u64 lines) {
+static u64 content_get(CAMERA_TEXTURE* texture, u64 shared, u64 lights, u64 lines) {
     const Matrice4 matrices[2] = {camera_view_get(texture->camera), camera_projection_get(texture->camera, aspect_get(texture))};
     const u64 values[4] = {texture->shows_debug_lines ? lines : 0, (u64)(uintptr_t)texture->scene, render_scene_picture_revision_get(texture->scene),
                            (u64)texture->width << 32 | texture->height};
-    const u64 hash = hash_add(hash_add(shared, matrices, sizeof(matrices)), values, sizeof(values));
+    const u64 hash = hash_add(hash_add(texture->has_own_light ? shared : lights, matrices, sizeof(matrices)), values, sizeof(values));
     return hash ? hash : 1;
 }
 
@@ -214,7 +222,7 @@ u32 camera_texture_turn_get(const CAMERA_TEXTURE_TURN* all, u32 count, u32 last,
 
 b8 camera_textures_packet_add(RENDER_PACKET* packet, FRAME_DATA* frame_data) {
     if (!textures || platform_xr_requested()) return true;
-    const u64 shared = shared_content_get();
+    const u64 shared = shared_content_get(), lights = lights_content_get(shared);
     const u64 lines = lines_content_get(1);
     u32 count = 0, last = INVALID_ID;
     b8 is_waiting = false;
@@ -237,7 +245,7 @@ b8 camera_textures_packet_add(RENDER_PACKET* packet, FRAME_DATA* frame_data) {
         turn_textures[count] = texture;
         turns[count++] = (CAMERA_TEXTURE_TURN){
             .is_shown = is_shown,
-            .content = is_shown ? content_get(texture, shared, lines) : 0,
+            .content = is_shown ? content_get(texture, shared, lights, lines) : 0,
             .drawn_content = texture->drawn_content,
             .is_exact = texture->is_exact};
     }
@@ -256,6 +264,9 @@ b8 camera_textures_packet_add(RENDER_PACKET* packet, FRAME_DATA* frame_data) {
         .width = texture->width,
         .height = texture->height,
         .shows_debug_lines = texture->shows_debug_lines,
+        .has_own_light = texture->has_own_light,
+        .light_color = texture->light.color,
+        .light_direction = texture->light.direction,
         .view_count = 2,
         .views = linear_allocator_allocate(frame_data->frame_allocator, sizeof(RENDER_VIEW_PACKET) * 2)};
     if (!packet->camera.views ||

@@ -116,6 +116,19 @@ static b8 has_selected_parent(const EDITOR* editor, ENTITY_HANDLE entity) {
     return false;
 }
 
+static b8 point_get(const EDITOR* editor, EDITOR_POINT* out_point) {
+    return editor_point_get(editor, &editor->gizmo.point, out_point);
+}
+
+static E_EDITOR_TOOL tool_get(const EDITOR* editor) {
+    EDITOR_POINT point;
+    return point_get(editor, &point) ? EDITOR_TOOL_MOVE : editor->gizmo.tool;
+}
+
+void editor_gizmo_point_leave(EDITOR_GIZMO* gizmo) {
+    gizmo->point = (EDITOR_POINT_ID){0};
+}
+
 // Where the handles are. False if nothing is selected that has a place.
 static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3]) {
     const SCENE_TREE* tree = editor->edit.tree;
@@ -133,9 +146,12 @@ static b8 place_get(const EDITOR* editor, Vector3* out_pivot, Vector3 out_axes[3
     }
     if (!count) return false;
     *out_pivot = Vector3_multiply_scalar(sum, 1.0f / (f32)count);
+    EDITOR_POINT point;
+    const b8 is_point = point_get(editor, &point);
+    if (is_point) *out_pivot = point.world;
     // Sizes are always along an entity's own axes.
     const b8 is_local = editor->gizmo.is_quick ? editor->gizmo.is_quick_local : editor->gizmo.is_local;
-    if (!is_local && editor->gizmo.tool != EDITOR_TOOL_SCALE) return true;
+    if (!is_local && (is_point || editor->gizmo.tool != EDITOR_TOOL_SCALE)) return true;
     const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, editor->edit.selection.primary, tree->world_transform);
     for (u32 i = 0; world && i < 3; ++i) {
         const Vector3 row = matrix_row(&world->matrix, i);
@@ -166,6 +182,11 @@ static b8 items_collect(EDITOR* editor) {
         const WORLD_TRANSFORM_COMP* parent = links && entity_handle_is_valid(links->parent) ? yworld_get(tree->world, links->parent, tree->world_transform) : 0;
         if (parent) item->to_parent = Matrice4_inverse(parent->matrix);
     }
+    EDITOR_POINT point;
+    if (gizmo->item_count == 1 && point_get(editor, &point)) {
+        gizmo->point_start = point.value;
+        gizmo->items[0].to_parent = Matrice4_inverse(point.space);
+    }
     return gizmo->item_count > 0;
 }
 //END Selection
@@ -181,6 +202,11 @@ static void items_place(EDITOR* editor, const EDITOR_GIZMO_ITEM* item, Vector3 d
 }
 
 static void items_move(EDITOR* editor, Vector3 distance) {
+    EDITOR_POINT point;
+    if (editor->gizmo.item_count == 1 && point_get(editor, &point)) {
+        editor_point_set(editor, &point.id, Vector3_add(editor->gizmo.point_start, direction_transform(distance, &editor->gizmo.items[0].to_parent)));
+        return;
+    }
     for (u32 i = 0; i < editor->gizmo.item_count; ++i) items_place(editor, &editor->gizmo.items[i], distance);
 }
 
@@ -282,7 +308,7 @@ static f32 ring_distance(const EDITOR_VIEW* view, Vector2 pointer, Vector3 pivot
 }
 
 static E_GIZMO_HANDLE handle_find(const EDITOR* editor, const EDITOR_VIEW* view, Vector2 pointer, f32 ui_scale, Vector3 pivot, const Vector3 axes[3]) {
-    const E_EDITOR_TOOL tool = editor->gizmo.tool;
+    const E_EDITOR_TOOL tool = tool_get(editor);
     Vector2 center;
     if (!editor_view_project(view, pivot, &center)) return GIZMO_HANDLE_NONE;
     const f32 size = editor_view_length(view, pivot, SIZE * ui_scale);
@@ -342,12 +368,13 @@ static b8 drag_begin(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO
     static const char* const labels[EDITOR_TOOL_COUNT] = {"", "Move", "Rotate", "Scale"};
     EDITOR_GIZMO* gizmo = &editor->gizmo;
     if (!editor->edit.undo || !place_get(editor, &gizmo->pivot, gizmo->axes) || !items_collect(editor)) return false;
+    const E_EDITOR_TOOL tool = tool_get(editor);
     gizmo->pivot_now = gizmo->pivot;
     gizmo->start_pointer = input->pointer;
     gizmo->dragged = handle;
     gizmo->text[0] = 0;
     b8 is_possible = true;
-    if (gizmo->tool == EDITOR_TOOL_ROTATE) {
+    if (tool == EDITOR_TOOL_ROTATE) {
         const Vector3 axis = turn_axis_get(gizmo, view), to_camera = Vector3_normalized(Vector3_sub(view->position, gizmo->pivot));
         gizmo->angle = 0.0f;
         gizmo->is_edge_on = yabs(Vector3_dot(axis, to_camera)) < 0.2f;
@@ -368,14 +395,15 @@ static b8 drag_begin(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO
         }
     } else if (is_axis(handle)) {
         is_possible = axis_hit(view, input->pointer, gizmo->pivot, gizmo->axes[handle - GIZMO_HANDLE_X], &gizmo->start_distance);
-        if (gizmo->tool == EDITOR_TOOL_SCALE) is_possible = is_possible && yabs(gizmo->start_distance) > 1e-6f;
-    } else if (gizmo->tool == EDITOR_TOOL_MOVE) {
+        if (tool == EDITOR_TOOL_SCALE) is_possible = is_possible && yabs(gizmo->start_distance) > 1e-6f;
+    } else if (tool == EDITOR_TOOL_MOVE) {
         is_possible = plane_hit(view, input->pointer, gizmo->pivot, plane_normal_get(gizmo, view), &gizmo->start_point);
     }
     if (is_possible) {
         // What is typed or dragged in the Inspector is a step of its own.
         panel_inspector_edit_finish(&editor->edit, &editor->inspector_panel);
-        is_possible = yundo_group_begin(editor->edit.journal, labels[gizmo->tool]);
+        EDITOR_POINT point;
+        is_possible = yundo_group_begin(editor->edit.journal, point_get(editor, &point) ? "Move Point" : labels[tool]);
     }
     if (!is_possible) gizmo->dragged = GIZMO_HANDLE_NONE;
     return is_possible;
@@ -412,7 +440,9 @@ static void drag_move(EDITOR* editor, const EDITOR_VIEW* view, Vector2 pointer, 
     }
     gizmo->pivot_now = Vector3_add(gizmo->pivot, distance);
     items_move(editor, distance);
-    distance_text(gizmo, distance);
+    EDITOR_POINT moved;
+    // Of a point, what it is now: that is the number in the Inspector.
+    distance_text(gizmo, point_get(editor, &moved) ? moved.value : distance);
 }
 
 static void drag_rotate(EDITOR* editor, const EDITOR_VIEW* view, Vector2 pointer, b8 snaps) {
@@ -489,6 +519,7 @@ b8 editor_gizmo_quick_begin(EDITOR* editor, const EDITOR_VIEW* view, E_EDITOR_TO
         if (editor->edit.is_document) scene_tree_update(editor->edit.tree);
     }
     b8 is_possible = editor->edit.undo && tool != EDITOR_TOOL_SELECT && !editor_gizmo_is_dragging(gizmo);
+    if (tool != EDITOR_TOOL_MOVE || is_in_step) editor_gizmo_point_leave(gizmo);  // a point has no size, and a copy is an entity
     const E_EDITOR_TOOL tool_before = gizmo->tool;
     if (is_possible) {
         gizmo->tool = tool;
@@ -647,6 +678,35 @@ static void quick_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_G
 }
 //END Quick actions
 
+static b8 point_is_apart(const EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_POINT* point, f32 ui_scale) {
+    const WORLD_TRANSFORM_COMP* world = yworld_get(editor->edit.tree->world, point->id.entity, editor->edit.tree->world_transform);
+    Vector2 home, place;
+    return !world || !editor_view_project(view, matrix_row(&world->matrix, 3), &home) || !editor_view_project(view, point->world, &place) || distance_to_segment(place, home, home) > GRAB_DISTANCE * 1.5f * ui_scale;
+}
+
+// The point under the pointer, or the entity's own place while a point has the gizmo. What has it now isn't looked for.
+static b8 points_hover(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input) {
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    EDITOR_POINT points[EDITOR_POINTS_MAX], chosen;
+    const u32 count = editor_points_find(editor, points);
+    const b8 has_chosen = point_get(editor, &chosen);
+    f32 nearest = GRAB_DISTANCE * input->ui_scale;
+    Vector2 place;
+    for (u32 i = 0; i < count; ++i) {
+        if (has_chosen && editor_point_id_equals(&points[i].id, &chosen.id)) continue;
+        // One that is where the gizmo is, such as the middle of a collider: the arrows are more important. The Inspector moves it.
+        if (!point_is_apart(editor, view, &points[i], input->ui_scale)) continue;
+        if (!editor_view_project(view, points[i].world, &place)) continue;
+        const f32 distance = distance_to_segment(input->pointer, place, place);
+        if (distance >= nearest) continue;
+        nearest = distance;
+        gizmo->hovered_point = points[i].id;
+    }
+    const WORLD_TRANSFORM_COMP* world = has_chosen ? yworld_get(editor->edit.tree->world, chosen.id.entity, editor->edit.tree->world_transform) : 0;
+    if (!gizmo->hovered_point.component && world && editor_view_project(view, matrix_row(&world->matrix, 3), &place)) gizmo->is_home_hovered = distance_to_segment(input->pointer, place, place) < nearest;
+    return gizmo->is_home_hovered || gizmo->hovered_point.component;
+}
+
 b8 editor_gizmo_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
     if (gizmo->waits_for_release) {
@@ -672,16 +732,28 @@ b8 editor_gizmo_update(EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZ
             return true;
         }
         const b8 snaps = gizmo->is_snapping != input->inverts_snap;
-        if (gizmo->tool == EDITOR_TOOL_MOVE) drag_move(editor, view, input->pointer, snaps);
-        else if (gizmo->tool == EDITOR_TOOL_ROTATE) drag_rotate(editor, view, input->pointer, snaps);
+        const E_EDITOR_TOOL tool = tool_get(editor);
+        if (tool == EDITOR_TOOL_MOVE) drag_move(editor, view, input->pointer, snaps);
+        else if (tool == EDITOR_TOOL_ROTATE) drag_rotate(editor, view, input->pointer, snaps);
         else drag_scale(editor, view, input, snaps);
         return true;
     }
     Vector3 pivot, axes[3];
     gizmo->hovered = GIZMO_HANDLE_NONE;
+    gizmo->hovered_point = (EDITOR_POINT_ID){0};
+    gizmo->is_home_hovered = false;
     if (!input->is_over || gizmo->tool == EDITOR_TOOL_SELECT || !place_get(editor, &pivot, axes)) return false;
     // While something else is dragged with the button down, the handles aren't for it.
     if (input->is_down && !input->is_pressed) return false;
+    if (points_hover(editor, view, input)) {
+        if (!input->is_pressed) return true;
+        // It is taken right away, so one drag is enough.
+        gizmo->point = gizmo->hovered_point;
+        engine_request_redraw();
+        if (gizmo->is_home_hovered) gizmo->waits_for_release = true;
+        else drag_begin(editor, view, input, GIZMO_HANDLE_ALL);
+        return true;
+    }
     gizmo->hovered = handle_find(editor, view, input->pointer, input->ui_scale, pivot, axes);
     if (gizmo->hovered && input->is_pressed) drag_begin(editor, view, input, gizmo->hovered);
     return gizmo->hovered != GIZMO_HANDLE_NONE;
@@ -733,11 +805,35 @@ static void ring_draw(const EDITOR_VIEW* view, Vector3 pivot, Vector3 axis, f32 
     }
 }
 
+// The points of what is selected, with lines from the entity to each, or from one to the next in a list.
+static void points_draw(const EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale) {
+    const EDITOR_GIZMO* gizmo = &editor->gizmo;
+    const SCENE_TREE* tree = editor->edit.tree;
+    EDITOR_POINT points[EDITOR_POINTS_MAX], chosen;
+    const u32 count = editor_points_find(editor, points);
+    const b8 has_chosen = point_get(editor, &chosen);
+    const WORLD_TRANSFORM_COMP* world = count ? yworld_get(tree->world, points[0].id.entity, tree->world_transform) : 0;
+    if (!world) return;
+    const Vector3 home = matrix_row(&world->matrix, 3);
+    const Vector4 color = {{{0.25f, 0.9f, 0.95f, 1.0f}}}, hot = {{{1.0f, 0.85f, 0.2f, 1.0f}}};
+    const DEBUG_LINE_STYLE line = {.color = {{{color.x, color.y, color.z, 0.6f}}}, .width = 1.5f * ui_scale, .overlay = true};
+    for (u32 i = 0; i < count; ++i) {
+        const b8 is_chosen = has_chosen && editor_point_id_equals(&points[i].id, &chosen.id);
+        if (!is_chosen && !point_is_apart(editor, view, &points[i], ui_scale)) continue;
+        debug_line(points[i].is_next ? points[i - 1].world : home, points[i].world, &line);
+        const b8 is_hovered = editor_point_id_equals(&points[i].id, &gizmo->hovered_point);
+        if (!is_chosen) square_draw(view, points[i].world, 11.0f * ui_scale, is_hovered ? hot : color);
+    }
+    if (has_chosen) square_draw(view, home, 9.0f * ui_scale, gizmo->is_home_hovered ? hot : color);
+}
+
 void editor_gizmo_draw(EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale) {
     EDITOR_GIZMO* gizmo = &editor->gizmo;
     Vector3 pivot, axes[3];
     if (gizmo->tool == EDITOR_TOOL_SELECT || !place_get(editor, &pivot, axes)) return;
     if (gizmo->dragged) pivot = gizmo->pivot_now;
+    points_draw(editor, view, ui_scale);
+    const E_EDITOR_TOOL tool = tool_get(editor);
     // The axes that it is held to, from one side of the picture to the other.
     for (u32 i = 0; i < 3 && gizmo->is_quick; ++i) {
         const b8 is_used = is_axis(gizmo->dragged) ? i == (u32)(gizmo->dragged - GIZMO_HANDLE_X) : is_plane(gizmo->dragged) && i != (u32)(gizmo->dragged - GIZMO_HANDLE_YZ);
@@ -753,7 +849,7 @@ void editor_gizmo_draw(EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale) {
     Vector2 center;
     if (!editor_view_project(view, pivot, &center)) return;
     const f32 size = editor_view_length(view, pivot, SIZE * ui_scale), width = 3.0f * ui_scale;
-    if (gizmo->tool == EDITOR_TOOL_ROTATE) {
+    if (tool == EDITOR_TOOL_ROTATE) {
         for (u32 i = 0; i < 3; ++i) {
             const E_GIZMO_HANDLE handle = (E_GIZMO_HANDLE)(GIZMO_HANDLE_X + i);
             // Alone while it is dragged, so that the angle can be seen.
@@ -763,7 +859,7 @@ void editor_gizmo_draw(EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale) {
         if (!gizmo->dragged || gizmo->dragged == GIZMO_HANDLE_ALL) ring_draw(view, pivot, to_camera, size * VIEW_RING, true, handle_color(gizmo, GIZMO_HANDLE_ALL, 0.6f), width * 0.7f);
         return;
     }
-    const b8 moves = gizmo->tool == EDITOR_TOOL_MOVE;
+    const b8 moves = tool == EDITOR_TOOL_MOVE;
     for (u32 i = 0; i < 3 && moves; ++i) {
         const E_GIZMO_HANDLE handle = (E_GIZMO_HANDLE)(GIZMO_HANDLE_YZ + i);
         if (!plane_is_visible(view, pivot, axes[i])) continue;

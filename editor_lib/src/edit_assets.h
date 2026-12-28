@@ -5,6 +5,7 @@
 #include <assets/asset_registry.h>
 #include <core/yname.h>
 #include <defines.h>
+#include <io/vfs.h>
 #include <scene/scene_tree.h>
 
 struct EDIT_CONTEXT;
@@ -15,7 +16,9 @@ typedef struct ASSET_CHOICES {
     b8 has_box;
     const char* none;
     u64 revision;
-    const char** names;  // darrays
+    const char** paths;  // darrays. The registry's texts, 0 for what isn't a file
+    char** names;        // as edit_asset_name() writes them
+    char** folders;
     ASSET_ID* ids;
 } ASSET_CHOICES;
 
@@ -36,6 +39,12 @@ typedef struct EDIT_ASSETS {
 } EDIT_ASSETS;
 
 void edit_assets_destroy(EDIT_ASSETS* assets);
+
+/**
+ * @brief How a file is called in lists: the name first, which is where it differs from others, and its folder beside it.
+ * "res://materials/hazard.y_material" is "hazard" in "materials", and "engine://models/ball.obj" is "ball.obj" in "Engine/models".
+ */
+void edit_asset_name(const char* path, char out_name[VFS_PATH_MAX], char out_folder[VFS_PATH_MAX]);
 
 /** @brief A field for an asset. */
 typedef struct ASSET_SLOT {

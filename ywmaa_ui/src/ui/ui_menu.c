@@ -299,6 +299,10 @@ static b8 text_matches(const char* text, const char* filter) {
 }
 
 b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item_count) {
+    return ui_combo_details(label, selected, items, 0, item_count);
+}
+
+b8 ui_combo_details(const char* label, i32* selected, const char* const* items, const char* const* details, u32 item_count) {
     const UI_THEME* theme = ui_theme_get();
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !selected || !items) return false;
@@ -334,7 +338,8 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     popup->layout.padding = UI_EDGES_ALL(popup->layout.gap);
     popup->layout.float_anchor = UI_FLOAT_BELOW;
     popup->layout.float_offset.y = 2.0f;
-    popup->size[UI_AXIS_X] = UI_FIXED(trigger && trigger->rect.w > 180.0f ? trigger->rect.w : 180.0f);
+    const f32 least = details ? theme->font_size * 24.0f : 180.0f;
+    popup->size[UI_AXIS_X] = UI_FIXED(trigger && trigger->rect.w > least ? trigger->rect.w : least);
     ui_popup_style(popup);
 
     const UI_ID input_id = ui_id_from_label("##filter");
@@ -345,7 +350,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     const UI_BOX* input = ui_box_from_id(input_id);
     u32 match_count = 0;
     for (u32 i = 0; i < item_count; ++i) {
-        if (items[i] && text_matches(items[i], context->combo_filter)) matches[match_count++] = i;
+        if (items[i] && (text_matches(items[i], context->combo_filter) || (details && details[i] && text_matches(details[i], context->combo_filter)))) matches[match_count++] = i;
     }
     u32* highlight = &context->combo_highlight;
     b8 moved = false;
@@ -372,8 +377,9 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
         }
         for (u32 i = range.first; i < range.last; ++i) {
             ui_push_id_u64(matches[i]);
-            UI_BOX* item = ui_box_make("##item", UI_BOX_FLAG_CLICKABLE);
             const char* text = items[matches[i]];
+            const char* detail = details ? details[matches[i]] : 0;
+            UI_BOX* item = detail ? ui_box_begin("##item", UI_BOX_FLAG_CLICKABLE) : ui_box_make("##item", UI_BOX_FLAG_CLICKABLE);
             item->role = UI_ROLE_BUTTON;
             item->aria = UI_ARIA_OPTION;
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)matches[i] == *selected ? UI_ARIA_SELECTED : 0) | (i == *highlight ? UI_ARIA_HIGHLIGHTED : 0);
@@ -385,7 +391,23 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
             item->style.text_color = theme->button_text;
             item->style.font_size = theme->font_size;
             item->style.text_max_lines = 1;
-            ui_box_text_set(item, text);
+            if (detail) {
+                item->layout.axis = UI_AXIS_X;
+                item->layout.cross_align = UI_ALIGN_CENTER;
+                item->layout.gap = 8.0f;
+                // The name has all the room it needs before its folder has any.
+                UI_BOX* name = ui_part_text(text, (u32)string_length(text), theme->button_text, theme->font_size);
+                if (name) name->style.text_max_lines = 1;
+                UI_BOX* place = ui_part_text(detail, (u32)string_length(detail), theme->text_muted, theme->font_size * 0.85f);
+                if (place) {
+                    place->size[UI_AXIS_X] = UI_GROW(1);
+                    place->style.text_align = UI_TEXT_ALIGN_END;
+                    place->style.text_max_lines = 1;
+                }
+                ui_box_end();
+            } else {
+                ui_box_text_set(item, text);
+            }
             if (ui_box_signal(item).clicked) chosen = (i32)matches[i];
             ui_pop_id();
         }

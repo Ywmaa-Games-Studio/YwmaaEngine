@@ -59,6 +59,8 @@ void editor_scene_io_destroy(struct EDITOR* editor);
 
 /** @brief Whether something would be lost without saving. Never inside a game. */
 b8 editor_scene_is_unsaved(const struct EDITOR* editor);
+/** @brief The same, or a material has changes that aren't saved. Both are saved together. */
+b8 editor_is_unsaved(const struct EDITOR* editor);
 /** @brief "main.y_scene", or "New Scene". */
 const char* editor_scene_name(const struct EDITOR* editor);
 

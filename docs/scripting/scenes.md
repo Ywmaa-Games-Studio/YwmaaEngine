@@ -126,6 +126,17 @@ New entities, removed ones and other parents are noticed without it. Your own co
 - An entity's `position` counts from its parent. Where it is in the world is in `WORLD_TRANSFORM_COMP`, which is only for reading.
 - Removing an entity removes everything below it.
 
+## Change how things look
+
+A material says which color something has, how rough it is and how light falls on it.
+
+1. In the **Asset Browser**, right-click in a folder below **Assets**, and choose **New Material**. Type its name.
+2. Change its color and other values in the **Inspector**. The ball at the top shows it at once.
+3. Drag it from the Asset Browser onto something in the Viewport.
+4. Press **Ctrl+S**. It saves the materials together with the scene.
+
+You can also select something in the scene and open **Edit** below its material. Everything that uses this material changes. A material of the engine can't be changed: press **Copy to the Project** first.
+
 ## Change the whole picture
 
 Fog, pale colors or lines as in a comic: a `PictureEffect` changes everything the camera sees, but not the UI.

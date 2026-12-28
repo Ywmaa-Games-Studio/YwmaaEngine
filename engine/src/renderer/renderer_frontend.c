@@ -2210,6 +2210,12 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
 
     // STAGE_RENDER_EXTRACT: snapshot all inputs read by renderer_draw_frame.
     light_system_extract_snapshot(&extract->lights);
+    if (packet->camera.texture && packet->camera.has_own_light) {
+        // Nothing else in this frame is lit: the window shows no world then.
+        extract->lights.has_dir_light = true;
+        extract->lights.dir_light = (DIRECTIONAL_LIGHT_DATA){.color = packet->camera.light_color, .direction = packet->camera.light_direction};
+        extract->lights.point_light_count = 0;
+    }
     material_system_extract_snapshot(&extract->materials);
     skinning_extract_snapshot(&extract->skinning);
     u32 line_count = 0;

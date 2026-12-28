@@ -577,7 +577,7 @@ static const struct {
     const char* page;
     u8 (*run)(const char* library);
 } pages[] = {
-    {"first-steps", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
+    {"first-steps", first_steps}, {"first-steps-zig", first_steps}, {"first-component", first_component}, {"first-component-small", first_component_small}, {"start-update-stop", start_update_stop},
     {"input", input_page}, {"scenes", scenes}, {"physics", physics}, {"characters", characters}, {"sound", sound}, {"animation", animation_page}, 
 #ifdef YUI_YWMAA
     {"menus", menus},

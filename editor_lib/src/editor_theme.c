@@ -13,6 +13,7 @@ f32 editor_tool_scale(void) {
 #ifdef YUI_YWMAA
 #include <platform/platform_touch.h>
 #include <ui/ui_core.h>
+#include <ui/ui_icons.h>
 
 #define RGB(hex) {{{((hex) >> 16 & 255) / 255.0f, ((hex) >> 8 & 255) / 255.0f, ((hex) & 255) / 255.0f, 1.0f}}}
 #define RGBA(hex, alpha) {{{((hex) >> 16 & 255) / 255.0f, ((hex) >> 8 & 255) / 255.0f, ((hex) & 255) / 255.0f, alpha}}}
@@ -171,6 +172,49 @@ UI_BOX* editor_row_icon(const char* icon, Color color) {
     return box;
 }
 
+void editor_color_window_place(Vector2* position) {
+    const UI_BOX* box = ui_last_box();
+    if (!box) return;
+    // The names of the fields are to the left of the swatch.
+    const f32 left = box->rect.x - editor_sizes()->font_size * 29.0f;
+    *position = (Vector2){{{YMAX(left, 8.0f), 72.0f}}};
+}
+
+b8 editor_swatch(const char* key, const char* name, Color color) {
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* swatch = ui_box_make(key, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!swatch) return false;
+    const UI_SIGNAL signal = ui_box_signal(swatch);
+    swatch->role = UI_ROLE_BUTTON;
+    swatch->aria_label = name;
+    swatch->size[UI_AXIS_X] = UI_FIXED(editor_sizes()->control_height * 1.75f);
+    swatch->size[UI_AXIS_Y] = UI_FIXED(editor_sizes()->control_height);
+    swatch->style.background = color;
+    swatch->style.border_color = signal.hovered ? theme->accent : theme->input_border;
+    swatch->style.border_width = signal.hovered ? 2.0f : 1.0f;
+    swatch->style.corner_radius = theme->corner_radius;
+    return signal.clicked;
+}
+
+void editor_form_begin(const char* key) {
+    static UI_SIZE columns[3];
+    columns[0] = UI_FIT();
+    columns[1] = UI_GROW(1);
+    columns[1].min = editor_sizes()->font_size * 7.0f;
+    columns[2] = UI_FIT();
+    UI_BOX* form = ui_grid_begin(key, columns, 3);
+    form->size[UI_AXIS_X] = UI_GROW(1);
+    form->layout.cross_align = UI_ALIGN_CENTER;
+}
+
+b8 editor_default_button(b8 is_shown, const char* key) {
+    if (!is_shown) {
+        ui_box_make(key, 0);
+        return false;
+    }
+    return editor_icon_button(key, UI_ICON_ROTATE_CCW, "Back to the default");
+}
+
 UI_BOX* editor_name_label(const char* text) {
     UI_BOX* box = ui_label(text);
     if (!box) return 0;
@@ -203,6 +247,13 @@ void editor_quiet_style(UI_BOX* box) {
     if (!box) return;
     box->style.border_width = 0.0f;
     box->style.background.a *= box->hot_t;
+}
+
+UI_BOX* editor_choices_begin(void) {
+    UI_BOX* row = ui_row_begin("choices");
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.main_align = UI_ALIGN_END;
+    return row;
 }
 
 UI_BOX* editor_muted(UI_BOX* box) {

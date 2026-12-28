@@ -6,6 +6,8 @@
 #include <math/math_types.h>
 #include <scene/scene_tree.h>
 
+#include "editor_points.h"
+
 struct Camera;
 struct EDITOR;
 
@@ -64,6 +66,12 @@ typedef struct EDITOR_GIZMO {
     b8 is_snapping;
     f32 snap_move, snap_degrees, snap_scale;
 
+    // A point of a component that was clicked: it is moved in place of the entity, with every tool.
+    EDITOR_POINT_ID point;
+    Vector3 point_start;         // its value, while dragging
+    EDITOR_POINT_ID hovered_point;
+    b8 is_home_hovered;          // the entity's own place, which takes the gizmo back
+
     E_GIZMO_HANDLE hovered;
     E_GIZMO_HANDLE dragged;
     b8 waits_for_release;  // after a cancelled drag
@@ -108,6 +116,8 @@ void editor_gizmo_init(EDITOR_GIZMO* gizmo);
 void editor_gizmo_destroy(EDITOR_GIZMO* gizmo);
 /** @brief Moves, turns or scales the selection. @return Whether the pointer is the gizmo's, so that nothing else may use it. */
 b8 editor_gizmo_update(struct EDITOR* editor, const EDITOR_VIEW* view, const EDITOR_GIZMO_INPUT* input);
+/** @brief The gizmo is the entity's again, and not that of one of its points. */
+void editor_gizmo_point_leave(EDITOR_GIZMO* gizmo);
 void editor_gizmo_draw(struct EDITOR* editor, const EDITOR_VIEW* view, f32 ui_scale);
 /** @brief Ends a drag as if the button had been let go, before something else changes the scene. */
 void editor_gizmo_finish(struct EDITOR* editor);

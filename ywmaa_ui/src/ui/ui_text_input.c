@@ -412,6 +412,13 @@ u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
     return input_update(context, box, &edit, true);
 }
 
+void ui_text_focus_all(const UI_BOX* field) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !field || field->id == UI_ID_NONE) return;
+    ui_focus_set(field->id);
+    context->focus_edit = (UI_TEXT_EDIT_STATE){.cursor = field->text ? string_length(field->text) : 0, .anchor = 0};
+}
+
 u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u32 flags) {
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_MULTILINE | UI_BOX_FLAG_SCROLL_Y | (flags & UI_BOX_FLAG_READ_ONLY));

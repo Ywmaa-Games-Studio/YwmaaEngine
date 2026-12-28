@@ -512,6 +512,31 @@ static void press_at(f32 x, f32 y, UI_BOX* (*frame)(void)) {
     frame();
 }
 
+// As a field for a new name does.
+static u8 ui_text_focus_all_replaces(void) {
+    widgets_begin();
+    string_ncopy(g_text, "Old name", 511);
+    UI_BOX* box = area_frame();
+    ui_text_focus_all(box);
+    expect_should_be(box->id, ui_focus_get());
+    expect_should_be(8u, g_context.focus_edit.cursor);
+    expect_should_be(0u, g_context.focus_edit.anchor);
+    area_frame();
+    type("New");
+    area_frame();
+    expect_to_be_true(strings_equal(g_text, "New"));
+    // Without typing, a key such as End keeps it.
+    string_ncopy(g_text, "Old name", 511);
+    ui_focus_set(UI_ID_NONE);
+    ui_text_focus_all(area_frame());
+    ui_event_key(UI_KEY_END, 0);
+    type("r");
+    area_frame();
+    expect_to_be_true(strings_equal(g_text, "Old namer"));
+    widgets_end();
+    return true;
+}
+
 static u8 ui_text_area_editing(void) {
     widgets_begin();
     string_ncopy(g_text, "", 511);
@@ -958,6 +983,7 @@ void ui_text_register_tests() {
     test_manager_register_test(ui_text_area_editing, "UI text area: typing, moving, scrolling, undo");
     test_manager_register_test(ui_text_area_wrapped_lines, "UI text area: wrapped Chinese lines");
     test_manager_register_test(ui_text_multi_click, "UI text area: double and triple click");
+    test_manager_register_test(ui_text_focus_all_replaces, "UI text field: focused with everything selected");
     test_manager_register_test(ui_text_touch, "UI text area: touch");
     test_manager_register_test(ui_text_composition, "UI text area: input method composition");
     test_manager_register_test(ui_number_input_test, "UI number input");

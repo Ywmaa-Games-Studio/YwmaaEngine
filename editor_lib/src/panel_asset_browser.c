@@ -924,7 +924,7 @@ static void rename_build(EDITOR* editor) {
     input->size[UI_AXIS_X] = UI_GROW(1);
     input->size[UI_AXIS_Y] = UI_FIXED(editor_sizes()->control_height);
     if (state->rename_needs_focus) {
-        ui_focus_set(input->id);
+        ui_text_focus_all(input);
         state->rename_needs_focus = false;
         return;
     }

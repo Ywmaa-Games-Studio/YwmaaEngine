@@ -97,6 +97,9 @@ typedef enum E_UI_TEXT_INPUT_RESULT {
 // has focus, game keybinds don't run (ui_wants_keyboard). Ctrl+A/C/X/V select all, copy, cut
 // and paste through the system clipboard. Returns E_UI_TEXT_INPUT_RESULT flags.
 YAPI u32 ui_text_input(const char* label, char* buffer, u32 capacity);
+// Gives a text field the keyboard with all of its text selected, so that typing replaces it, such as to rename something.
+// Call it once, after the field was built: ui_text_focus_all(ui_last_box()).
+YAPI void ui_text_focus_all(const UI_BOX* field);
 // The same with several lines: Enter makes a new line and Ctrl+Enter submits. The text wraps, and scrolls
 // when it is higher than the field. height > 0 fixes the height; 0 grows to fill the parent.
 YAPI u32 ui_text_area(const char* label, char* buffer, u32 capacity, f32 height);

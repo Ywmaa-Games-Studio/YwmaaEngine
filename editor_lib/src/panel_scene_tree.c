@@ -567,7 +567,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
                 if (input) {
                     input->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
                     if (state->rename_focus_pending) {
-                        ui_focus_set(input->id);
+                        ui_text_focus_all(input);
                         state->rename_focus_pending = false;
                     } else {
                         b8 escaped = false;

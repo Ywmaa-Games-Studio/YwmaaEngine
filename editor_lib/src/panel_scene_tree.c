@@ -4,6 +4,7 @@
 #include "editor_theme.h"
 
 #include <core/engine.h>
+#include <math.h>
 #include <stdio.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
@@ -382,85 +383,174 @@ static void range_select(EDIT_CONTEXT* context, const PANEL_SCENE_TREE_STATE* st
     context->selection.primary = clicked;
 }
 
-static Color color_lerp(Color a, Color b, f32 t) {
-    return (Color){{{
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a + (b.a - a.a) * t,
-    }}};
+//START Dropping
+// As in Godot 4.8.
+#define UNFOLD_SECONDS 1.0
+
+typedef struct DROP_MARK {
+    b8 is_shown;
+    b8 changes_nothing;
+    SCENE_TREE_DROP drop;
+    ENTITY_HANDLE dragged;
+} DROP_MARK;
+
+static f32 arrow_width(void) { return YMIN(editor_sizes()->icon_button_size, editor_sizes()->control_height); }
+
+static u32 row_find(const PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity) {
+    u32 i = 0;
+    while (i < state->row_count && !entity_handle_equals(state->rows[i].entity, entity)) ++i;
+    return i;
 }
 
-//START Dropping
+// Behind the last one of those that are shown below it.
+static u32 row_end(const PANEL_SCENE_TREE_STATE* state, u32 index) {
+    u32 end = index + 1;
+    while (end < state->row_count && state->rows[end].depth > state->rows[index].depth) ++end;
+    return end;
+}
+
+static ENTITY_HANDLE next_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    const HIERARCHY_COMP* links = yworld_get(tree->world, entity, tree->hierarchy);
+    return links ? links->next_sibling : ENTITY_HANDLE_INVALID;
+}
+
 // Between which entities, for the part of the row that the pointer is over.
-static SCENE_TREE_DROP drop_find(const EDIT_CONTEXT* context, const SCENE_TREE_ROW* row, UI_BOX* box) {
+static SCENE_TREE_DROP drop_find(const EDIT_CONTEXT* context, const PANEL_SCENE_TREE_STATE* state, u32 index, UI_BOX* box) {
     const SCENE_TREE* tree = context->tree;
+    const SCENE_TREE_ROW* row = &state->rows[index];
     SCENE_TREE_DROP drop = {.box = box, .entity = row->entity, .parent = row->entity, .before = ENTITY_HANDLE_INVALID};
+    const Vector2 at = ui_box_local_pointer(box);
+    const f32 indent = YMAX(editor_sizes()->indent, 1.0f), y = at.y / YMAX(box->rect.h, 1.0f), x = ui_box_is_rtl(box) ? box->rect.w - at.x : at.x;
+    // Left of the row's own arrow, the pointer is over the lines of what it is in: below one of those.
+    const u32 depth = x > 0.0f ? (u32)(x / indent) + 1u : 1u;
+    if (depth < row->depth) {
+        while (index && state->rows[index].depth > depth) --index;
+        drop.at = SCENE_TREE_DROP_BELOW;
+        drop.parent = state->rows[index].parent;
+        drop.before = next_get(tree, state->rows[index].entity);
+        return drop;
+    }
     // Beside the first entity of a scene, it wouldn't be saved.
-    if (context->is_document && !entity_handle_is_valid(row->parent)) return drop;
-    const f32 y = ui_box_local_pointer(box).y / YMAX(box->rect.h, 1.0f);
-    if (y >= 0.3f && y <= 0.7f) return drop;
-    const HIERARCHY_COMP* links = yworld_get(tree->world, row->entity, tree->hierarchy);
-    if (y < 0.3f) {
+    const b8 can_be_beside = !context->is_document || entity_handle_is_valid(row->parent);
+    const f32 name_x = (f32)row->depth * indent + (row->has_children ? 0.0f : arrow_width());
+    const f32 edge = x < name_x && row->depth ? 0.5f : 0.25f;
+    if (y < edge && can_be_beside) {
         drop.at = SCENE_TREE_DROP_ABOVE;
         drop.parent = row->parent;
         drop.before = entity_handle_is_valid(row->parent) ? row->entity : ENTITY_HANDLE_INVALID;
-    } else {
-        // Below one that is open is above its first child.
-        const b8 is_open = row->has_children && !row->is_collapsed;
+    } else if (y >= 1.0f - edge && row->has_children && edge < 0.5f) {
+        // Between it and its first child.
+        const HIERARCHY_COMP* links = yworld_get(tree->world, row->entity, tree->hierarchy);
         drop.at = SCENE_TREE_DROP_BELOW;
-        drop.parent = is_open ? row->entity : row->parent;
-        if (links) drop.before = is_open ? links->first_child : entity_handle_is_valid(row->parent) ? links->next_sibling : ENTITY_HANDLE_INVALID;
+        drop.before = links ? links->first_child : ENTITY_HANDLE_INVALID;
+    } else if (y >= 1.0f - edge && can_be_beside) {
+        drop.at = SCENE_TREE_DROP_BELOW;
+        drop.parent = row->parent;
+        drop.before = entity_handle_is_valid(row->parent) ? next_get(tree, row->entity) : ENTITY_HANDLE_INVALID;
     }
     return drop;
 }
 
-// A line where it goes, which begins where the names of its new siblings do.
-static void drop_line_build(u32 depth, f32 y, f32 width) {
-    const UI_THEME* sizes = editor_sizes();
-    const Color accent = ui_theme_get()->accent;
-    const f32 thick = 2.0f, dot = 8.0f, x = (f32)depth * sizes->indent + sizes->gap_small;
-    y -= thick * 0.5f;
-    UI_BOX* line = ui_box_make("##drop_line", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
-    line->layout.float_offset = (Vector2){{{x + dot, y}}};
-    line->size[UI_AXIS_X] = UI_FIXED(YMAX(width - x - dot, dot));
-    line->size[UI_AXIS_Y] = UI_FIXED(thick);
-    line->style.background = accent;
-    UI_BOX* ring = ui_box_make("##drop_ring", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
-    ring->layout.float_offset = (Vector2){{{x, y + (thick - dot) * 0.5f}}};
-    ring->size[UI_AXIS_X] = ring->size[UI_AXIS_Y] = UI_FIXED(dot);
-    ring->style.border_color = accent;
-    ring->style.border_width = thick;
-    ring->style.corner_radius = dot * 0.5f;
+// It is there already.
+static b8 drop_changes_nothing(const EDIT_CONTEXT* context, const SCENE_TREE_DROP* drop, ENTITY_HANDLE dragged) {
+    const SCENE_TREE* tree = context->tree;
+    if (!yworld_is_alive(tree->world, dragged) || entity_handle_equals(dragged, context->root)) return false;
+    if (context->selection.count > 1u && edit_selection_contains(context, dragged)) return false;
+    const HIERARCHY_COMP* links = yworld_get(tree->world, dragged, tree->hierarchy);
+    if (entity_handle_equals(drop->entity, dragged) && (entity_handle_equals(drop->parent, dragged) || (links && entity_handle_equals(drop->parent, links->parent)))) return true;
+    return links && entity_handle_equals(drop->parent, links->parent) && (entity_handle_equals(drop->before, dragged) || entity_handle_equals(drop->before, links->next_sibling));
 }
 
-// A box of its own, since a border would move what is in the row.
-static void drop_frame_build(const UI_BOX* row) {
-    const UI_THEME* theme = ui_theme_get();
-    UI_BOX* frame = ui_box_make("##drop_frame", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
-    frame->size[UI_AXIS_X] = UI_FIXED(row->rect.w);
-    frame->size[UI_AXIS_Y] = UI_FIXED(row->rect.h);
-    frame->style.border_color = theme->accent;
-    frame->style.border_width = 2.0f;
-    frame->style.corner_radius = theme->corner_radius;
-}
-
-static void drop_do(PANEL_SCENE_TREE_STATE* state, const SCENE_TREE_DROP* drop, u64 dropped) {
-    state->pending.moves = true;
-    state->pending.moved = edit_entity_unpack(dropped);
-    state->pending.new_parent = drop->parent;
-    state->pending.new_before = drop->before;
-}
-
-static b8 drop_is_over(const EDIT_CONTEXT* context, const SCENE_TREE_DROP* drop) {
-    const u32 type = edit_drag_type(context);
-    return ui_drop_target_is_over(drop->box, type) && edit_can_reparent(context, edit_entity_unpack(ui_drag_active()->id), drop->parent);
+// Of an entity that is dragged. What comes from elsewhere is for drop_build.
+static void drop_look(const EDIT_CONTEXT* context, const SCENE_TREE_DROP* drop, DROP_MARK* mark) {
+    if (!ui_drop_target_is_over(drop->box, edit_drag_type(context))) return;
+    const ENTITY_HANDLE dragged = edit_entity_unpack(ui_drag_active()->id);
+    const b8 changes_nothing = drop_changes_nothing(context, drop, dragged);
+    if (!changes_nothing && !edit_can_reparent(context, dragged, drop->parent)) return;
+    *mark = (DROP_MARK){.is_shown = true, .changes_nothing = changes_nothing, .drop = *drop, .dragged = dragged};
 }
 
 static void drop_take(const EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, const SCENE_TREE_DROP* drop) {
     u64 dropped = 0;
-    if (!ui_drop_target(drop->box, edit_drag_type(context), &dropped) || !edit_can_reparent(context, edit_entity_unpack(dropped), drop->parent)) return;
-    drop_do(state, drop, dropped);
+    if (!ui_drop_target(drop->box, edit_drag_type(context), &dropped)) return;
+    const ENTITY_HANDLE dragged = edit_entity_unpack(dropped);
+    if (drop_changes_nothing(context, drop, dragged) || !edit_can_reparent(context, dragged, drop->parent)) return;
+    state->pending.moves = true;
+    state->pending.moved = dragged;
+    state->pending.new_parent = drop->parent;
+    state->pending.new_before = drop->before;
+}
+
+static UI_BOX* mark_box_make(const char* key, f32 x, f32 y, f32 width, f32 height) {
+    UI_BOX* box = ui_box_make(key, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
+    box->layout.float_offset = (Vector2){{{x, y}}};
+    box->size[UI_AXIS_X] = UI_FIXED(YMAX(width, 1.0f));
+    box->size[UI_AXIS_Y] = UI_FIXED(YMAX(height, 1.0f));
+    return box;
+}
+
+// Around the entity that gets it. A box of its own, since a border would move what is in the row.
+static void drop_frame_build(const UI_BOX* row, u32 depth) {
+    const f32 x = (f32)depth * editor_sizes()->indent + arrow_width();
+    UI_BOX* frame = mark_box_make("##drop_frame", x, 0.0f, row->rect.w - x, row->rect.h);
+    frame->style.border_color = ui_theme_get()->accent;
+    frame->style.border_width = 1.0f;
+}
+
+// A line that comes out of the new parent and turns to where it goes. It is in the column around the list, over the rows.
+static void drop_line_build(const PANEL_SCENE_TREE_STATE* state, const DROP_MARK* mark, const UI_BOX* column, const UI_BOX* list, UI_RECT rows) {
+    const SCENE_TREE_DROP* drop = &mark->drop;
+    const UI_THEME* sizes = editor_sizes();
+    const f32 height = sizes->control_height, arrow = arrow_width();
+    const u32 dragged = mark->changes_nothing ? row_find(state, mark->dragged) : state->row_count;
+    const b8 is_there = dragged < state->row_count;
+    if (mark->changes_nothing && !is_there) return;
+    const u32 parent = row_find(state, is_there ? state->rows[dragged].parent : drop->parent);
+    const u32 before = entity_handle_is_valid(drop->before) ? row_find(state, drop->before) : state->row_count;
+    const b8 has_parent = parent < state->row_count;
+
+    f32 y, right = rows.w;
+    if (is_there) {
+        // To its arrow, or to its icon.
+        const SCENE_TREE_ROW* row = &state->rows[dragged];
+        y = ((f32)dragged + 0.5f) * height;
+        right = (f32)row->depth * sizes->indent + arrow * (row->has_children ? 0.2f : 0.85f);
+    } else {
+        y = (f32)(before < state->row_count ? before : has_parent ? row_end(state, parent) : state->row_count) * height;
+    }
+    const f32 x = has_parent ? floorf((f32)state->rows[parent].depth * sizes->indent + arrow * 0.5f) : 0.0f;
+    // From the lower edge of the parent. Close to it only a short piece, which is in its row.
+    f32 from = has_parent ? (f32)(parent + 1u) * height : y;
+    if (has_parent && y - from < 1.0f) from = y - floorf(sizes->icon_size * 0.35f);
+
+    // What is scrolled away isn't shown.
+    const f32 left = rows.x - column->rect.x, top = list->rect.y - column->rect.y, bottom = top + list->rect.h;
+    y = floorf(y + rows.y - column->rect.y);
+    from = YMAX(floorf(from + rows.y - column->rect.y), top);
+    Color color = ui_theme_get()->button_text;
+    color.a = 0.9f;
+    const f32 to = YMIN(y, bottom);
+    if (has_parent && to > from) mark_box_make("##drop_way", left + x, from, 1.0f, to - from)->style.background = color;
+    if (y >= top && y <= bottom) mark_box_make("##drop_line", left + x, YMIN(y, bottom - 1.0f), right - x, 1.0f)->style.background = color;
+}
+
+// It opens after a while, so that something can go between what is in it.
+static void drop_unfold(PANEL_SCENE_TREE_STATE* state, const DROP_MARK* mark) {
+    const ENTITY_HANDLE over = mark->is_shown && mark->drop.at != SCENE_TREE_DROP_ON && !mark->changes_nothing ? mark->drop.parent : ENTITY_HANDLE_INVALID;
+    const u32 index = entity_handle_is_valid(over) ? row_find(state, over) : state->row_count;
+    if (index == state->row_count || !state->rows[index].is_collapsed || !state->rows[index].has_children) {
+        state->drop_over = ENTITY_HANDLE_INVALID;
+        return;
+    }
+    const f64 now = ui_context_get_current()->time;
+    if (!entity_handle_equals(state->drop_over, over)) {
+        state->drop_over = over;
+        state->drop_over_since = now;
+    } else if (now - state->drop_over_since >= UNFOLD_SECONDS) {
+        toggle_collapsed(state, over);
+        state->drop_over = ENTITY_HANDLE_INVALID;
+    }
+    engine_request_redraw();
 }
 //END Dropping
 
@@ -695,10 +785,10 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
 
     // Virtualized entity list.
     const UI_THEME* theme = ui_theme_get();
-    const Color accent = theme->accent;
     const u32 drag_type = edit_drag_type(context);
     char name_buf[128];
-    ENTITY_HANDLE drop_parent = ENTITY_HANDLE_INVALID;
+    DROP_MARK mark = {0};
+    UI_RECT rows = {0};  // of the first one in the window, also if it is scrolled away
     if (!ui_context_get_current()->pointer_down) eyes_end(context, state);
     if (has_new_selection) selection_scroll_to(context, state);
     const UI_ID list_id = ui_id_from_label("scene_vlist");
@@ -730,27 +820,25 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
             row_box->size[UI_AXIS_X] = UI_GROW(1);
             row_box->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
             row_box->layout.padding = (UI_EDGES){(f32)row.depth * sizes->indent, 0.0f, sizes->gap_small, 0.0f};
-            row_box->style.background = is_selected ? ui_selected_background() : (sig.hovered ? theme->button_hot : (Color){{{0, 0, 0, 0}}});
+            row_box->style.background = is_selected ? ui_selected_background() : (sig.hovered && !ui_drag_active() ? theme->button_hot : (Color){{{0, 0, 0, 0}}});
             row_box->style.corner_radius = theme->corner_radius;
 
-            // Where it would go.
-            SCENE_TREE_DROP drop = drop_find(context, &row, row_box);
-            const b8 is_over = can_change && drop_is_over(context, &drop);
-            if ((can_change && config->drop_build && config->drop_build(context, &drop, config->user)) || is_over) {
-                if (drop.at == SCENE_TREE_DROP_INTO) {
-                    drop_frame_build(row_box);
-                    row_box->style.background = color_lerp(row_box->style.background, accent, 0.25f);
-                } else {
-                    drop_line_build(row.depth + (entity_handle_equals(drop.parent, row.entity) ? 1u : 0u), drop.at == SCENE_TREE_DROP_BELOW ? row_box->rect.h : 0.0f, row_box->rect.w);
-                    drop_parent = drop.parent;
-                }
-            }
-            if (entity_handle_is_valid(state->drop_parent) && entity_handle_equals(state->drop_parent, row.entity)) row_box->style.background = color_lerp(row_box->style.background, accent, 0.35f);
+            // Where something that is dragged would go.
+            SCENE_TREE_DROP drop = drop_find(context, state, i, row_box);
+            DROP_MARK here = {0};
+            if (can_change && config->drop_build && config->drop_build(context, &drop, config->user)) here = (DROP_MARK){.is_shown = true, .drop = drop};
+            else if (can_change) drop_look(context, &drop, &here);
+            if (here.is_shown) mark = here;
+            if (here.is_shown && drop.at == SCENE_TREE_DROP_ON) drop_frame_build(row_box, row.depth);
+            // It gets an arrow with its first child.
+            const b8 gets_arrow = here.is_shown && !here.changes_nothing && drop.at == SCENE_TREE_DROP_INTO && !row.has_children;
+            rows = row_box->rect;
+            rows.y -= (f32)i * sizes->control_height;
 
-            editor_tree_lines_build(row.depth, row.lines, row.has_children);
+            editor_tree_lines_build(row.depth, row.lines, row.has_children || gets_arrow);
             // Expand/collapse chevron or spacer.
             b8 chevron_clicked = false;
-            if (editor_row_button(row.has_children ? "##chev" : 0, row.is_collapsed ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_DOWN, is_selected ? theme->button_text : theme->text_muted)) {
+            if (editor_row_button(row.has_children || gets_arrow ? "##chev" : 0, row.is_collapsed ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_DOWN, is_selected ? theme->button_text : theme->text_muted)) {
                 toggle_collapsed(state, row.entity);
                 chevron_clicked = true;
             }
@@ -849,18 +937,8 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         SCENE_TREE_DROP drop = {.box = empty_drop, .parent = context->root};
         const b8 is_in_list = list && ui_box_local_pointer(list).y + list->scroll[UI_AXIS_Y] > (f32)state->row_count * sizes->control_height + sizes->gap_small * 2.0f;
         if (is_in_list && (ui_drop_target_is_over(list, drag_type) || ui_box_local_pointer(list).y < list->rect.h)) drop.box = list;
-        const b8 is_over = drop_is_over(context, &drop);
-        if ((config->drop_build && config->drop_build(context, &drop, config->user)) || is_over) {
-            // Under the last row, or at the end of the list if that is further down.
-            const UI_BOX* column = root;
-            f32 y = 0.0f, width = empty_drop->rect.w;
-            if (list && column) {
-                y = list->rect.y - column->rect.y + YMIN((f32)state->row_count * sizes->control_height - list->scroll[UI_AXIS_Y], list->rect.h);
-                width = list->rect.w;
-            }
-            drop_line_build(entity_handle_is_valid(context->root) ? 1u : 0u, y, width);
-            drop_parent = context->root;
-        }
+        if (config->drop_build && config->drop_build(context, &drop, config->user)) mark = (DROP_MARK){.is_shown = true, .drop = drop};
+        else drop_look(context, &drop, &mark);
         drop_take(context, state, &drop);
         if (ui_context_menu_begin("##tree_empty_ctx", empty_drop)) {
             create_menu_items_build(context, state, config, context->root);
@@ -874,9 +952,10 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         }
     }
 
+    const UI_BOX* list_box = ui_box_from_id(list_id);
+    if (mark.is_shown && mark.drop.at != SCENE_TREE_DROP_ON && list_box) drop_line_build(state, &mark, root, list_box, state->row_count ? rows : list_box->rect);
+    drop_unfold(state, &mark);
     ui_column_end();
-    if (!entity_handle_equals(state->drop_parent, drop_parent)) engine_request_redraw();
-    state->drop_parent = drop_parent;
     state->eye_y = ui_context_get_current()->pointer.position.y;
 }
 

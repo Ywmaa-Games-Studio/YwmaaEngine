@@ -727,7 +727,7 @@ What the owner missed after using the editor for a while.
 **Panes** have no X in their tabs anymore. They close with the right or the middle button, and with the menu View.
 
 **Scene Tree:**
-- What is dragged goes above, below or into a row, or to the end when it is let go in the empty place. A line shows where, a frame shows into which one, and the row of the new parent is tinted.
+- What is dragged goes above, below or into a row, or to the end when it is let go in the empty place. The marks are those of Godot 4.8, read from its source: a line comes out of the new parent and turns to the place where it goes, also below what is in it already. If the pointer is left of the names, it goes further out, and if nothing would change, the line points to where it is. A closed row opens after a second. A material goes on the entity itself, which has a frame.
 - Dragging over the eyes hides or shows all of them, as one step to undo.
 - An entity that comes from another scene has a button that opens it.
 

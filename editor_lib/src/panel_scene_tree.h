@@ -70,7 +70,10 @@ typedef struct PANEL_SCENE_TREE_STATE {
     ENTITY_HANDLE shown_selection;  // the selected entity that the list was last scrolled to
     Vector2 add_popup_anchor;
     b8 wants_add, wants_selection_shown;
-    ENTITY_HANDLE drop_parent;  // what is dragged would go into this one, between others
+    //START A closed entity that something is held over opens
+    ENTITY_HANDLE drop_over;
+    f64 drop_over_since;  // UI_CONTEXT.time
+    //END A closed entity that something is held over opens
     //START Hiding and showing several, by pulling over their eyes
     u64 eye;  // the box where it began, 0: none
     b8 eye_hides;
@@ -79,16 +82,17 @@ typedef struct PANEL_SCENE_TREE_STATE {
 } PANEL_SCENE_TREE_STATE;
 
 typedef enum E_SCENE_TREE_DROP_AT {
-    SCENE_TREE_DROP_INTO = 0,  // the middle of a row, or the empty place
+    SCENE_TREE_DROP_INTO = 0,  // the middle of a row: its last child. Also the empty place
     SCENE_TREE_DROP_ABOVE,     // its upper edge
-    SCENE_TREE_DROP_BELOW      // its lower edge
+    SCENE_TREE_DROP_BELOW,     // its lower edge, or left of its name: below one of those that it is in
+    SCENE_TREE_DROP_ON         // for the entity itself, such as a material. Only drop_build sets it
 } E_SCENE_TREE_DROP_AT;
 
 /** @brief Something of the program's own is dragged over a row, or over the empty place below them. */
 typedef struct SCENE_TREE_DROP {
     struct UI_BOX* box;    // for ui_drop_target
     ENTITY_HANDLE entity;  // of the row. None: the empty place
-    E_SCENE_TREE_DROP_AT at;  // what is shown. Something that is for the entity itself, such as a material, sets it to INTO
+    E_SCENE_TREE_DROP_AT at;  // what is shown
     ENTITY_HANDLE parent;  // where it goes
     ENTITY_HANDLE before;  // the sibling after it, or none: at the end
 } SCENE_TREE_DROP;

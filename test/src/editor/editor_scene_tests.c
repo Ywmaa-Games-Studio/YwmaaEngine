@@ -292,9 +292,9 @@ static UI_RECT tree_row(const TEST_HOST* host, u32 index) {
 }
 
 // Drags one row onto a part of another: 0 its upper edge, 1 its lower one.
-static void tree_drag(TEST_HOST* host, u32 from, u32 to, f32 part) {
+static void tree_drag_at(TEST_HOST* host, u32 from, u32 to, f32 part, f32 offset) {
     const UI_RECT a = tree_row(host, from), b = tree_row(host, to);
-    const f32 x = a.x + 90.0f, y = a.y + a.h * 0.5f, end = b.y + b.h * part;
+    const f32 x = a.x + offset, y = a.y + a.h * 0.5f, end = b.y + b.h * part;
     host_frame(host, x, y, false);
     host_frame(host, x, y, true);
     for (u32 i = 1; i <= 4; ++i) host_frame(host, x, y + (end - y) * (f32)i / 4.0f, true);
@@ -302,6 +302,8 @@ static void tree_drag(TEST_HOST* host, u32 from, u32 to, f32 part) {
     host_frame(host, x, end, false);
     for (u32 i = 0; i < 3; ++i) host_frame(host, 700.0f, 700.0f, false);
 }
+
+static void tree_drag(TEST_HOST* host, u32 from, u32 to, f32 part) { tree_drag_at(host, from, to, part, 90.0f); }
 
 static u8 editor_scene_rows_are_dropped(void) {
     TEST_HOST host;
@@ -323,7 +325,16 @@ static u8 editor_scene_rows_are_dropped(void) {
     tree_drag(&host, 1, 2, 0.5f);  // into one
     expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[2], e[1]}, 2));
     expect_to_be_true(children_are(tree, e[2], e, 1));
-    for (u32 i = 0; i < 5; ++i) expect_to_be_true(editor_undo(&host.editor));
+    // Where it is already: no step for undo.
+    tree_drag(&host, 3, 1, 0.1f);
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[1], e[2]}, 2));
+    tree_drag(&host, 1, 2, 0.1f);
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[1], e[2]}, 2));
+    // Left of the name of one that is further in: below what that one is in.
+    tree_drag_at(&host, 1, 3, 0.2f, 4.0f);
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[2], e[1]}, 2));
+    expect_to_be_true(children_are(tree, e[2], e, 1));
+    for (u32 i = 0; i < 7; ++i) expect_to_be_true(editor_undo(&host.editor));
     expect_to_be_true(children_are(tree, host.root, e, 3));
     host_end(&host);
     return true;

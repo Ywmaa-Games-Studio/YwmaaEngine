@@ -281,6 +281,11 @@ static void drop_hold(u32 now, UI_INPUT* input, f32 part) {
 }
 static void drop_between_use(u32 now, UI_INPUT* input) { drop_hold(now, input, 0.1f); }
 static void drop_into_use(u32 now, UI_INPUT* input) { drop_hold(now, input, 0.5f); }
+// Left of its arrow: below the house, where the camera is already.
+static void drop_same_use(u32 now, UI_INPUT* input) {
+    drop_hold(now, input, 0.5f);
+    if (now >= 8) input->pointers[0].position.x = 24.0f;
+}
 
 static void tree_begin(void) { panes_show(EDITOR_PANE_SCENE_TREE, EDITOR_PANE_SCENE_TREE, 0.0f); }
 
@@ -501,6 +506,7 @@ static const SCREEN screens[] = {
     {"rename-compact", 1280, 500, COMPACT, scene_begin, rename_use},
     {"rename-touch", 1280, 700, TOUCH, scene_begin, rename_use},
     {"drop-between-compact", 360, 340, COMPACT, tree_begin, drop_between_use, .theme = EDITOR_THEME_GODOT},
+    {"drop-same-compact", 360, 340, COMPACT, tree_begin, drop_same_use, .theme = EDITOR_THEME_LIGHT},
     {"drop-into-compact", 360, 340, COMPACT, tree_begin, drop_into_use},
     {"inspector-compact", 380, 900, COMPACT, inspector_begin},
     {"inspector-touch", 480, 1900, TOUCH, inspector_begin},

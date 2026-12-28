@@ -99,7 +99,7 @@ static b8 drop_build(EDIT_CONTEXT* context, SCENE_TREE_DROP* drop, void* user) {
     ASSET_INFO material;
     const b8 has_material = entity_handle_is_valid(drop->entity) && editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &material);
     if (has_material) {
-        drop->at = SCENE_TREE_DROP_INTO;  // it isn't an entity of its own
+        drop->at = SCENE_TREE_DROP_ON;  // it isn't an entity of its own
         drop->parent = drop->entity;
         drop->before = ENTITY_HANDLE_INVALID;
     }

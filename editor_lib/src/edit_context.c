@@ -331,41 +331,46 @@ b8 edit_rename(EDIT_CONTEXT* context, ENTITY_HANDLE entity, const char* name) {
     return ok;
 }
 
-b8 edit_visibility_toggle(EDIT_CONTEXT* context, ENTITY_HANDLE entity) {
+b8 edit_visibility_set(EDIT_CONTEXT* context, ENTITY_HANDLE entity, b8 is_hidden) {
     if (!can_change(context)) return false;
     SCENE_TREE* tree = context->tree;
     YWORLD* world = tree->world;
     if (!yworld_is_alive(world, entity)) return false;
-
     const yname hidden_prop = yname_hash("is_hidden");
-    const MESH_INSTANCE_COMP* own = yworld_get(world, entity, tree->mesh_instance);
-    if (own) {
-        b8 next = !own->is_hidden;
-        yundo_group_begin(context->journal, "Toggle Visibility");
-        b8 ok = scene_undo_property_set(context->undo, entity, tree->mesh_instance, hidden_prop, &next);
-        yundo_group_end(context->journal);
-        return ok;
-    }
-
-    // Folder entity: if any descendant mesh is visible, hide all; otherwise show all.
-    b8 any_visible = false;
-    b8 any_mesh = false;
-    for (ENTITY_HANDLE e = scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = scene_tree_next(tree, entity, e)) {
+    const b8 is_own = yworld_has(world, entity, tree->mesh_instance);
+    b8 has_any = false;
+    yundo_group_begin(context->journal, is_hidden ? "Hide" : "Show");
+    for (ENTITY_HANDLE e = is_own ? entity : scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = is_own ? ENTITY_HANDLE_INVALID : scene_tree_next(tree, entity, e)) {
         const MESH_INSTANCE_COMP* mesh = yworld_get(world, e, tree->mesh_instance);
-        if (!mesh) continue;
-        any_mesh = true;
-        if (!mesh->is_hidden) any_visible = true;
-    }
-    if (!any_mesh) return false;
-    b8 next = any_visible;
-    yundo_group_begin(context->journal, "Toggle Visibility");
-    for (ENTITY_HANDLE e = scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = scene_tree_next(tree, entity, e)) {
-        if (yworld_has(world, e, tree->mesh_instance)) {
-            scene_undo_property_set(context->undo, e, tree->mesh_instance, hidden_prop, &next);
-        }
+        if (mesh && mesh->is_hidden != is_hidden) has_any |= scene_undo_property_set(context->undo, e, tree->mesh_instance, hidden_prop, &is_hidden);
     }
     yundo_group_end(context->journal);
-    return true;
+    return has_any;
+}
+
+b8 edit_visibility_toggle(EDIT_CONTEXT* context, ENTITY_HANDLE entity) {
+    if (!can_change(context) || !yworld_is_alive(context->tree->world, entity)) return false;
+    const SCENE_TREE* tree = context->tree;
+    const MESH_INSTANCE_COMP* own = yworld_get(tree->world, entity, tree->mesh_instance);
+    if (own) return edit_visibility_set(context, entity, !own->is_hidden);
+    // Without a mesh: if anything below it is visible, all are hidden, otherwise all shown.
+    b8 any_visible = false;
+    for (ENTITY_HANDLE e = scene_tree_next(tree, entity, entity); entity_handle_is_valid(e); e = scene_tree_next(tree, entity, e)) {
+        const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, e, tree->mesh_instance);
+        any_visible |= mesh && !mesh->is_hidden;
+    }
+    return edit_visibility_set(context, entity, any_visible);
+}
+
+b8 edit_can_reparent(const EDIT_CONTEXT* context, ENTITY_HANDLE entity, ENTITY_HANDLE parent) {
+    if (!can_change(context) || !yworld_is_alive(context->tree->world, entity) || entity_handle_equals(entity, context->root)) return false;
+    const b8 has_several = context->selection.count > 1u && edit_selection_contains(context, entity);
+    // One of several that can go there is enough.
+    for (u32 i = 0; i < (has_several ? context->selection.count : 1u); ++i) {
+        const ENTITY_HANDLE one = has_several ? context->selection.entities[i] : entity;
+        if (!entity_handle_is_valid(parent) || (!entity_handle_equals(one, parent) && !is_ancestor(context->tree, one, parent))) return true;
+    }
+    return false;
 }
 
 b8 edit_reparent(EDIT_CONTEXT* context, ENTITY_HANDLE entity, ENTITY_HANDLE parent, ENTITY_HANDLE before) {
@@ -380,6 +385,12 @@ b8 edit_reparent(EDIT_CONTEXT* context, ENTITY_HANDLE entity, ENTITY_HANDLE pare
 
     u32 count = 1;
     ENTITY_HANDLE* all = context->selection.count > 1u && edit_selection_contains(context, entity) ? selected_tops(context, &count) : 0;
+    // The first one after them that stays where it is.
+    for (u32 i = 0; i < count && entity_handle_is_valid(before);) {
+        const HIERARCHY_COMP* links = entity_handle_equals(all ? all[i] : entity, before) ? yworld_get(world, before, tree->hierarchy) : 0;
+        if (links) before = links->next_sibling;
+        i = links ? 0 : i + 1;
+    }
     b8 is_moved = false;
     yundo_group_begin(context->journal, "Reparent");
     for (u32 i = 0; i < count; ++i) {

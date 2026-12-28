@@ -92,18 +92,21 @@ static void create_menu_build(EDIT_CONTEXT* context, ENTITY_HANDLE parent, void*
 }
 
 // Scenes and models from the Asset Browser go below an entity or before it, a material on it.
-static b8 drop_build(EDIT_CONTEXT* context, const SCENE_TREE_DROP* drop, void* user) {
+static b8 drop_build(EDIT_CONTEXT* context, SCENE_TREE_DROP* drop, void* user) {
     (void)context;
     EDITOR* editor = user;
     const b8 is_over = ui_drop_target_is_over(drop->box, EDITOR_DRAG_ASSET);
     ASSET_INFO material;
     const b8 has_material = entity_handle_is_valid(drop->entity) && editor_assets_dragged_find(editor, ASSET_TYPE_MATERIAL, &material);
+    if (has_material) {
+        drop->at = SCENE_TREE_DROP_INTO;  // it isn't an entity of its own
+        drop->parent = drop->entity;
+        drop->before = ENTITY_HANDLE_INVALID;
+    }
     if (is_over && has_material) editor_preview_material(editor, drop->entity, YNAME_NONE, material.id);
     u64 dropped = 0;
     if (ui_drop_target(drop->box, EDITOR_DRAG_ASSET, &dropped)) {
-        const b8 is_before = drop->is_before && !has_material && entity_handle_is_valid(drop->parent) && entity_handle_is_valid(drop->entity);
-        const b8 is_beside = is_before || !entity_handle_is_valid(drop->entity);
-        editor_assets_drop(editor, is_beside ? drop->parent : drop->entity, is_before ? drop->entity : ENTITY_HANDLE_INVALID, 0, (Vector3){0});
+        editor_assets_drop(editor, drop->parent, drop->before, 0, (Vector3){0});
     }
     return is_over && editor_assets_dragged_fits_scene(editor);
 }

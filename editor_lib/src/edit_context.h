@@ -153,8 +153,12 @@ void edit_selection_delete(EDIT_CONTEXT* context);
 b8 edit_rename(EDIT_CONTEXT* context, ENTITY_HANDLE entity, const char* name);
 /** @brief Shows or hides its mesh, or without one all below it. */
 b8 edit_visibility_toggle(EDIT_CONTEXT* context, ENTITY_HANDLE entity);
+/** @brief The same, but says which. For several at once, inside a group. */
+b8 edit_visibility_set(EDIT_CONTEXT* context, ENTITY_HANDLE entity, b8 is_hidden);
 /** @brief If it is one of the selected ones, all of them. @param before The sibling after it, or none. */
 b8 edit_reparent(EDIT_CONTEXT* context, ENTITY_HANDLE entity, ENTITY_HANDLE parent, ENTITY_HANDLE before);
+/** @brief Whether edit_reparent would move anything there: not into itself. */
+b8 edit_can_reparent(const EDIT_CONTEXT* context, ENTITY_HANDLE entity, ENTITY_HANDLE parent);
 /** @brief Everything as in the scene that the entity comes from. Only in a document. */
 b8 edit_instance_revert(EDIT_CONTEXT* context, ENTITY_HANDLE instance_root);
 //END Changes

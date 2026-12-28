@@ -265,6 +265,108 @@ static u8 editor_scene_presets_and_undo(void) {
     return true;
 }
 
+static b8 children_are(const SCENE_TREE* tree, ENTITY_HANDLE parent, const ENTITY_HANDLE* wanted, u32 count) {
+    ENTITY_HANDLE child = ((const HIERARCHY_COMP*)yworld_get(tree->world, parent, tree->hierarchy))->first_child;
+    for (u32 i = 0; i < count; ++i) {
+        if (!entity_handle_equals(child, wanted[i])) return false;
+        child = ((const HIERARCHY_COMP*)yworld_get(tree->world, child, tree->hierarchy))->next_sibling;
+    }
+    return !entity_handle_is_valid(child);
+}
+
+// The place of the row with this number in the Scene Tree.
+static UI_RECT tree_row(const TEST_HOST* host, u32 index) {
+    f32 top = -1.0f;
+    UI_RECT found = {0};
+    for (u32 k = 0; k <= index; ++k) {
+        f32 next = 1.0e9f;
+        for (u32 i = 1; i < host->ui.box_capacity; ++i) {
+            const UI_BOX* box = &host->ui.boxes[i];
+            if (box->aria != UI_ARIA_TREE_ITEM || box->last_frame_touched != host->ui.frame_index || box->rect.y <= top || box->rect.y >= next) continue;
+            next = box->rect.y;
+            found = box->rect;
+        }
+        top = next;
+    }
+    return found;
+}
+
+// Drags one row onto a part of another: 0 its upper edge, 1 its lower one.
+static void tree_drag(TEST_HOST* host, u32 from, u32 to, f32 part) {
+    const UI_RECT a = tree_row(host, from), b = tree_row(host, to);
+    const f32 x = a.x + 90.0f, y = a.y + a.h * 0.5f, end = b.y + b.h * part;
+    host_frame(host, x, y, false);
+    host_frame(host, x, y, true);
+    for (u32 i = 1; i <= 4; ++i) host_frame(host, x, y + (end - y) * (f32)i / 4.0f, true);
+    host_frame(host, x, end, true);
+    host_frame(host, x, end, false);
+    for (u32 i = 0; i < 3; ++i) host_frame(host, 700.0f, 700.0f, false);
+}
+
+static u8 editor_scene_rows_are_dropped(void) {
+    TEST_HOST host;
+    expect_to_be_true(host_begin(&host));
+    SCENE_TREE* tree = host.tree;
+    ENTITY_HANDLE e[3];
+    for (u32 i = 0; i < 3; ++i) e[i] = edit_create(&host.editor.edit, EDIT_PRESET_MESH, host.root);
+    edit_selection_clear(&host.editor.edit);
+    for (u32 i = 0; i < 4; ++i) host_frame(&host, 700.0f, 700.0f, false);
+    // Rows: 0 the root, 1 to 3 the entities.
+    tree_drag(&host, 3, 1, 0.1f);  // above the first
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[2], e[0], e[1]}, 3));
+    tree_drag(&host, 1, 2, 0.9f);  // below the second
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[0], e[2], e[1]}, 3));
+    tree_drag(&host, 3, 0, 0.9f);  // below an open one: its first child
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[1], e[0], e[2]}, 3));
+    tree_drag(&host, 1, 3, 1.8f);  // below all of them
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[0], e[2], e[1]}, 3));
+    tree_drag(&host, 1, 2, 0.5f);  // into one
+    expect_to_be_true(children_are(tree, host.root, (ENTITY_HANDLE[]){e[2], e[1]}, 2));
+    expect_to_be_true(children_are(tree, e[2], e, 1));
+    for (u32 i = 0; i < 5; ++i) expect_to_be_true(editor_undo(&host.editor));
+    expect_to_be_true(children_are(tree, host.root, e, 3));
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_scene_order_and_hiding(void) {
+    TEST_HOST host;
+    expect_to_be_true(host_begin(&host));
+    SCENE_TREE* tree = host.tree;
+    EDIT_CONTEXT* edit = &host.editor.edit;
+    const ENTITY_HANDLE top = edit_create(edit, EDIT_PRESET_EMPTY, host.root);
+    ENTITY_HANDLE e[4];
+    for (u32 i = 0; i < 4; ++i) e[i] = edit_create(edit, EDIT_PRESET_MESH, top);
+    edit_selection_clear(edit);
+    // The first one to the end, and back to the front.
+    expect_to_be_true(edit_reparent(edit, e[0], top, ENTITY_HANDLE_INVALID));
+    expect_to_be_true(children_are(tree, top, (ENTITY_HANDLE[]){e[1], e[2], e[3], e[0]}, 4));
+    expect_to_be_true(edit_reparent(edit, e[0], top, e[1]));
+    expect_to_be_true(children_are(tree, top, e, 4));
+    // Several, before one that is among them: where the first one after them is.
+    edit_selection_set(edit, e[0]);
+    edit_selection_add(edit, e[1]);
+    expect_to_be_true(edit_reparent(edit, e[0], top, e[1]));
+    expect_to_be_true(children_are(tree, top, e, 4));
+    expect_to_be_true(edit_reparent(edit, e[1], top, e[3]));
+    expect_to_be_true(children_are(tree, top, (ENTITY_HANDLE[]){e[2], e[0], e[1], e[3]}, 4));
+    // Not into itself.
+    edit_selection_clear(edit);
+    expect_to_be_false(edit_can_reparent(edit, top, top) || edit_can_reparent(edit, top, e[2]) || edit_can_reparent(edit, host.root, top));
+    expect_to_be_true(edit_can_reparent(edit, e[2], e[3]) && edit_can_reparent(edit, e[2], top));
+
+    // Several are hidden with one step for undo. One that is hidden already isn't shown by it.
+    expect_to_be_true(edit_visibility_set(edit, e[1], true) && !edit_visibility_set(edit, e[1], true));
+    edit_drag_begin(edit, 77, "Hide");
+    for (u32 i = 0; i < 3; ++i) edit_visibility_set(edit, e[i], true);
+    edit_drag_end(edit);
+    for (u32 i = 0; i < 4; ++i) expect_should_be(i < 3, ((const MESH_INSTANCE_COMP*)yworld_get(tree->world, e[i], tree->mesh_instance))->is_hidden);
+    expect_to_be_true(edit_undo(edit));
+    for (u32 i = 0; i < 4; ++i) expect_should_be(i == 1, ((const MESH_INSTANCE_COMP*)yworld_get(tree->world, e[i], tree->mesh_instance))->is_hidden);
+    host_end(&host);
+    return true;
+}
+
 static u8 editor_scene_reparent_rename_visibility_delete(void) {
     TEST_HOST host;
     expect_to_be_true(host_begin(&host));
@@ -457,6 +559,8 @@ static u8 editor_panels_zero_steady_state_allocs(void) {
 
 void editor_scene_register_tests(void) {
     test_manager_register_test(editor_scene_presets_and_undo, "Editor Scene Tree spawns presets and undoes/redoes them");
+    test_manager_register_test(editor_scene_rows_are_dropped, "Editor: rows of the Scene Tree are dropped above, below and into others");
+    test_manager_register_test(editor_scene_order_and_hiding, "Editor: entities go between others, and several are hidden in one step");
     test_manager_register_test(editor_scene_reparent_rename_visibility_delete, "Editor Scene Tree reparents, renames, searches, hides, and deletes");
     test_manager_register_test(editor_inspector_all_property_types, "Editor Inspector handles all YPROPERTY_DESC types and Euler/Quat");
     test_manager_register_test(editor_inspector_multiselect_and_drag_cancel, "Editor Inspector groups multi-select edits and cancels drags");

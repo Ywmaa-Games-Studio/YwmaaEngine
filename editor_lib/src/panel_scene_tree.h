@@ -69,14 +69,27 @@ typedef struct PANEL_SCENE_TREE_STATE {
     SCENE_TREE_PENDING pending;
     ENTITY_HANDLE shown_selection;  // the selected entity that the list was last scrolled to
     Vector2 add_popup_anchor;
+    ENTITY_HANDLE drop_parent;  // what is dragged would go into this one, between others
+    //START Hiding and showing several, by pulling over their eyes
+    u64 eye;  // the box where it began, 0: none
+    b8 eye_hides;
+    f32 eye_y;  // the pointer in the last frame
+    //END Hiding and showing several
 } PANEL_SCENE_TREE_STATE;
+
+typedef enum E_SCENE_TREE_DROP_AT {
+    SCENE_TREE_DROP_INTO = 0,  // the middle of a row, or the empty place
+    SCENE_TREE_DROP_ABOVE,     // its upper edge
+    SCENE_TREE_DROP_BELOW      // its lower edge
+} E_SCENE_TREE_DROP_AT;
 
 /** @brief Something of the program's own is dragged over a row, or over the empty place below them. */
 typedef struct SCENE_TREE_DROP {
     struct UI_BOX* box;    // for ui_drop_target
-    ENTITY_HANDLE entity;  // none: the empty place
-    ENTITY_HANDLE parent;  // of the entity
-    b8 is_before;          // on the upper edge: between this one and the one above
+    ENTITY_HANDLE entity;  // of the row. None: the empty place
+    E_SCENE_TREE_DROP_AT at;  // what is shown. Something that is for the entity itself, such as a material, sets it to INTO
+    ENTITY_HANDLE parent;  // where it goes
+    ENTITY_HANDLE before;  // the sibling after it, or none: at the end
 } SCENE_TREE_DROP;
 
 #define EDIT_PRESET_BIT(preset) (1u << (preset))
@@ -97,7 +110,7 @@ typedef struct PANEL_SCENE_TREE_CONFIG {
     /** @brief Buttons at the end of a row: editor_row_button (editor_theme.h) has the right size. True if one was pressed. */
     b8 (*row_build)(EDIT_CONTEXT* context, ENTITY_HANDLE entity, void* user);
     /** @brief Takes what is dropped. True while something is over it that fits: it is marked then. */
-    b8 (*drop_build)(EDIT_CONTEXT* context, const SCENE_TREE_DROP* drop, void* user);
+    b8 (*drop_build)(EDIT_CONTEXT* context, SCENE_TREE_DROP* drop, void* user);
     b8 is_readonly;  // only looking and selecting
     void* user;
 } PANEL_SCENE_TREE_CONFIG;

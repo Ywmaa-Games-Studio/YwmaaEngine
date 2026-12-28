@@ -691,12 +691,20 @@ void panel_asset_inspector_build(EDITOR* editor) {
     }
     const b8 is_own = strncmp(state->path, "res://", 6) == 0;
     const b8 is_readonly = !editor->assets.can_change || !editor->assets.can_import || !state->import || !is_own;
+    // The ball stays where it is while the values are scrolled, if there is room for both.
+    const b8 has_ball = state->type == ASSET_TYPE_MATERIAL && state->is_known;
+    const UI_BOX* pane = ui_box_parent();
+    const b8 is_ball_fixed = has_ball && pane && pane->rect.h > editor_sizes()->font_size * 26.0f;
+    if (is_ball_fixed) {
+        title_build(editor_assets_icon(state->type), state->path);
+        editor_material_ball_build(editor, state->id);
+    }
     UI_BOX* scroll = ui_scroll_begin("asset_inspector", 0.0f);
     scroll->size[UI_AXIS_X] = UI_GROW(1);
     if (state->is_other) ui_scroll_set(scroll, 0.0f, 0.0f);
     state->is_other = false;
     char text[VFS_PATH_MAX + 64];
-    title_build(editor_assets_icon(state->type), state->path);
+    if (!is_ball_fixed) title_build(editor_assets_icon(state->type), state->path);
     char kind[32];
     snprintf(kind, sizeof(kind), "%s", asset_type_name(state->type));
     kind[0] = (char)(kind[0] - 32);
@@ -713,7 +721,7 @@ void panel_asset_inspector_build(EDITOR* editor) {
         return;
     }
     if (state->type == ASSET_TYPE_MATERIAL) {
-        editor_material_ball_build(editor, state->id);
+        if (!is_ball_fixed) editor_material_ball_build(editor, state->id);
         editor_material_build(editor, state->id);
         ui_separator(0);
     }

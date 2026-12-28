@@ -795,6 +795,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
     if (rows_box) {
         rows_box->aria = UI_ARIA_TREE;
         rows_box->aria_label = "Scene Tree";
+        rows_box->flags |= UI_BOX_FLAG_CLICKABLE;
         editor_tree_style(rows_box);
     }
     for (u32 i = range.first; i < range.last; ++i) {
@@ -925,6 +926,9 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         ui_pop_id();
     }
     ui_vlist_end();
+    // Beside or below the rows: nothing is selected anymore. Enter in the list is no click.
+    const UI_SIGNAL rows_signal = ui_box_signal(rows_box);
+    b8 is_nothing_clicked = rows_signal.clicked && !rows_signal.activated;
 
     // Empty-area drop target (reparents to scene root) and root context menu.
     UI_BOX* empty_drop = !can_change ? 0 : ui_box_make("##tree_root_drop", UI_BOX_FLAG_CLICKABLE);
@@ -933,6 +937,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
         empty_drop->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height);
         // Also below the last row, inside the list.
         UI_BOX* list = ui_box_from_id(list_id);
+        is_nothing_clicked |= ui_box_signal(empty_drop).clicked;
         SCENE_TREE_DROP drop = {.box = empty_drop, .parent = context->root};
         const b8 is_in_list = list && ui_box_local_pointer(list).y + list->scroll[UI_AXIS_Y] > (f32)state->row_count * sizes->control_height + sizes->gap_small * 2.0f;
         if (is_in_list && (ui_drop_target_is_over(list, drag_type) || ui_box_local_pointer(list).y < list->rect.h)) drop.box = list;
@@ -950,6 +955,8 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
             ui_menu_end();
         }
     }
+
+    if (is_nothing_clicked) edit_selection_clear(context);
 
     const UI_BOX* list_box = ui_box_from_id(list_id);
     if (mark.is_shown && mark.drop.at != SCENE_TREE_DROP_ON && list_box) drop_line_build(state, &mark, root, list_box, state->row_count ? rows : list_box->rect);

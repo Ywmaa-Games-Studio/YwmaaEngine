@@ -340,6 +340,38 @@ static u8 editor_scene_rows_are_dropped(void) {
     return true;
 }
 
+static u8 editor_scene_click_on_nothing(void) {
+    TEST_HOST host;
+    expect_to_be_true(host_begin(&host));
+    EDIT_CONTEXT* edit = &host.editor.edit;
+    ENTITY_HANDLE e[3];
+    for (u32 i = 0; i < 3; ++i) e[i] = edit_create(edit, EDIT_PRESET_MESH, host.root);
+    edit_selection_set(edit, e[0]);
+    edit_selection_add(edit, e[1]);
+    for (u32 i = 0; i < 4; ++i) host_frame(&host, 700.0f, 700.0f, false);
+    const UI_RECT last = tree_row(&host, 3);
+    const f32 x = last.x + 90.0f, y = last.y + last.h * 2.5f;
+    // Pressed there and let go on a row isn't a click on nothing.
+    host_frame(&host, x, y, false);
+    host_frame(&host, x, y, true);
+    host_frame(&host, x, last.y + last.h * 0.5f, true);
+    host_frame(&host, x, last.y + last.h * 0.5f, false);
+    host_frame(&host, x, y, false);
+    expect_to_be_true(edit->selection.count > 1);
+    host_frame(&host, x, y, true);
+    host_frame(&host, x, y, false);
+    host_frame(&host, x, y, false);
+    expect_should_be(0, edit->selection.count);
+    // A row still selects.
+    host_frame(&host, x, last.y + last.h * 0.5f, false);
+    host_frame(&host, x, last.y + last.h * 0.5f, true);
+    host_frame(&host, x, last.y + last.h * 0.5f, false);
+    host_frame(&host, x, last.y + last.h * 0.5f, false);
+    expect_should_be(1, edit->selection.count);
+    host_end(&host);
+    return true;
+}
+
 static ENTITY_HANDLE tree_key(TEST_HOST* host, E_UI_KEY key, u8 modifiers) {
     ui_event_key(key, modifiers);
     for (u32 i = 0; i < 2; ++i) host_frame(host, 100.0f, 300.0f, false);
@@ -618,6 +650,7 @@ static u8 editor_panels_zero_steady_state_allocs(void) {
 void editor_scene_register_tests(void) {
     test_manager_register_test(editor_scene_presets_and_undo, "Editor Scene Tree spawns presets and undoes/redoes them");
     test_manager_register_test(editor_scene_rows_are_dropped, "Editor: rows of the Scene Tree are dropped above, below and into others");
+    test_manager_register_test(editor_scene_click_on_nothing, "Scene Tree: a click beside the rows selects nothing");
     test_manager_register_test(editor_scene_arrow_keys, "Editor: the arrow keys go through the Scene Tree");
     test_manager_register_test(editor_scene_order_and_hiding, "Editor: entities go between others, and several are hidden in one step");
     test_manager_register_test(editor_scene_reparent_rename_visibility_delete, "Editor Scene Tree reparents, renames, searches, hides, and deletes");

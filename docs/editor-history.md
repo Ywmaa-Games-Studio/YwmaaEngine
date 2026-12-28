@@ -317,7 +317,7 @@ They work in the editor's own viewport, while the pointer is over it or after a 
 | **Escape** or right click | Takes it back |
 | **Shift+D** | Duplicates and moves the copy, both as one step. Escape leaves the copy in its place |
 | **X** | Deletes, like **Delete** |
-| **A**, **Alt+A** | Selects everything, or nothing |
+| **A**, **Alt+A** | Selects everything, or nothing. A click on an empty place in the Scene Tree also selects nothing |
 | **H**, **Alt+H** | Hides the selection, shows everything |
 | **Alt+G**, **Alt+R**, **Alt+S** | Position, rotation or size back to the start |
 | Numpad **1**, **3**, **7** | From the front, the right, above; with **Ctrl** from the other side |

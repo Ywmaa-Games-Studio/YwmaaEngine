@@ -82,6 +82,15 @@ static u8 editor_densities_have_their_sizes(void) {
     const UI_THEME compact = editor_theme_get(EDITOR_THEME_DARK, false, UI_DENSITY_COMPACT), touch = editor_theme_get(EDITOR_THEME_DARK, false, UI_DENSITY_TOUCH);
     expect_to_be_true(touch.control_height >= 44.0f && touch.icon_button_size >= 44.0f && touch.font_size >= 16.0f);
     expect_to_be_true(compact.control_height < 30.0f && compact.font_size_small >= 11.0f);
+    // Those like another program have its sizes with a mouse. With fingers, all have the same.
+    for (u32 look = 0; look < EDITOR_THEME_COUNT; ++look) {
+        const UI_THEME large = editor_theme_get((E_EDITOR_THEME)look, false, UI_DENSITY_TOUCH), small = editor_theme_get((E_EDITOR_THEME)look, false, UI_DENSITY_COMPACT);
+        expect_to_be_true(large.control_height == touch.control_height && large.icon_button_size == touch.icon_button_size && large.font_size == touch.font_size);
+        expect_to_be_true(small.control_height >= 20.0f && small.icon_button_size >= 20.0f && small.font_size_small >= 11.0f);
+        expect_to_be_true(editor_theme_arrangement_get((E_EDITOR_THEME)look) != 0);
+    }
+    expect_float_to_be(20.0f, editor_theme_get(EDITOR_THEME_BLENDER, false, UI_DENSITY_COMPACT).control_height);
+    expect_should_be(INSPECTOR_LAYOUT_CARDS, editor_theme_arrangement_get(EDITOR_THEME_DARK)->inspector);
     return true;
 }
 

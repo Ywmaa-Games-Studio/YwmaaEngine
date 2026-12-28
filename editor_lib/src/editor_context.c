@@ -119,7 +119,7 @@ static void component_below_build(EDIT_CONTEXT* context, COMPONENT_ID component,
 }
 
 static PANEL_INSPECTOR_CONFIG inspector_config(EDITOR* editor) {
-    return (PANEL_INSPECTOR_CONFIG){.empty_text = "Select an entity or an asset.", .component_below_build = component_below_build, .user = editor};
+    return (PANEL_INSPECTOR_CONFIG){.layout = editor_theme_arrangement_get(editor->settings.theme)->inspector, .empty_text = "Select an entity or an asset.", .component_below_build = component_below_build, .user = editor};
 }
 
 void editor_inspector_pane_build(EDITOR* editor) {

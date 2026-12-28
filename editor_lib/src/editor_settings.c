@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char* const theme_names[EDITOR_THEME_COUNT] = {"system", "light", "dark", "ywmaa", "unreal", "blender"};
+static const char* const theme_names[EDITOR_THEME_COUNT] = {"system", "light", "dark", "ywmaa", "unreal", "blender", "godot"};
 static const char* const density_names[EDITOR_DENSITY_COUNT] = {"auto", "compact", "touch"};
 
 // A file that is broken counts as missing: nothing in it is worth stopping for.

@@ -16,6 +16,7 @@ typedef enum E_EDITOR_THEME {
     EDITOR_THEME_YWMAA,    // in the colors of the logo
     EDITOR_THEME_UNREAL,   // as Unreal 5
     EDITOR_THEME_BLENDER,  // as Blender
+    EDITOR_THEME_GODOT,    // as Godot 4.8, which calls it "Modern"
     EDITOR_THEME_COUNT
 } E_EDITOR_THEME;
 

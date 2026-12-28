@@ -15,7 +15,30 @@
 f32 editor_tool_scale(void);
 
 #ifdef YUI_YWMAA
+#include <ui/ui_dock.h>
 #include <ui/ui_widgets.h>
+
+#include "panel_inspector.h"
+
+/** @brief In lists with rows below each other. */
+typedef enum E_TREE_LINES {
+    TREE_LINES_NONE = 0,
+    TREE_LINES_LEVELS,   // one for each level
+    TREE_LINES_BRANCHES  // to each row, and down to the last one of a level
+} E_TREE_LINES;
+
+/** @brief What a theme changes besides colors and the sizes in UI_THEME. */
+typedef struct EDITOR_ARRANGEMENT {
+    E_UI_DOCK_TABS tabs;
+    f32 pane_gap;  // between panes, 0: as always
+    E_INSPECTOR_LAYOUT inspector;
+    b8 has_quiet_tools;  // buttons with only an icon have no background until they are hovered
+    E_TREE_LINES tree_lines;
+    Color folder;        // of folders in lists. Alpha 0: the accent
+} EDITOR_ARRANGEMENT;
+const EDITOR_ARRANGEMENT* editor_theme_arrangement_get(E_EDITOR_THEME look);
+/** @brief For the parts below, from now on. 0: as always. Panes in a program of its own don't need it. */
+void editor_theme_arrangement_use(const EDITOR_ARRANGEMENT* arrangement);
 
 /** @brief is_light: only for EDITOR_THEME_SYSTEM, what the system wants. */
 UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density);
@@ -36,6 +59,12 @@ b8 editor_icon_button(const char* key, const char* icon, const char* tip);
 b8 editor_row_button(const char* key, const char* icon, Color color);
 /** @brief An icon at the start of a row. */
 UI_BOX* editor_row_icon(const char* icon, Color color);
+/** @brief Going through the rows from the last to the first: what editor_tree_lines_build needs. @param below 0 at the start. */
+u32 editor_tree_lines_next(u32* below, u32 depth);
+/** @brief In a row whose padding is depth * indent, before its arrow. */
+void editor_tree_lines_build(u32 depth, u32 lines, b8 has_children);
+/** @brief Of a folder's icon. */
+Color editor_folder_color(void);
 /** @brief Text beside a field, all of them as wide, in one line. */
 UI_BOX* editor_name_label(const char* text);
 /** @brief Of a row in a list: beside its icon, also if it is written in the other direction. */

@@ -210,6 +210,83 @@ static const void* entity_subvalue(const YWORLD* world, ENTITY_HANDLE entity, co
     return comp + path->top_prop->offset + path->rel_offset;
 }
 
+//START Layouts
+static b8 is_layout(const PANE* pane, E_INSPECTOR_LAYOUT layout) { return pane->config->layout == layout; }
+
+static f32 names_width(const PANE* pane) {
+    const f32 font = editor_sizes()->font_size;
+    if (is_layout(pane, INSPECTOR_LAYOUT_BARS)) return YCLAMP(floorf(pane->state->width * 0.42f), font * 8.0f, font * 18.0f);
+    return editor_sizes()->font_size * (is_layout(pane, INSPECTOR_LAYOUT_STACKED) ? 9.0f : 8.0f);
+}
+
+static UI_BOX* name_build(const PANE* pane, const char* name) {
+    UI_BOX* box = editor_name_label(name);
+    if (!box) return 0;
+    box->size[UI_AXIS_X] = UI_FIXED(names_width(pane));
+    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) box->style.text_align = UI_TEXT_ALIGN_END;
+    return box;
+}
+
+// Around the fields of a vector.
+static void axes_begin(const PANE* pane, const char* key) {
+    const b8 is_stacked = is_layout(pane, INSPECTOR_LAYOUT_STACKED);
+    UI_BOX* box = is_stacked ? ui_column_begin(key) : ui_row_begin(key);
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->layout.gap = is_stacked ? 1.0f : editor_sizes()->gap_small;
+    if (!is_stacked) box->layout.cross_align = UI_ALIGN_CENTER;
+}
+
+static void axes_end(const PANE* pane) {
+    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) ui_column_end();
+    else ui_row_end();
+}
+
+// Before the field of one axis, with what says which one it is.
+static void axis_begin(const PANE* pane, u32 axis, b8 is_mixed) {
+    static const char* const names[4] = {"X", "Y", "Z", "W"};
+    static const Color colors[4] = {{{{0.85f, 0.22f, 0.20f, 1.0f}}}, {{{0.40f, 0.70f, 0.15f, 1.0f}}}, {{{0.20f, 0.45f, 0.95f, 1.0f}}}, {{{0.6f, 0.6f, 0.6f, 1.0f}}}};
+    const UI_THEME* sizes = editor_sizes();
+    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) {
+        UI_BOX* row = ui_row_begin("##axis_row");
+        row->size[UI_AXIS_X] = UI_GROW(1);
+        row->layout.gap = sizes->gap;
+        row->layout.cross_align = UI_ALIGN_CENTER;
+    }
+    if (is_mixed || !is_layout(pane, INSPECTOR_LAYOUT_TABLE)) {
+        UI_BOX* name = ui_label(is_mixed ? "—" : names[axis]);
+        name->style.text_color = ui_theme_get()->text_muted;
+        static const Color light[4] = {{{{0.88f, 0.38f, 0.47f, 1.0f}}}, {{{0.76f, 0.93f, 0.40f, 1.0f}}}, {{{0.42f, 0.67f, 0.96f, 1.0f}}}, {{{0.79f, 0.79f, 0.79f, 1.0f}}}};
+        if (!is_mixed && is_layout(pane, INSPECTOR_LAYOUT_BARS)) name->style.text_color = light[axis];
+        if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) name->size[UI_AXIS_X] = UI_FIXED(sizes->font_size);
+        return;
+    }
+    UI_BOX* mark = ui_box_make("##axis_color", 0);
+    mark->size[UI_AXIS_X] = UI_FIXED(3.0f);
+    mark->size[UI_AXIS_Y] = UI_FIXED(sizes->control_height - 4.0f);
+    mark->style.background = colors[axis];
+    mark->style.corner_radius = 1.5f;
+}
+
+static void axis_end(const PANE* pane) {
+    if (is_layout(pane, INSPECTOR_LAYOUT_STACKED)) ui_row_end();
+}
+
+// One row of a component. In a table they have the pane's color, and the lines between them are what is behind.
+static void table_row_begin(const PANE* pane, const char* key) {
+    if (!is_layout(pane, INSPECTOR_LAYOUT_TABLE)) return;
+    const f32 gap = editor_sizes()->gap_small;
+    UI_BOX* row = ui_column_begin(key);
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.gap = gap;
+    row->layout.padding = (UI_EDGES){gap * 2.0f, 1.0f, gap, 1.0f};
+    row->style.background = ui_theme_get()->panel_background;
+}
+
+static void table_row_end(const PANE* pane) {
+    if (is_layout(pane, INSPECTOR_LAYOUT_TABLE)) ui_column_end();
+}
+//END Layouts
+
 static b8 check_mixed(const PANE* pane, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val) {
     if (pane->context->selection.count <= 1u) return false;
     YWORLD* world = pane->context->tree->world;
@@ -618,10 +695,7 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             f32 lo = 0.0f, hi = 0.0f;
             prop_limits_f32(prop, &lo, &hi);
             const f32 step = prop_step_f32(prop, 0.1f);
-            UI_BOX* row = ui_row_begin("##vec");
-            row->size[UI_AXIS_X] = UI_GROW(1);
-            row->layout.gap = editor_sizes()->gap_small;
-            row->layout.cross_align = UI_ALIGN_CENTER;
+            axes_begin(pane, "##vec");
             for (u32 a = 0; a < count; ++a) {
                 b8 axis_mixed = false;
                 for (u32 i = 1; i < pane->context->selection.count; ++i) {
@@ -632,9 +706,10 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                     }
                 }
                 ui_push_id_u64(a);
-                ui_label(axis_mixed ? "—" : axes[a])->style.text_color = theme->text_muted;
+                axis_begin(pane, a, axis_mixed);
                 f32 v = first_f[a];
                 b8 changed = ui_number_input("##axis", &v, lo, hi, step);
+                ui_accessible_name(axes[a]);
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
@@ -642,9 +717,10 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                     if (changed) apply_vec_axis(pane, path, a, v, label, in_group);
                     edit_drag_commit(pane->context, box);
                 }
+                axis_end(pane);
                 ui_pop_id();
             }
-            ui_row_end();
+            axes_end(pane);
         } break;
 
         case YPROPERTY_TYPE_QUAT: {
@@ -664,15 +740,13 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
             }
             Vector3 deg = state->euler_deg;
             b8 any_changed = false;
-            UI_BOX* row = ui_row_begin("##quat");
-            row->size[UI_AXIS_X] = UI_GROW(1);
-            row->layout.gap = editor_sizes()->gap_small;
-            row->layout.cross_align = UI_ALIGN_CENTER;
+            axes_begin(pane, "##quat");
             for (u32 a = 0; a < 3u; ++a) {
                 ui_push_id_u64(a);
-                ui_label(is_mixed ? "—" : axes[a])->style.text_color = theme->text_muted;
+                axis_begin(pane, a, is_mixed);
                 f32 v = deg.elements[a];
                 b8 changed = ui_number_input("##deg", &v, -36000.0f, 36000.0f, prop_step_f32(prop, 1.0f));
+                ui_accessible_name(axes[a]);
                 UI_BOX* box = ui_last_box();
                 if (box && readonly) box->flags |= UI_BOX_FLAG_DISABLED;
                 if (!readonly && box) {
@@ -687,9 +761,10 @@ static void draw_scalar_value(const PANE* pane, const PROP_PATH* path, const YPR
                     }
                     edit_drag_commit(pane->context, box);
                 }
+                axis_end(pane);
                 ui_pop_id();
             }
-            ui_row_end();
+            axes_end(pane);
             (void)any_changed;
         } break;
 
@@ -1053,13 +1128,21 @@ static void draw_property_recursive(const PANE* pane, const PROP_PATH* path, con
     }
 
     // Standard property: label | editor | optional reset button. On a narrow pane the label is above.
-    const b8 is_above = state->is_narrow && prop->type != YPROPERTY_TYPE_BOOL;
+    const b8 is_vector = prop->type == YPROPERTY_TYPE_VEC2 || prop->type == YPROPERTY_TYPE_VEC3 || prop->type == YPROPERTY_TYPE_VEC4 || prop->type == YPROPERTY_TYPE_QUAT;
+    const b8 is_above = (state->is_narrow && prop->type != YPROPERTY_TYPE_BOOL) || (is_vector && is_layout(pane, INSPECTOR_LAYOUT_BARS));
     UI_BOX* row = is_above ? ui_column_begin("##prop_rows") : ui_row_begin("##prop_row");
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.cross_align = is_above ? UI_ALIGN_START : UI_ALIGN_CENTER;
     row->layout.gap = is_above ? 0.0f : editor_sizes()->gap;
 
-    UI_BOX* name_box = is_above ? editor_row_name(display_name, theme->text) : editor_name_label(display_name);
+    UI_BOX* name_box = is_above ? editor_row_name(display_name, theme->text) : name_build(pane, display_name);
+    if (name_box && !is_above && is_vector && is_layout(pane, INSPECTOR_LAYOUT_STACKED)) {
+        // Beside the first of its fields, which start where all others do.
+        name_box->size[UI_AXIS_X] = UI_FIXED(names_width(pane) - editor_sizes()->font_size - editor_sizes()->gap);
+        row->layout.cross_align = UI_ALIGN_START;
+        const f32 line = editor_sizes()->font_size * 1.36f;
+        name_box->layout.padding.top = YMAX((editor_sizes()->control_height - line) * 0.5f, 0.0f);
+    }
     if (name_box) {
         name_box->style.text_color = reset == RESET_REVERT ? theme->accent : readonly ? theme->text_muted : theme->text;
         if (prop->tooltip) ui_tooltip(prop->tooltip);
@@ -1130,7 +1213,7 @@ static void material_row_build(const PANE* pane, yname slot, const char* name, b
     row->size[UI_AXIS_X] = UI_GROW(1);
     row->layout.cross_align = UI_ALIGN_CENTER;
     row->layout.gap = editor_sizes()->gap;
-    UI_BOX* label = editor_name_label(name);
+    UI_BOX* label = name_build(pane, name);
     if (is_missing) editor_muted(label);
     ui_tooltip(is_missing ? "The model has no material with this name anymore" : name);
     const ASSET_SLOT field = {.key = "##material", .label = name, .type = ASSET_TYPE_MATERIAL, .none = "(As in the Model)", .is_mixed = is_mixed, .is_readonly = pane->config->is_readonly,
@@ -1234,8 +1317,10 @@ static void inspector_build(const PANE* pane) {
     UI_BOX* scroll = ui_scroll_begin("inspector", 0.0f);
     scroll->size[UI_AXIS_X] = UI_GROW(1);
     // Whether a name, three numbers such as "-12.5" and the button behind them fit beside each other.
-    const f32 numbers = 3.0f * (sizes->font_size * 2.7f + (gap + sizes->control_padding.x) * 2.0f);
-    state->is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < sizes->font_size * 8.0f + numbers + sizes->gap * 2.0f + sizes->icon_button_size + gap * 2.0f;
+    const f32 number = sizes->font_size * 2.7f + (gap + sizes->control_padding.x) * 2.0f;
+    const f32 numbers = is_layout(pane, INSPECTOR_LAYOUT_STACKED) || is_layout(pane, INSPECTOR_LAYOUT_BARS) ? number : 3.0f * number;
+    state->width = scroll->rect.w;
+    state->is_narrow = scroll->rect.w > 0.0f && scroll->rect.w < names_width(pane) + numbers + sizes->gap * 2.0f + sizes->icon_button_size + gap * 2.0f;
 
     // Selection header.
     char header[160];
@@ -1326,6 +1411,17 @@ static void inspector_build(const PANE* pane) {
         card->style.border_color = theme->panel_border;
         card->style.border_width = theme->border_width;
         card->style.corner_radius = theme->corner_radius;
+        const b8 is_table = is_layout(pane, INSPECTOR_LAYOUT_TABLE), is_bars = is_layout(pane, INSPECTOR_LAYOUT_BARS);
+        if (is_bars) {
+            card->style.border_width = 0.0f;
+            card->layout.padding = UI_EDGES_ALL(0.0f);
+            card->style.background = (Color){{{0, 0, 0, 0}}};
+        }
+        if (is_table) {
+            card->layout.gap = card->style.border_width = card->style.corner_radius = 0.0f;
+            card->layout.padding = UI_EDGES_ALL(0.0f);
+            card->style.background = theme->panel_border;
+        }
 
         b8* open = fold_open_ptr(state, hash_combine_u64(0xC0000000ULL, cid), true);
         if (state->added == cid) {
@@ -1337,13 +1433,21 @@ static void inspector_build(const PANE* pane) {
         hdr->size[UI_AXIS_X] = UI_GROW(1);
         hdr->layout.cross_align = UI_ALIGN_CENTER;
         hdr->layout.gap = gap;
+        if (is_table) {
+            hdr->layout.padding = (UI_EDGES){0.0f, 1.0f, gap, 1.0f};
+            hdr->style.background = theme->tab_active;
+        }
+        if (is_bars) {
+            hdr->style.background = editor_card_color();
+            hdr->style.corner_radius = theme->corner_radius;
+        }
         char fold_label[128];
         snprintf(fold_label, sizeof(fold_label), "%s %.80s%s", *open ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, desc->name, override == SCENE_OVERRIDE_ADDED ? " (added here)" : "");
         if (ui_button_key("##comp_toggle", fold_label)) *open = !*open;
         UI_BOX* toggle_btn = ui_last_box();
         if (toggle_btn) {
             toggle_btn->size[UI_AXIS_X] = UI_GROW(1);
-            toggle_btn->style.text_align = UI_TEXT_ALIGN_START;
+            toggle_btn->style.text_align = is_bars ? UI_TEXT_ALIGN_CENTER : UI_TEXT_ALIGN_START;
             toggle_btn->style.text_max_lines = 1;
             toggle_btn->style.border_width = 0.0f;
             toggle_btn->style.background = (Color){{{0, 0, 0, 0}}};
@@ -1371,11 +1475,20 @@ static void inspector_build(const PANE* pane) {
             UI_BOX* body = ui_column_begin("##comp_body");
             body->size[UI_AXIS_X] = UI_GROW(1);
             body->layout.gap = gap;
+            if (is_bars) body->layout.padding.left = gap * 2.0f;
+            if (is_table) {
+                body->layout.gap = 1.0f;
+                body->layout.padding = (UI_EDGES){0.0f, 1.0f, 0.0f, 0.0f};
+            }
             if (is_detached) {
+                table_row_begin(pane, "##detached_row");
                 editor_muted(ui_paragraph("The game library doesn't have this type anymore. Its values stay until you remove it."));
+                table_row_end(pane);
             }
             if (desc->size == 0) {
+                table_row_begin(pane, "##tag_row");
                 ui_label("(Tag)")->style.text_color = theme->text_muted;
+                table_row_end(pane);
             } else {
                 const YSTRUCT_DESC* st = desc->properties;
                 for (u32 p = 0; p < st->property_count; ++p) {
@@ -1393,10 +1506,16 @@ static void inspector_build(const PANE* pane) {
                     const b8 has_base = is_instance && override != SCENE_OVERRIDE_ADDED;
                     const E_RESET reset = state->overrides[p] ? RESET_REVERT : !has_base && check_top_any_non_default(pane, cid, st, prop) ? RESET_DEFAULT : RESET_NONE;
                     ui_push_id_str(prop->name);
+                    table_row_begin(pane, "##table_row");
                     draw_property_recursive(pane, &path, prop, prop_label(prop), reset);
+                    table_row_end(pane);
                     ui_pop_id();
                 }
-                if (cid == tree->mesh_instance && component_is_shown(pane, tree->mesh_materials) && materials_build(pane)) pending_revert = tree->mesh_materials;
+                if (cid == tree->mesh_instance && component_is_shown(pane, tree->mesh_materials)) {
+                    table_row_begin(pane, "##table_materials");
+                    if (materials_build(pane)) pending_revert = tree->mesh_materials;
+                    table_row_end(pane);
+                }
                 if (config->component_below_build) config->component_below_build(context, cid, config->user);
             }
             ui_column_end();

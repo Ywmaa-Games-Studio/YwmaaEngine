@@ -73,6 +73,7 @@ typedef struct PANEL_INSPECTOR_STATE {
     u32 fold_capacity;
 
     b8 is_narrow;  // names of properties are above their fields
+    f32 width;
 
     // Add-component popup anchor.
     Vector2 add_popup_anchor;
@@ -91,8 +92,17 @@ typedef struct INSPECTOR_FIELD {
     const INSPECTOR_EDIT* edit;  // for panel_inspector_field_set
 } INSPECTOR_FIELD;
 
+/** @brief How components and their properties are arranged. The sizes come from the theme. */
+typedef enum E_INSPECTOR_LAYOUT {
+    INSPECTOR_LAYOUT_CARDS = 0,  // a frame for each component, X, Y and Z beside each other
+    INSPECTOR_LAYOUT_STACKED,    // as in Blender: X, Y and Z below each other, names end at their field
+    INSPECTOR_LAYOUT_BARS,       // as in Godot: a bar with the name in its middle for each component, vectors below their name
+    INSPECTOR_LAYOUT_TABLE       // as in Unreal: a bar for each component, lines between the properties, the axes as colors
+} E_INSPECTOR_LAYOUT;
+
 /** @brief 0, for all of it or for a part, is as in the editor. */
 typedef struct PANEL_INSPECTOR_CONFIG {
+    E_INSPECTOR_LAYOUT layout;
     const char* key;         // another one for each, if there are several in one box of the UI
     const char* empty_text;  // when nothing is selected
     /** @brief False: neither shown nor in the list of Add Component. */

@@ -486,6 +486,13 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     tab->style.corner_radius = theme->corner_radius * 0.6f;
     tab->style.border_width = theme->border_width;
     tab->style.border_color = is_active ? theme->accent : theme->panel_border;
+    const E_UI_DOCK_TABS look = r->config->tabs;
+    if (look != UI_DOCK_TABS_BOXED) {
+        tab->style.border_width = 0.0f;
+        tab->style.corner_radius = theme->corner_radius;
+    }
+    // Its lower corners are cut off with the strip.
+    if (look == UI_DOCK_TABS_JOINED) tab->layout.padding.bottom = theme->corner_radius;
 
     UI_BOX* button = ui_box_make("##button", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | (can_move ? UI_BOX_FLAG_DRAGGABLE : 0));
     UI_SIGNAL signal = ui_box_signal(button);
@@ -499,7 +506,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     button->style.font_size = font_size;
     button->style.text_max_lines = 1;
     ui_box_text_set_n(button, title, length);
-    tab->style.background = is_active ? theme->tab_active : ui_quiet_background(button);
+    tab->style.background = !is_active ? ui_quiet_background(button) : look == UI_DOCK_TABS_JOINED ? theme->panel_background : theme->tab_active;
     if (signal.clicked) node->active_tab = (i32)index;
     i32 step = (ui_box_key_pressed(button, UI_KEY_RIGHT) && index + 1 < node->tab_count) - (ui_box_key_pressed(button, UI_KEY_LEFT) && index > 0);
     if (step) {
@@ -574,6 +581,11 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
     pane->style.border_color = theme->panel_border;
     pane->style.border_width = theme->border_width;
     pane->style.corner_radius = theme->corner_radius;
+    const E_UI_DOCK_TABS look = r->config->tabs;
+    if (look != UI_DOCK_TABS_BOXED) {
+        pane->layout.gap = 0.0f;
+        pane->layout.padding = UI_EDGES_ALL(0.0f);
+    }
     if (node->active_tab >= (i32)node->tab_count) node->active_tab = (i32)node->tab_count - 1;
     if (node->active_tab < 0) node->active_tab = 0;
 
@@ -583,6 +595,15 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
         tabs->layout.axis = UI_AXIS_X;
         tabs->layout.gap = ui_size_or(theme->gap_small, 4.0f);
         tabs->size[UI_AXIS_X] = UI_GROW(1);
+        if (look != UI_DOCK_TABS_BOXED) {
+            const f32 edge = ui_clamp(ui_size_or(theme->gap_small, 4.0f), 3.0f, 8.0f);
+            tabs->style.background = theme->window_title_bg;
+            tabs->layout.padding = UI_EDGES_ALL(edge);
+            if (look == UI_DOCK_TABS_JOINED) {
+                tabs->layout.padding.bottom = -theme->corner_radius;
+                tabs->flags |= UI_BOX_FLAG_CLIP;
+            }
+        }
         for (u32 i = 0; i < node->tab_count; ++i) tab_build(r, node, i);
         ui_box_end();
 
@@ -592,6 +613,7 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
         content->layout.axis = UI_AXIS_Y;
         content->layout.gap = ui_size_or(theme->gap_small, 4.0f);
         content->size[UI_AXIS_X] = content->size[UI_AXIS_Y] = UI_GROW(1);
+        if (look != UI_DOCK_TABS_BOXED) content->layout.padding = UI_EDGES_ALL(ui_size_or(theme->gap_small, 6.0f));
         if (r->config->draw_pane) r->config->draw_pane(pane_id, r->config->user_data);
         ui_box_end();
         id_pop();
@@ -628,16 +650,16 @@ static void node_build(DOCK_RENDER* r, u32 node_idx) {
     ui_box_end();
 
     // For fingers, what is dragged is wider than the line that is seen, and floats over the edges of both panes.
-    const f32 handle = ui_handle_size(theme, DOCK_SPLITTER);
+    const f32 thick = ui_size_or(r->config->gap, DOCK_SPLITTER), handle = ui_handle_size(theme, thick);
     UI_BOX* line = 0;
-    if (handle > DOCK_SPLITTER) {
+    if (handle > thick) {
         line = ui_box_begin("##line", 0);
-        line->size[axis] = UI_FIXED(DOCK_SPLITTER);
+        line->size[axis] = UI_FIXED(thick);
         line->size[cross] = UI_GROW(1);
     }
     UI_BOX* bar = ui_box_make("##splitter", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | (line ? UI_BOX_FLAG_FLOATING : 0));
     if (line) {
-        bar->layout.float_offset = axis == UI_AXIS_X ? (Vector2){{{(DOCK_SPLITTER - handle) * 0.5f, 0.0f}}} : (Vector2){{{0.0f, (DOCK_SPLITTER - handle) * 0.5f}}};
+        bar->layout.float_offset = axis == UI_AXIS_X ? (Vector2){{{(thick - handle) * 0.5f, 0.0f}}} : (Vector2){{{0.0f, (thick - handle) * 0.5f}}};
         ui_box_end();
     }
     UI_SIGNAL sig = ui_box_signal(bar);

@@ -617,7 +617,7 @@ static void pane_build(u32 pane, void* user_data) {
 
 static void look_menus_build(EDITOR* editor) {
     if (ui_submenu_begin("Theme")) {
-        static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark", "Ywmaa", "Like Unreal", "Like Blender"};
+        static const char* const names[EDITOR_THEME_COUNT] = {"As the System", "Light", "Dark", "Ywmaa", "Like Unreal", "Like Blender", "Like Godot"};
         for (u32 i = 0; i < EDITOR_THEME_COUNT; ++i) {
             if (i == EDITOR_THEME_YWMAA) ui_separator(0);
             if (ui_menu_item_ex(names[i], &(UI_MENU_ITEM_CONFIG){.is_checked = editor->settings.theme == i, .keeps_open = true})) editor->settings.theme = (E_EDITOR_THEME)i;
@@ -843,6 +843,8 @@ static void parts_build(EDITOR* editor) {
     editor_materials_update(editor);
     shortcuts_update(editor);
 
+    const EDITOR_ARRANGEMENT* arrangement = editor_theme_arrangement_get(editor->settings.theme);
+    editor_theme_arrangement_use(arrangement);
     if (editor->is_embedded) panel_viewport_game_build(editor);
 
     // Scrolled as before after another tab, and after playing with the editor in the game.
@@ -878,7 +880,7 @@ static void parts_build(EDITOR* editor) {
             snprintf(scene_title, sizeof(scene_title), "%.140s%s", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "");
             titles[EDITOR_PANE_VIEWPORT] = scene_title;
         }
-        ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
+        ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.tabs = arrangement->tabs, .gap = arrangement->pane_gap, .titles = titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
     } else if (editor->help.is_on_start_screen) {
         panel_help_build(editor);
     } else {

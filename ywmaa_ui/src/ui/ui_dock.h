@@ -82,12 +82,21 @@ YAPI void ui_dock_close(UI_DOCK_SPACE* dock, u32 pane_id);
 // Selects the tab of a pane, and adds the pane where there is room when it was closed.
 YAPI b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id);
 
+// How the tabs of a pane look.
+typedef enum E_UI_DOCK_TABS {
+    UI_DOCK_TABS_BOXED = 0,  // each in a frame, inside of the pane
+    UI_DOCK_TABS_FLAT,       // without frames, in a strip over the pane with window_title_bg. The chosen one is filled
+    UI_DOCK_TABS_JOINED      // the same, and the chosen one has the pane's color and goes on into it
+} E_UI_DOCK_TABS;
+
 typedef struct UI_DOCK_CONFIG {
     const char* const* titles;  // by pane id
     PFN_ui_dock_draw_pane draw_pane;
     void* user_data;
     b8 can_move;   // drag tabs to other panes, to the sides of panes, or out into a window
     b8 can_close;
+    E_UI_DOCK_TABS tabs;
+    f32 gap;  // between two panes. 0: 6. What is dragged there stays at least as wide as the theme's handle_size
 } UI_DOCK_CONFIG;
 YAPI void ui_dock_render_ex(UI_DOCK_SPACE* dock, const char* label, const UI_DOCK_CONFIG* config);
 // Without moving or closing tabs.

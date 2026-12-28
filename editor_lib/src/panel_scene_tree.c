@@ -294,6 +294,8 @@ void panel_scene_tree_refresh(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* sta
         ++out;
     }
     state->row_count = out;
+    u32 below = 0;
+    for (u32 i = out; i-- > 0u;) state->rows[i].lines = editor_tree_lines_next(&below, state->rows[i].depth);
 }
 //END Flattening & filtering
 
@@ -546,6 +548,7 @@ static void tree_build(EDIT_CONTEXT* context, PANEL_SCENE_TREE_STATE* state, con
                 }
             }
 
+            editor_tree_lines_build(row.depth, row.lines, row.has_children);
             // Expand/collapse chevron or spacer.
             b8 chevron_clicked = false;
             if (editor_row_button(row.has_children ? "##chev" : 0, row.is_collapsed ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_DOWN, is_selected ? theme->button_text : theme->text_muted)) {

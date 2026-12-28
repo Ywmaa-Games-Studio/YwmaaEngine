@@ -16,6 +16,7 @@ typedef struct SCENE_TREE_ROW {
     b8 is_collapsed;
     b8 has_mesh;
     b8 is_hidden;
+    u32 lines;  // editor_tree_lines_next
 } SCENE_TREE_ROW;
 
 typedef struct SCENE_TREE_STACK_ITEM {

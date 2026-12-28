@@ -2,6 +2,8 @@
 
 #include <ui/gui.h>
 
+#include <math.h>
+
 f32 editor_tool_scale(void) {
 #ifdef YUI_YWMAA
     const UI_THEME* theme = gui_is("ywmaa_ui") ? ui_theme_get() : 0;
@@ -11,6 +13,7 @@ f32 editor_tool_scale(void) {
 }
 
 #ifdef YUI_YWMAA
+#include <math/ymath.h>
 #include <platform/platform_touch.h>
 #include <ui/ui_core.h>
 #include <ui/ui_icons.h>
@@ -66,8 +69,48 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
         .accent = RGB(0x7FA8E0), .accent_hot = RGB(0x9ABCEB), .accent_active = RGB(0x4772B3), .filled = RGB(0x4772B3),
         .selected = RGB(0x4772B3), .on_selected = RGB(0xFFFFFF),
         .button = RGB(0x545454), .button_hot = RGB(0x656565), .button_active = RGB(0x474747), .button_line = RGB(0x3D3D3D),
-        .field = RGB(0x1D1D1D), .field_line = RGB(0x3D3D3D), .tab = RGB(0x3D3D3D), .title = RGB(0x3D3D3D), .tip = RGB(0x181818)},
+        .field = RGB(0x1D1D1D), .field_line = RGB(0x3D3D3D), .tab = RGB(0x4B4B4B), .title = RGB(0x303030), .tip = RGB(0x181818)},
+    // Read from the theme of Godot 4.8 (style Modern, preset Default). Its text is white with an alpha of 0.75.
+    [EDITOR_THEME_GODOT] = {
+        .backdrop = RGB(0x141414), .pane = RGB(0x292929), .line = RGB(0x1D1D1D), .text = RGB(0xCACACA), .muted = RGB(0x9E9E9E),
+        .accent = RGB(0x569EFF), .accent_hot = RGB(0x7AB3FF), .accent_active = RGB(0x3E7FD6), .filled = RGB(0x569EFF),
+        .selected = RGB(0x424242), .on_selected = RGB(0xFFFFFF),
+        .button = RGB(0x424242), .button_hot = RGB(0x4D4D4D), .button_active = RGB(0x505050), .button_line = RGB(0x484848),
+        .field = RGB(0x1C1C1C), .field_line = RGB(0x1C1C1C), .tab = RGB(0x292929), .title = RGB(0x141414), .tip = RGB(0x121212)},
 };
+
+// Where another program has other sizes than Compact. In Touch, fingers decide, and only the arrangement stays.
+typedef struct LOOK_SIZES {
+    f32 font, padding, gap, control, small, heading, icon, icon_button, indent, gap_small, control_x, control_y;
+} LOOK_SIZES;
+
+static const LOOK_SIZES look_sizes[EDITOR_THEME_COUNT] = {
+    // By eye and from memory: Epic's source needs an account. A property's row is 26 high there: a field of 24 and a line on each side.
+    [EDITOR_THEME_UNREAL] = {.font = 13.0f, .padding = 8.0f, .gap = 8.0f, .control = 24.0f, .small = 11.0f, .heading = 14.0f, .icon = 16.0f, .icon_button = 24.0f, .indent = 12.0f,
+                             .gap_small = 4.0f, .control_x = 8.0f, .control_y = 1.0f},
+    // Of Blender 5.3 at a scale of 1: widget_unit 20, templatespace 5, panelspace 8. Its text is 11, with a font that looks
+    // larger, and its icons are 16: here they are letters, whose lines are higher than that.
+    [EDITOR_THEME_BLENDER] = {.font = 12.0f, .padding = 8.0f, .gap = 5.0f, .control = 20.0f, .small = 11.0f, .heading = 13.0f, .icon = 14.0f, .icon_button = 20.0f, .indent = 20.0f,
+                              .gap_small = 3.0f, .control_x = 8.0f, .control_y = 1.0f},
+    // Measured in Godot 4.8: rows of a tree 24, fields 29, tabs 32, buttons with an icon 28.
+    [EDITOR_THEME_GODOT] = {.font = 14.0f, .padding = 8.0f, .gap = 6.0f, .control = 24.0f, .small = 12.0f, .heading = 14.0f, .icon = 16.0f, .icon_button = 28.0f, .indent = 12.0f,
+                            .gap_small = 4.0f, .control_x = 8.0f, .control_y = 4.0f},
+};
+
+static const EDITOR_ARRANGEMENT arrangements[EDITOR_THEME_COUNT] = {
+    [EDITOR_THEME_UNREAL] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 4.0f, .inspector = INSPECTOR_LAYOUT_TABLE},
+    [EDITOR_THEME_BLENDER] = {.tabs = UI_DOCK_TABS_FLAT, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_STACKED, .tree_lines = TREE_LINES_LEVELS},
+    [EDITOR_THEME_GODOT] = {.tabs = UI_DOCK_TABS_JOINED, .pane_gap = 3.0f, .inspector = INSPECTOR_LAYOUT_BARS, .has_quiet_tools = true, .tree_lines = TREE_LINES_BRANCHES, .folder = RGB(0x7AA7E4)},
+};
+static EDITOR_ARRANGEMENT used;
+
+void editor_theme_arrangement_use(const EDITOR_ARRANGEMENT* arrangement) {
+    used = arrangement ? *arrangement : (EDITOR_ARRANGEMENT){0};
+}
+
+const EDITOR_ARRANGEMENT* editor_theme_arrangement_get(E_EDITOR_THEME look) {
+    return &arrangements[(u32)look < EDITOR_THEME_COUNT ? look : EDITOR_THEME_SYSTEM];
+}
 
 static const LOOK* look_get(E_EDITOR_THEME look, b8 is_light) {
     if (look == EDITOR_THEME_SYSTEM || (u32)look >= EDITOR_THEME_COUNT) look = is_light ? EDITOR_THEME_LIGHT : EDITOR_THEME_DARK;
@@ -100,6 +143,20 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
     theme.tooltip_bg = from->tip;
     theme.corner_radius = 4.0f;
     ui_theme_density_set(&theme, density);
+    const LOOK_SIZES* sizes = &look_sizes[(u32)look < EDITOR_THEME_COUNT ? look : EDITOR_THEME_SYSTEM];
+    if (density == UI_DENSITY_COMPACT && sizes->font > 0.0f) {
+        theme.font_size = sizes->font;
+        theme.padding = sizes->padding;
+        theme.gap = sizes->gap;
+        theme.control_height = sizes->control;
+        theme.font_size_small = sizes->small;
+        theme.font_size_heading = sizes->heading;
+        theme.icon_size = sizes->icon;
+        theme.icon_button_size = sizes->icon_button;
+        theme.indent = sizes->indent;
+        theme.gap_small = sizes->gap_small;
+        theme.control_padding = (Vector2){{{sizes->control_x, sizes->control_y}}};
+    }
     return theme;
 }
 
@@ -141,16 +198,58 @@ b8 editor_icon_button(const char* key, const char* icon, const char* tip) {
     box->layout.padding = (UI_EDGES){0};
     box->style.font_size = sizes->icon_size;
     box->style.text_align = UI_TEXT_ALIGN_CENTER;
+    if (used.has_quiet_tools) editor_quiet_style(box);
     ui_tooltip(tip);
     ui_accessible_name(tip);
     return is_clicked;
+}
+
+Color editor_folder_color(void) {
+    return used.folder.a > 0.0f ? used.folder : ui_theme_get()->accent;
+}
+
+u32 editor_tree_lines_next(u32* below, u32 depth) {
+    // Bit n: further down there is one more of level n, before one of a level above.
+    const u32 bit = 1u << YMIN(depth, 31u), found = *below & (bit | (bit - 1u));
+    *below = (found & (bit - 1u)) | bit;
+    return found;
+}
+
+static void tree_line_build(u32 number, f32 x, f32 y, f32 width, f32 height, Color color) {
+    ui_push_id_u64(number);
+    UI_BOX* line = ui_box_make("##tree_line", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
+    if (line) {
+        line->layout.float_offset = (Vector2){{{x, y}}};
+        line->size[UI_AXIS_X] = UI_FIXED(width);
+        line->size[UI_AXIS_Y] = UI_FIXED(height);
+        line->style.background = color;
+    }
+    ui_pop_id();
+}
+
+void editor_tree_lines_build(u32 depth, u32 lines, b8 has_children) {
+    if (used.tree_lines == TREE_LINES_NONE || !depth) return;
+    const UI_THEME* sizes = editor_sizes();
+    Color color = ui_theme_get()->text_muted;
+    color.a = 0.35f;
+    const f32 arrow = YMIN(sizes->icon_button_size, sizes->control_height), height = sizes->control_height;
+    for (u32 level = 1; level <= depth && level < 32u; ++level) {
+        // Below the middle of the arrow that opens this level.
+        const f32 x = floorf((f32)(level - 1u) * sizes->indent + arrow * 0.5f);
+        const b8 goes_on = (lines >> level & 1u) != 0;
+        if (used.tree_lines == TREE_LINES_LEVELS || goes_on) tree_line_build(level, x, 0.0f, 1.0f, height, color);
+        else if (level == depth) tree_line_build(level, x, 0.0f, 1.0f, floorf(height * 0.5f), color);
+    }
+    if (used.tree_lines != TREE_LINES_BRANCHES) return;
+    const f32 from = floorf((f32)(depth - 1u) * sizes->indent + arrow * 0.5f), to = (f32)depth * sizes->indent + arrow * (has_children ? 0.2f : 0.85f);
+    tree_line_build(0, from, floorf(height * 0.5f), to - from, 1.0f, color);
 }
 
 b8 editor_row_button(const char* key, const char* icon, Color color) {
     const UI_THEME* sizes = editor_sizes();
     UI_BOX* box = ui_box_make(key, key ? UI_BOX_FLAG_CLICKABLE : 0);
     if (!box) return false;
-    box->size[UI_AXIS_X] = UI_FIXED(sizes->icon_button_size);
+    box->size[UI_AXIS_X] = UI_FIXED(YMIN(sizes->icon_button_size, sizes->control_height));
     if (!key) {
         box->size[UI_AXIS_Y] = UI_FIXED(1.0f);
         return false;

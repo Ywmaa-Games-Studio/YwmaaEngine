@@ -50,6 +50,7 @@ Layer 1 — Abstract NET_TRANSPORT vtable & App Protocols
 - **Planned [roadmap-scenes.md](roadmap-scenes.md):** Zero-global instantiable `YWORLD` (Archetype ECS whose contiguous chunks make rollback and late-join snapshots fast), `YPROPERTY_DESC` (`YPROP_NETWORK` flag), and `ASSET_ID` recipe references ([roadmap-assets.md](roadmap-assets.md)).
 - **Memory layer ([roadmap-memory.md](roadmap-memory.md)):** `YHEAP`, `POOL_ALLOCATOR`, `LINEAR_ALLOCATOR`, `scratch_arena`, and `YMEMORY_DEBUG`.
 - **Layer 1 foundation (Step 1, [networking-history.md](networking-history.md)):** `-Dnet=true|false` opt-out (`YNET_DISABLED`, automatic on `YPLATFORM_NONE`), `MEMORY_TAG_NET`, Android `INTERNET` permissions, non-blocking dual-stack IPv4/IPv6 UDP sockets + pure-C `NET_ADDRESS` (`engine/src/net/net_socket.{h,c}`), `NET_TRANSPORT` vtable (`net_transport.{h,c}`), zero-alloc `net_transport_udp.{h,c}`, deterministic `SplitMix64` `net_transport_sim.{h,c}`, and endian-safe/overflow-safe `ybitstream.{h,c}` (varints, zig-zag, float/vec3 quantization, smallest-three quaternion, octahedral unit vec3). Verified via `zig build test-net` (5 variants + ELF symbol check), `test-tsan`, `test`, and Windows/Android/Quest/Web builds.
+- **Layer 2 `ynet` transport & AEAD crypto (Step 2, [networking-history.md](networking-history.md)):** Vendored audited C99 **Monocypher 4.0.2** (`engine/src/net/vendor/monocypher.{h,c}`, `-fvisibility=hidden`, excluded under `-Dnet=false` / `YPLATFORM_NONE`); `ynet_crypto.{h,c}` (X25519 key exchange rejecting low-order points, directional BLAKE2b KDF with optional PSK, IETF RFC 8439 ChaCha20-Poly1305 AEAD, 64-bit sliding anti-replay window, rotating stateless BLAKE2b cookies, per-platform CSPRNG + injectable test entropy hook); `ynet_channels.{h,c}` (4 channel modes, MTU fragmentation/reassembly with strict per-peer byte/slot caps & timeouts, RFC 6298 EWMA SRTT/RTTVAR/RTO, deficit token-bucket AIMD congestion pacing, zero steady-state allocations via pre-warmed `POOL_ALLOCATOR`); and `ynet.{h,c}` (topology-agnostic over `NET_TRANSPORT`, stateless anti-spoof cookie handshake, `DISCONNECTED`/`CONNECTING`/`CONNECTED`/`DISCONNECTING` lifecycle, keepalives, timeouts, graceful disconnect, reconnect, generational `YNET_PEER_HANDLE`, contiguous wrap-around `rx_ring`). Verified via `zig build test-net` (5 variants + extended ELF symbol check), `test-tsan`, `test` (**769 passed**), and Windows/Android/Quest/Web/memory-library builds.
 
 ## Core Design
 
@@ -94,13 +95,7 @@ Every packet backend implements one small packet-oriented vtable (`poll`, `send`
 
 ## Steps
 
-Each step fits roughly one session. Step 7 can come first. Step 1 is complete (see [networking-history.md](networking-history.md)).
-
-### 2. `ynet` Reliable-UDP Transport & AEAD Encryption
-- **Scope:** Implement connection lifecycle (stateless cookie handshake to resist spoofing, connect/timeout/disconnect), ChaCha20-Poly1305 AEAD packet encryption + 64-bit replay window (using proven crypto library, not hand-rolled), 4 channel modes (Unreliable, Unreliable-Sequenced, Reliable-Ordered, Reliable-Unordered), MTU fragmentation/reassembly, RTT/jitter tracking, and simple congestion pacing. Pool-allocated with zero steady-state heap allocs.
-- **Files:** `engine/src/net/{ynet,ynet_channels,ynet_crypto}.{h,c}`, tests in `test/src/net/`.
-- **Watch out:** Encrypt after framing headers minimal enough for routing; bound reassembly memory per peer so malicious senders cannot OOM a server.
-- **Done when:** Automated `net_transport_sim` tests pass at 15% packet loss, 80 ms jitter, and packet reordering for all 4 channel modes with zero leaks (`YMEMORY_DEBUG=1`), zero steady-state allocs, and tampered packets dropped cleanly.
+Each step fits roughly one session. Step 7 can come first. Steps 1–2 are complete (see [networking-history.md](networking-history.md)).
 
 ### 3. App Protocols: TLS (`net_tls`), Async HTTP/HTTPS (`net_http`), & WebSocket (`net_ws`)
 - **Scope:** Integrate proven TLS (e.g., `mbedTLS` or OS TLS behind `net_tls`), async non-blocking HTTP/1.1 + HTTPS client (`net_http`, running on `job_system` on native and `fetch` on Web), and WebSocket client/server framing (`net_ws`, native + browser `WebSocket` bridge on Web), plus `net_transport_ws` wrapping `net_ws` into `NET_TRANSPORT`.

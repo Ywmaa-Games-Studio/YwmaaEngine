@@ -362,7 +362,7 @@ pub fn build(b: *std.Build) !void {
                 if (std.mem.eql(u8, ext, e)) break true;
             } else false;
             // Built with flags of its own, below.
-            if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c")) continue;
+            if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c") or std.mem.eql(u8, entry.basename, "monocypher.c")) continue;
             if (!runtime_importers and isImporterFile(entry.path, is_web)) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
@@ -373,6 +373,7 @@ pub fn build(b: *std.Build) !void {
         }
     }
     if (audio == .miniaudio) addMiniaudio(b, libengine.root_module);
+    if (net_enabled) addMonocypher(b, libengine.root_module);
     if (target.result.os.tag == .macos) {
         libengine.root_module.linkFramework("Foundation", .{});
         libengine.root_module.linkFramework("Cocoa", .{});
@@ -384,7 +385,10 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkSystemLibrary("ole32", .{});  // file dialogs
         libengine.root_module.linkSystemLibrary("shell32", .{});
         libengine.root_module.linkSystemLibrary("api-ms-win-core-synch-l1-2-0", .{});  // WaitOnAddress / WakeByAddress*
-        if (net_enabled) libengine.root_module.linkSystemLibrary("ws2_32", .{});  // Winsock2 UDP sockets
+        if (net_enabled) {
+            libengine.root_module.linkSystemLibrary("ws2_32", .{});  // Winsock2 UDP sockets
+            libengine.root_module.linkSystemLibrary("bcrypt", .{});  // BCryptGenRandom CSPRNG
+        }
     }
     if (accesskit_file) |file| {
         libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));
@@ -1369,8 +1373,8 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         addNetTests(b, test_step, target);
-        // Without networking, no OS socket calls are left in the engine.
-        if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+net_is_available", "-sendto", "-recvfrom", "-getsockname" });
+        // Without networking, no OS socket calls or crypto implementation symbols are left in the engine.
+        if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+net_is_available", "+ynet_crypto_is_available", "-sendto", "-recvfrom", "-getsockname", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305" });
         addSceneTests(b, test_step, target);
         const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
         try addDeterminismTests(b, test_step, target, jolt_test_lib);
@@ -2114,7 +2118,15 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     return program;
 }
 
-/// Networking Step 1 standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
+/// Proven C99 cryptography library (Monocypher 4.0.2). Third-party code: keep warnings off and symbols hidden.
+fn addMonocypher(b: *std.Build, module: *std.Build.Module) void {
+    module.addCSourceFile(.{
+        .file = b.path("engine/src/net/vendor/monocypher.c"),
+        .flags = &.{ "-w", "-fvisibility=hidden", "-fno-sanitize=undefined" },
+    });
+}
+
+/// Networking standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
 fn addNetTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
     const net_step = b.step("test-net", "Run only the networking tests (threaded + no-threads, ReleaseSafe + Debug, and disabled)");
     test_step.dependOn(net_step);
@@ -2124,7 +2136,7 @@ fn addNetTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.Reso
     net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false)).step);
     const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true);
     net_step.dependOn(&b.addRunArtifact(disabled).step);
-    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt" });
+    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305" });
 }
 
 fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool) *std.Build.Step.Compile {
@@ -2149,11 +2161,16 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/net/ybitstream_tests.c",
         "test/src/net/net_socket_tests.c",
         "test/src/net/net_transport_tests.c",
+        "test/src/net/ynet_crypto_tests.c",
+        "test/src/net/ynet_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
         "engine/src/net/ybitstream.c",
+        "engine/src/net/ynet_crypto.c",
+        "engine/src/net/ynet_channels.c",
+        "engine/src/net/ynet.c",
         "engine/src/core/ymemory.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2163,14 +2180,19 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/pool_allocator.c",
     }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
     if (!no_threads) {
         program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
+    if (!net_disabled) {
+        addMonocypher(b, program.root_module);
+    }
     if (target.result.os.tag == .windows and !net_disabled) {
         program.root_module.linkSystemLibrary("ws2_32", .{});
+        program.root_module.linkSystemLibrary("bcrypt", .{});
     }
     return program;
 }
@@ -2666,6 +2688,14 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
     };
     addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, null);
 
+    const monocypher_tsan_cmd = b.addSystemCommand(&.{
+        b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-w", "-fvisibility=hidden",
+    });
+    monocypher_tsan_cmd.addFileInput(b.path("engine/src/net/vendor/monocypher.c"));
+    monocypher_tsan_cmd.addArg("engine/src/net/vendor/monocypher.c");
+    monocypher_tsan_cmd.addArg("-o");
+    const monocypher_tsan_obj = monocypher_tsan_cmd.addOutputFileArg("monocypher_tsan.o");
+
     const net_tsan_srcs = [_][]const u8{
         "test/net/main.c",
         "test/jobs/platform.c",
@@ -2674,11 +2704,16 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/src/net/ybitstream_tests.c",
         "test/src/net/net_socket_tests.c",
         "test/src/net/net_transport_tests.c",
+        "test/src/net/ynet_crypto_tests.c",
+        "test/src/net/ynet_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
         "engine/src/net/ybitstream.c",
+        "engine/src/net/ynet_crypto.c",
+        "engine/src/net/ynet_channels.c",
+        "engine/src/net/ynet.c",
         "engine/src/core/ymemory.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2688,9 +2723,10 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/pool_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "net_test_tsan", false, &net_tsan_srcs, &.{}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "net_test_tsan", false, &net_tsan_srcs, &.{}, &.{}, monocypher_tsan_obj);
 
     // scene_test_tsan compiles reload_library.c twice statically so dlopen never mixes runtimes.
     const reload_v1 = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-DYIMPORT", "-DRELOAD_VERSION=1", "-DRELOAD_FUNCTION=turret_desc_1", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Iengine/src" });

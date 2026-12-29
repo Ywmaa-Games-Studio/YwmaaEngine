@@ -101,3 +101,53 @@ Added the Layer 2 secure, reliable, channel-multiplexed transport strictly on to
 | `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
 | `zig build -Dtarget=wasm32-emscripten` (`libengine.a` + full `emcc` 5.0.0 link via nix `python3`) | Passed (exit 0; `app.js` 554 KB, `app.wasm` 35 MB) |
 | `zig build memory-library` | Passed (exit 0) |
+
+---
+
+### Step 3 — App Protocols: `net_tls`, Async `net_http`, `net_ws`, & `net_transport_ws`
+
+Added non-blocking TCP sockets, DNS resolution, proven TLS 1.2/1.3 via **mbedTLS 3.6.8 LTS**, an async non-blocking HTTP/1.1 & HTTPS client (native `job_system` Background/I/O pool + Web `fetch()` bridge), full RFC 6455 WebSocket client/server framing (native + Web `WebSocket` bridge), and the `net_transport_ws` adapter running `ynet` unmodified over `ws://` and `wss://`.
+
+- **Vendored TLS ([engine/thirdparty/mbedtls/](../engine/thirdparty/mbedtls/README.md)):**
+  - Official **mbedTLS 3.6.8 LTS** release tarball (`mbedtls-3.6.8.tar.bz2`, SHA-256 `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`, Apache-2.0 OR GPL-2.0-or-later) trimmed to `include/mbedtls/`, `include/psa/`, `library/*.{c,h}`, and `LICENSE` (7.9 MB; tests, programs, docs, scripts, framework, `everest`, and `p256-m` excluded).
+  - Configured via [ywmaa_mbedtls_config.h](../engine/thirdparty/mbedtls/ywmaa_mbedtls_config.h) (`-DMBEDTLS_USER_CONFIG_FILE="ywmaa_mbedtls_config.h"`) and [threading_alt.h](../engine/thirdparty/mbedtls/threading_alt.h): `MBEDTLS_PLATFORM_MEMORY` (routed to `MEMORY_TAG_NET`), `MBEDTLS_ENTROPY_HARDWARE_ALT` (`ynet_crypto_random_bytes`), `MBEDTLS_THREADING_ALT` (`YMUTEX`, disabled under `-DYMEMORY_NO_THREADS`), TLS 1.2 + TLS 1.3 with SNI/ALPN and date checking; disabled `NET_C`, `FS_IO`, `PSA_CRYPTO_STORAGE_C`, `PSA_ITS_FILE_C`, DTLS, legacy ciphers, and self-tests.
+  - Built via `addMbedTls()` in [build.zig](../build.zig) as a hidden-visibility static PIC library (`-w -fvisibility=hidden -fno-sanitize=undefined`), completely excluded under `-Dnet=false`, `YPLATFORM_NONE`, and Web (`wasm32-emscripten`). Linked Windows `crypt32` alongside `ws2_32` and `bcrypt`.
+  - Note: on default `-Dnet=false` Linux builds, prebuilt Rust `accesskit.o` pulls `getsockname`/`getaddrinfo` from libstd; `build.zig` now checks `-getsockname -getaddrinfo` on `libengine` when `accesskit_file == null` (and always on `net_test_disabled`), while always checking `-sendto -recvfrom -crypto_aead_ -crypto_x25519 -crypto_blake2b -crypto_chacha20 -crypto_poly1305 -mbedtls_ -psa_`.
+- **Non-blocking TCP sockets & DNS ([net_socket.h](../engine/src/net/net_socket.h), [net_socket.c](../engine/src/net/net_socket.c)):**
+  - Extended `NET_SOCKET_RESULT` (`IN_PROGRESS`, `CLOSED`, `ERR_CONN_REFUSED`, `ERR_TIMEOUT`, `ERR_RESOLVE`), added `NET_WAIT_*` masks, `NET_TCP_SOCKET`, `net_resolve_host` (pure-C literal IP fast path + `getaddrinfo`), and non-blocking `net_tcp_{connect_begin,connect_poll,listen,accept,send,recv,close,is_open,local_address,remote_address,wait}` with `TCP_NODELAY`, `MSG_NOSIGNAL` (Linux/Android/Unix) / `SO_NOSIGPIPE` (Apple), and clean stubs on Web and `YNET_DISABLED`.
+- **Pure-C TLS wrapper ([net_tls.h](../engine/src/net/net_tls.h), [net_tls.c](../engine/src/net/net_tls.c)):**
+  - Zero mbedTLS or OS TLS headers leaked into public headers; thread-safe refcounted `net_tls_system_init` / `net_tls_system_shutdown` calling `mbedtls_psa_crypto_free()` at zero so Debug leak checkpoints stay clean.
+  - Custom non-blocking BIO callbacks over `NET_TCP_SOCKET`, strict certificate + SNI hostname verification enabled by default (`NET_TLS_VERIFY_DEFAULT` / `NET_TLS_VERIFY_REQUIRED`), custom `ca_pem`/`ca_file_path`, automatic OS root CA loading (Windows `CertOpenSystemStoreA("ROOT")`, Linux/macOS `SSL_CERT_FILE` + standard bundles, Android `/system/etc/security/cacerts/`), optional constant-time SHA-256 leaf cert pinning (`pinned_cert_sha256`), and mbedTLS-backed `net_tls_sha1`, `net_tls_sha256`, and `net_tls_base64_encode` helpers.
+- **Async HTTP/1.1 & HTTPS client ([net_http.h](../engine/src/net/net_http.h), [net_http.c](../engine/src/net/net_http.c), [web/net_http.js](../web/net_http.js)):**
+  - Pure-C `net_http_parse_url` (`http`/`https`/`ws`/`wss`, IPv6, fragment stripping, CR/LF rejection), `net_http_serialize_request` (methods, custom headers, body, CR/LF header-injection rejection), and incremental `NET_HTTP_PARSER` (`Content-Length`, `Transfer-Encoding: chunked` with extensions & trailers, conflicting-header rejection, strict header/body caps enforced before allocating).
+  - Native async execution on `job_system`'s Background/I/O pool (`job_dispatch_io` with 15 ms `net_tcp_wait` slices, cooperative cancellation, and deadlines) with automatic non-blocking poll-driven fallback when `io_worker_count == 0` (e.g. `-DYMEMORY_NO_THREADS`).
+  - Web bridge `web/net_http.js` (`fetch()` + `AbortController` + streaming `response.body.getReader()` enforcing `maxResponseBytes`, `HEAPU8.slice()` safe for `SharedArrayBuffer`, JSON-escaped headers), wired via `--pre-js` in `build.zig` only when `net_enabled`.
+- **RFC 6455 WebSocket & `NET_TRANSPORT` adapter ([net_ws.h](../engine/src/net/net_ws.h), [net_ws.c](../engine/src/net/net_ws.c), [web/net_ws.js](../web/net_ws.js), [net_transport_ws.h](../engine/src/net/net_transport_ws.h), [net_transport_ws.c](../engine/src/net/net_transport_ws.c)):**
+  - Pure-C `net_ws_compute_accept_key` (mbedTLS SHA-1 + Base64), `net_ws_apply_mask`, `net_ws_encode_frame`, and strict `net_ws_decode_frame_header` (rejects RSV!=0, unknown opcodes, fragmented or `>125 B` control frames, MSB-set 64-bit lengths, and oversized payloads).
+  - Non-blocking native `ws://` & `wss://` client (fast-path IP literals, async DNS on `job_system` I/O pool for hostnames) and server listener, enforcing RFC 6455 masking direction, fragmented message reassembly with interleaved `PING`/`PONG` auto-replies, graceful `CLOSE` handshake, and strict frame/message caps.
+  - Web bridge `web/net_ws.js` wrapping browser `WebSocket` (`binaryType = 'arraybuffer'`, bounded RX queue, `HEAPU8.slice()`), wired via `--pre-js` only when `net_enabled`.
+  - `net_transport_ws` adapts `net_ws` into `NET_TRANSPORT` with file-static vtable, generational `NET_PEER_ID` handles, pre-allocated RX ring, and zero backend leaks (`ynet` runs unmodified on top of it).
+- **Bugs caught & fixed during Step 3 verification:**
+  - Disabled `MBEDTLS_PSA_CRYPTO_STORAGE_C` and `MBEDTLS_PSA_ITS_FILE_C` in `ywmaa_mbedtls_config.h` after `check_config.h` flagged them without `MBEDTLS_FS_IO`.
+  - Fixed two real concurrency races caught by `net_test_tsan` in [net_http.c](../engine/src/net/net_http.c): guarded `s->occupied`/`s->runs_on_worker` access in `net_http_poll` & `net_http_request` under `client->mutex`, and changed `http_slot_step()` to return `b8` (`true` on finish) so `http_io_worker_job` never reads `s->io_state` after unlocking and releasing a reusable slot; also made `TEST_HTTP_SERVER.stop` atomic in [net_http_tests.c](../test/src/net/net_http_tests.c).
+  - Added JSON header escaping to `net_http.c`'s Web bridge (and removed duplicate copy from the `YNET_DISABLED` stub section).
+  - Scoped `libengine` `-Dnet=false` ELF symbol check for `-getsockname`/`-getaddrinfo` to `accesskit_file == null` after verifying `engine/thirdparty/accesskit/bin/linux-x86_64/accesskit.o` supplies both symbols.
+- **Tests added ([net_test_certs.h](../test/src/net/net_test_certs.h), [net_tls_tests.c](../test/src/net/net_tls_tests.c), [net_http_tests.c](../test/src/net/net_http_tests.c), [net_ws_tests.c](../test/src/net/net_ws_tests.c), [net_tests.c](../test/src/net/net_tests.c)):**
+  - Offline 100-year ECDSA P-256 test CA + `localhost`/`127.0.0.1`/`::1` leaf cert/key + untrusted self-signed cert/key + leaf SHA-256 pin (zero internet access required).
+  - Non-blocking TCP loopback + EOF + IP literal resolution; TLS verified handshake & encrypted I/O; rejection of untrusted cert, SNI hostname mismatch, and wrong SHA-256 pin; zero leaks under `YMEMORY_DEBUG=1`.
+  - HTTP/1.1 URL parser, request serializer (CRLF injection rejection), byte-by-byte incremental `Content-Length` & chunked parser (extensions/trailers/malformed/conflicting/oversized rejection), and async localhost HTTP + HTTPS GET/POST/PUT/DELETE, oversized response rejection, request cancellation, and untrusted-cert rejection on `job_system`.
+  - RFC 6455 accept key test vector, frame/mask round-trips & protocol rejections, localhost `ws://` & `wss://` echo + fragmentation + interleaved `PING`/`PONG` + close `1000` + untrusted-cert rejection, full unmodified `ynet` encrypted handshake & 4-channel exchange (incl. 4 KB fragmented reliable message) over `net_transport_ws` (`ws://` & `wss://`), and extended `YNET_DISABLED` stubs.
+
+**Verified (2026-12-29):**
+
+| Suite / Build | Result |
+|---|---|
+| `zig build test-net` (ReleaseSafe, Debug `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` ReleaseSafe & Debug, `-DYNET_DISABLED` + extended ELF symbol check) | **38/38, 38/38, 37/37, 37/37, 1/1** (0 `NET` leaks, no OS socket/DNS/crypto/TLS symbols when disabled) |
+| `zig build test-tsan` (all 9 suites incl. `net_test_tsan` + TSan-instrumented Monocypher & mbedTLS) | Passed (exit 0, 0 warnings, 0 data races) |
+| `zig build test-unit` (4 parts, incl. `test/src/net/*`) | **778 passed, 0 failed, 1 skipped** (`263 + 194 + 151 + 170`) |
+| `zig build test` (full suite) | Passed (exit 0, 5m34s) |
+| `zig build -Dnet=false` + `YTEST_ONLY='Net:' zig build test-unit -Dnet=false` + `libengine.so` symbol check (`-Daccessibility=false`) | Passed (exit 0; 1 passed, 0 failed; 0 socket/DNS/crypto/TLS symbols) |
+| `zig build -Dtarget=x86_64-windows` & `-Dui=none` | Passed (exit 0) |
+| `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
+| `zig build -Dtarget=wasm32-emscripten` (`libengine.a` + full `emcc` link with `web/net_http.js` & `web/net_ws.js`) & `-Dnet=false` | Passed (exit 0; `app.js` 564 KB, `app.wasm` 35 MB) |
+| `zig build memory-library` | Passed (exit 0) |

@@ -373,7 +373,16 @@ pub fn build(b: *std.Build) !void {
         }
     }
     if (audio == .miniaudio) addMiniaudio(b, libengine.root_module);
-    if (net_enabled) addMonocypher(b, libengine.root_module);
+    if (net_enabled) {
+        addMonocypher(b, libengine.root_module);
+        if (!is_web) {
+            libengine.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls"));
+            libengine.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/include"));
+            libengine.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/library"));
+            libengine.root_module.addCMacro("MBEDTLS_USER_CONFIG_FILE", "\"ywmaa_mbedtls_config.h\"");
+            libengine.root_module.linkLibrary(try addMbedTls(b, io, target, optimize, false));
+        }
+    }
     if (target.result.os.tag == .macos) {
         libengine.root_module.linkFramework("Foundation", .{});
         libengine.root_module.linkFramework("Cocoa", .{});
@@ -386,8 +395,9 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkSystemLibrary("shell32", .{});
         libengine.root_module.linkSystemLibrary("api-ms-win-core-synch-l1-2-0", .{});  // WaitOnAddress / WakeByAddress*
         if (net_enabled) {
-            libengine.root_module.linkSystemLibrary("ws2_32", .{});  // Winsock2 UDP sockets
+            libengine.root_module.linkSystemLibrary("ws2_32", .{});  // Winsock2 UDP/TCP sockets
             libengine.root_module.linkSystemLibrary("bcrypt", .{});  // BCryptGenRandom CSPRNG
+            libengine.root_module.linkSystemLibrary("crypt32", .{});  // Windows ROOT certificate store
         }
     }
     if (accesskit_file) |file| {
@@ -1137,6 +1147,13 @@ pub fn build(b: *std.Build) !void {
             emcc.addArg("--pre-js");
             emcc.addFileArg(b.path("web/ui_dom.js"));
         }
+        if (net_enabled) {
+            // Web Fetch & WebSocket bridges for net_http and net_ws; excluded under -Dnet=false.
+            emcc.addArg("--pre-js");
+            emcc.addFileArg(b.path("web/net_http.js"));
+            emcc.addArg("--pre-js");
+            emcc.addFileArg(b.path("web/net_ws.js"));
+        }
 
         // Add the engine and testbed as inputs
         emcc.addFileArg(libengine.getEmittedBin());
@@ -1372,9 +1389,18 @@ pub fn build(b: *std.Build) !void {
         addAudioTests(b, test_step, target, audio == .miniaudio);
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
-        addNetTests(b, test_step, target);
-        // Without networking, no OS socket calls or crypto implementation symbols are left in the engine.
-        if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+net_is_available", "+ynet_crypto_is_available", "-sendto", "-recvfrom", "-getsockname", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305" });
+        try addNetTests(b, io, test_step, target);
+        // Without networking, no OS socket calls, DNS, crypto, or TLS implementation symbols are left in the engine.
+        // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
+        if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(
+            b,
+            test_step,
+            libengine,
+            if (accesskit_file != null)
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" }
+            else
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" },
+        );
         addSceneTests(b, test_step, target);
         const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
         try addDeterminismTests(b, test_step, target, jolt_test_lib);
@@ -2126,20 +2152,67 @@ fn addMonocypher(b: *std.Build, module: *std.Build.Module) void {
     });
 }
 
-/// Networking standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
-fn addNetTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
-    const net_step = b.step("test-net", "Run only the networking tests (threaded + no-threads, ReleaseSafe + Debug, and disabled)");
-    test_step.dependOn(net_step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test", target, .ReleaseSafe, false, false, false)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug", target, .Debug, false, true, false)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_nothreads", target, .ReleaseSafe, true, false, false)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false)).step);
-    const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true);
-    net_step.dependOn(&b.addRunArtifact(disabled).step);
-    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305" });
+fn collectMbedTlsSources(b: *std.Build, io: std.Io) ![][]const u8 {
+    const dir_path = "engine/thirdparty/mbedtls/library";
+    var list: std.ArrayList([]const u8) = .empty;
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    b.dependOnDirectoryContents(.{ .cwd_relative = dir_path });
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".c")) continue;
+        try list.append(b.allocator, b.pathJoin(&.{ dir_path, entry.name }));
+    }
+    std.mem.sort([]const u8, list.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, c: []const u8) bool {
+            return std.mem.lessThan(u8, a, c);
+        }
+    }.lessThan);
+    return list.items;
 }
 
-fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool) *std.Build.Step.Compile {
+/// Proven TLS 1.2/1.3 library (mbedTLS 3.6.8 LTS). Third-party code: keep warnings off and symbols hidden.
+fn addMbedTls(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool) !*std.Build.Step.Compile {
+    const lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = if (no_threads) "mbedtls_nothreads" else "mbedtls",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = if (optimize == .debug) .ReleaseSafe else optimize,
+            .link_libc = true,
+            .pic = true,
+            .sanitize_c = .off,
+        }),
+    });
+    lib.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls"));
+    lib.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/include"));
+    lib.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/library"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    try flags_list.appendSlice(b.allocator, &.{ "-w", "-fvisibility=hidden", "-fno-sanitize=undefined", "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_config.h\"" });
+    if (no_threads) try flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS");
+    const flags = flags_list.items;
+    for (try collectMbedTlsSources(b, io)) |path| {
+        lib.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    return lib;
+}
+
+/// Networking standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
+fn addNetTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+    const net_step = b.step("test-net", "Run only the networking tests (threaded + no-threads, ReleaseSafe + Debug, and disabled)");
+    test_step.dependOn(net_step);
+    const mbedtls_threaded = try addMbedTls(b, io, target, .ReleaseSafe, false);
+    const mbedtls_nothreads = try addMbedTls(b, io, target, .ReleaseSafe, true);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test", target, .ReleaseSafe, false, false, false, mbedtls_threaded)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug", target, .Debug, false, true, false, mbedtls_threaded)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_nothreads", target, .ReleaseSafe, true, false, false, mbedtls_nothreads)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false, mbedtls_nothreads)).step);
+    const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true, null);
+    net_step.dependOn(&b.addRunArtifact(disabled).step);
+    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" });
+}
+
+fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool, mbedtls_lib: ?*std.Build.Step.Compile) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
@@ -2163,14 +2236,26 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/net/net_transport_tests.c",
         "test/src/net/ynet_crypto_tests.c",
         "test/src/net/ynet_tests.c",
+        "test/src/net/net_tls_tests.c",
+        "test/src/net/net_http_tests.c",
+        "test/src/net/net_ws_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
+        "engine/src/net/net_transport_ws.c",
+        "engine/src/net/net_tls.c",
+        "engine/src/net/net_http.c",
+        "engine/src/net/net_ws.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",
         "engine/src/net/ynet.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
         "engine/src/core/ymemory.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2189,10 +2274,16 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
     }
     if (!net_disabled) {
         addMonocypher(b, program.root_module);
+        program.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls"));
+        program.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/include"));
+        program.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/library"));
+        program.root_module.addCMacro("MBEDTLS_USER_CONFIG_FILE", "\"ywmaa_mbedtls_config.h\"");
+        if (mbedtls_lib) |ml| program.root_module.linkLibrary(ml);
     }
     if (target.result.os.tag == .windows and !net_disabled) {
         program.root_module.linkSystemLibrary("ws2_32", .{});
         program.root_module.linkSystemLibrary("bcrypt", .{});
+        program.root_module.linkSystemLibrary("crypt32", .{});
     }
     return program;
 }
@@ -2496,7 +2587,7 @@ fn addTsanRunBinary(
     c_sources: []const []const u8,
     extra_c_flags: []const []const u8,
     cpp_sources: []const []const u8,
-    jolt_archive: ?std.Build.LazyPath,
+    extra_archives: []const std.Build.LazyPath,
 ) void {
     const compile = b.addSystemCommand(&.{ b.graph.zig_exe, if (use_cpp) "c++" else "cc" });
     compile.addArgs(&.{ "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
@@ -2523,7 +2614,7 @@ fn addTsanRunBinary(
             compile.addFileArg(cpp_obj);
         }
     }
-    if (jolt_archive) |arch| {
+    for (extra_archives) |arch| {
         compile.addFileArg(arch);
     }
     compile.addArg("-o");
@@ -2566,7 +2657,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "job_test_tsan", false, &job_tsan_srcs, &.{}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "job_test_tsan", false, &job_tsan_srcs, &.{}, &.{}, &.{});
 
     const anim_tsan_srcs = [_][]const u8{
         "test/animation/main.c",
@@ -2605,7 +2696,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/core/ystring.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "animation_test_tsan", false, &anim_tsan_srcs, &.{"-DYANIM_STANDALONE"}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "animation_test_tsan", false, &anim_tsan_srcs, &.{"-DYANIM_STANDALONE"}, &.{}, &.{});
 
     const extract_tsan_srcs = [_][]const u8{
         "test/render_extract/main.c",
@@ -2629,7 +2720,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/core/ystring.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "render_extract_test_tsan", false, &extract_tsan_srcs, &.{}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "render_extract_test_tsan", false, &extract_tsan_srcs, &.{}, &.{}, &.{});
 
     const schedule_tsan_srcs = [_][]const u8{
         "test/schedule/main.c",
@@ -2653,7 +2744,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "schedule_test_tsan", false, &schedule_tsan_srcs, &.{}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "schedule_test_tsan", false, &schedule_tsan_srcs, &.{}, &.{}, &.{});
 
     const audio_tsan_srcs = [_][]const u8{
         "test/jobs/platform.c",
@@ -2686,7 +2777,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, null);
+    addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, &.{});
 
     const monocypher_tsan_cmd = b.addSystemCommand(&.{
         b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-w", "-fvisibility=hidden",
@@ -2695,6 +2786,22 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
     monocypher_tsan_cmd.addArg("engine/src/net/vendor/monocypher.c");
     monocypher_tsan_cmd.addArg("-o");
     const monocypher_tsan_obj = monocypher_tsan_cmd.addOutputFileArg("monocypher_tsan.o");
+
+    const mbedtls_sources = try collectMbedTlsSources(b, io);
+    const mbedtls_ar = b.addSystemCommand(&.{ b.graph.zig_exe, "ar", "rcs" });
+    const mbedtls_tsan_archive = mbedtls_ar.addOutputFileArg("libmbedtls_tsan.a");
+    for (mbedtls_sources, 0..) |src, idx| {
+        const obj_cmd = b.addSystemCommand(&.{
+            b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-w", "-fvisibility=hidden",
+            "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_config.h\"",
+            "-Iengine/thirdparty/mbedtls", "-Iengine/thirdparty/mbedtls/include", "-Iengine/thirdparty/mbedtls/library",
+        });
+        obj_cmd.addFileInput(b.path(src));
+        obj_cmd.addArg(src);
+        obj_cmd.addArg("-o");
+        const obj = obj_cmd.addOutputFileArg(b.fmt("mbedtls_tsan_{d}.o", .{idx}));
+        mbedtls_ar.addFileArg(obj);
+    }
 
     const net_tsan_srcs = [_][]const u8{
         "test/net/main.c",
@@ -2706,14 +2813,26 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/src/net/net_transport_tests.c",
         "test/src/net/ynet_crypto_tests.c",
         "test/src/net/ynet_tests.c",
+        "test/src/net/net_tls_tests.c",
+        "test/src/net/net_http_tests.c",
+        "test/src/net/net_ws_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
+        "engine/src/net/net_transport_ws.c",
+        "engine/src/net/net_tls.c",
+        "engine/src/net/net_http.c",
+        "engine/src/net/net_ws.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",
         "engine/src/net/ynet.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
         "engine/src/core/ymemory.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2726,7 +2845,16 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/pool_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "net_test_tsan", false, &net_tsan_srcs, &.{}, &.{}, monocypher_tsan_obj);
+    addTsanRunBinary(
+        b,
+        tsan_step,
+        "net_test_tsan",
+        false,
+        &net_tsan_srcs,
+        &.{ "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_config.h\"", "-Iengine/thirdparty/mbedtls", "-Iengine/thirdparty/mbedtls/include", "-Iengine/thirdparty/mbedtls/library" },
+        &.{},
+        &.{ monocypher_tsan_obj, mbedtls_tsan_archive },
+    );
 
     // scene_test_tsan compiles reload_library.c twice statically so dlopen never mixes runtimes.
     const reload_v1 = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-DYIMPORT", "-DRELOAD_VERSION=1", "-DRELOAD_FUNCTION=turret_desc_1", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Iengine/src" });
@@ -2849,9 +2977,9 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/systems/job_system.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, jolt_tsan_archive);
-    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
-    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
+    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
 }
 
 fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {

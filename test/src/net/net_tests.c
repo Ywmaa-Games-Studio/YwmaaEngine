@@ -3,10 +3,14 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <net/net_http.h>
 #include <net/net_socket.h>
+#include <net/net_tls.h>
 #include <net/net_transport.h>
 #include <net/net_transport_sim.h>
 #include <net/net_transport_udp.h>
+#include <net/net_transport_ws.h>
+#include <net/net_ws.h>
 #include <net/ybitstream.h>
 #include <net/ynet.h>
 #include <net/ynet_channels.h>
@@ -80,11 +84,62 @@ static u8 should_stub_all_networking_when_disabled(void) {
     expect_to_be_false(ynet_poll_event(0, &ev));
     expect_should_be(YNET_PEER_DISCONNECTED, ynet_peer_state(0, ph));
     ynet_endpoint_destroy(0);
+
+    // Step 3: TCP, DNS, net_tls, net_http, net_ws, and net_transport_ws stubs.
+    NET_ADDRESS resolved[2];
+    u32 resolved_count = 0;
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_resolve_host("127.0.0.1", 80, resolved, 2, &resolved_count));
+    NET_TCP_SOCKET tcp = {0};
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_connect_begin(&addr, &tcp));
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_connect_poll(&tcp));
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_listen(&addr, 4, true, &tcp));
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_accept(&tcp, &tcp));
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_send(&tcp, "a", 1, 0));
+    expect_should_be(NET_SOCKET_ERR_UNSUPPORTED, net_tcp_recv(&tcp, rx, sizeof(rx), 0));
+    expect_should_be(0U, net_tcp_wait(&tcp, true, true, 0));
+    expect_to_be_false(net_tcp_is_open(&tcp));
+    net_tcp_close(&tcp);
+
+    expect_to_be_false(net_tls_is_available());
+    expect_to_be_false(net_tls_system_init());
+    net_tls_system_shutdown();
+    NET_TLS_RESULT terr = NET_TLS_OK;
+    expect_to_be_true(net_tls_client_create(&tcp, 0, &terr) == 0);
+    expect_should_be(NET_TLS_ERR_UNSUPPORTED, terr);
+    expect_to_be_true(net_tls_server_create(&tcp, 0, &terr) == 0);
+    expect_should_be(NET_TLS_ERR_UNSUPPORTED, terr);
+    expect_should_be(NET_TLS_ERR_UNSUPPORTED, net_tls_handshake_step(0));
+    u8 sha1[20], sha256[32];
+    expect_to_be_false(net_tls_sha1(rx, 4, sha1));
+    expect_to_be_false(net_tls_sha256(rx, 4, sha256));
+    expect_to_be_false(net_tls_base64_encode(rx, 4, buf, sizeof(buf), 0));
+
+    expect_to_be_false(net_http_is_available());
+    NET_URL url;
+    expect_to_be_false(net_http_parse_url("http://127.0.0.1:80/", &url));
+    expect_to_be_true(net_http_client_create(0) == 0);
+    NET_HTTP_REQUEST_ID rid = net_http_request(0, 0);
+    expect_to_be_false(net_http_request_id_is_valid(rid));
+    NET_HTTP_RESPONSE resp = {0};
+    expect_to_be_false(net_http_poll_response(0, &resp));
+    net_http_response_destroy(&resp);
+    net_http_client_destroy(0);
+
+    expect_to_be_false(net_ws_is_available());
+    char accept[32];
+    expect_to_be_false(net_ws_compute_accept_key("key", accept));
+    NET_WS_FRAME_HEADER hdr;
+    expect_should_be(NET_WS_ERR_UNSUPPORTED, net_ws_decode_frame_header(rx, 2, 128, &hdr));
+    expect_to_be_true(net_ws_client_connect(0) == 0);
+    expect_to_be_true(net_ws_server_create(0) == 0);
+    expect_to_be_false(net_transport_ws_create(0, &t));
+    expect_to_be_false(net_peer_id_is_valid(net_transport_ws_connect(&t, "ws://127.0.0.1:80/")));
+    expect_should_be(0U, net_transport_ws_peer_count(&t));
     return true;
 }
 
 void net_register_tests(void) {
-    test_manager_register_test(should_stub_all_networking_when_disabled, "Net: disabled stubs compile cleanly with no sockets or crypto");
+    test_manager_register_test(should_stub_all_networking_when_disabled, "Net: disabled stubs compile cleanly with no sockets, crypto, or TLS");
 }
 
 #else
@@ -94,6 +149,9 @@ void net_socket_register_tests(void);
 void net_transport_register_tests(void);
 void ynet_crypto_register_tests(void);
 void ynet_register_tests(void);
+void net_tls_register_tests(void);
+void net_http_register_tests(void);
+void net_ws_register_tests(void);
 
 void net_register_tests(void) {
     ybitstream_register_tests();
@@ -101,6 +159,9 @@ void net_register_tests(void) {
     net_transport_register_tests();
     ynet_crypto_register_tests();
     ynet_register_tests();
+    net_tls_register_tests();
+    net_http_register_tests();
+    net_ws_register_tests();
 }
 
 #endif

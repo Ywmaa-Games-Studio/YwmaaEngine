@@ -28,13 +28,32 @@ typedef struct NET_ADDRESS {
 typedef enum NET_SOCKET_RESULT {
     NET_SOCKET_OK = 0,
     NET_SOCKET_WOULD_BLOCK = 1,
+    NET_SOCKET_IN_PROGRESS = 2,
+    NET_SOCKET_CLOSED = 3,
     NET_SOCKET_ERR_INVALID = -1,
     NET_SOCKET_ERR_UNSUPPORTED = -2,
     NET_SOCKET_ERR_SYSTEM = -3,
     NET_SOCKET_ERR_ADDR_IN_USE = -4,
     NET_SOCKET_ERR_MSG_TOO_LARGE = -5,
     NET_SOCKET_ERR_CONN_RESET = -6,
+    NET_SOCKET_ERR_CONN_REFUSED = -7,
+    NET_SOCKET_ERR_TIMEOUT = -8,
+    NET_SOCKET_ERR_RESOLVE = -9,
 } NET_SOCKET_RESULT;
+
+#define NET_WAIT_READ 1U
+#define NET_WAIT_WRITE 2U
+#define NET_WAIT_ERROR 4U
+
+typedef struct NET_TCP_SOCKET {
+    u64 handle;
+    NET_ADDRESS local_address;
+    NET_ADDRESS remote_address;
+    u8 family;
+    b8 is_open;
+    b8 is_connected;
+    b8 is_listener;
+} NET_TCP_SOCKET;
 
 typedef struct NET_SOCKET_CONFIG {
     NET_ADDRESS bind_address;
@@ -86,3 +105,19 @@ YAPI NET_ADDRESS net_socket_local_address(const NET_SOCKET* sock);
 YAPI NET_SOCKET_RESULT net_socket_send_to(NET_SOCKET* sock, const NET_ADDRESS* dest, const void* data, u32 size, u32* out_sent);
 YAPI NET_SOCKET_RESULT net_socket_recv_from(NET_SOCKET* sock, void* out_data, u32 capacity, u32* out_size, NET_ADDRESS* out_from);
 YAPI b8 net_socket_wait_readable(NET_SOCKET* sock, u32 timeout_ms);
+
+// Host resolution (IP literals use pure-C fast path; hostnames use OS getaddrinfo).
+YAPI NET_SOCKET_RESULT net_resolve_host(const char* host, u16 port, NET_ADDRESS* out_addrs, u32 max_addrs, u32* out_count);
+
+// Non-blocking TCP socket operations (POSIX + Winsock2; stubs on Web and YNET_DISABLED).
+YAPI NET_SOCKET_RESULT net_tcp_connect_begin(const NET_ADDRESS* remote, NET_TCP_SOCKET* out_sock);
+YAPI NET_SOCKET_RESULT net_tcp_connect_poll(NET_TCP_SOCKET* sock);
+YAPI NET_SOCKET_RESULT net_tcp_listen(const NET_ADDRESS* bind_addr, u32 backlog, b8 reuse_address, NET_TCP_SOCKET* out_listener);
+YAPI NET_SOCKET_RESULT net_tcp_accept(NET_TCP_SOCKET* listener, NET_TCP_SOCKET* out_client);
+YAPI NET_SOCKET_RESULT net_tcp_send(NET_TCP_SOCKET* sock, const void* data, u32 size, u32* out_sent);
+YAPI NET_SOCKET_RESULT net_tcp_recv(NET_TCP_SOCKET* sock, void* out_data, u32 capacity, u32* out_received);
+YAPI void net_tcp_close(NET_TCP_SOCKET* sock);
+YAPI b8 net_tcp_is_open(const NET_TCP_SOCKET* sock);
+YAPI NET_ADDRESS net_tcp_local_address(const NET_TCP_SOCKET* sock);
+YAPI NET_ADDRESS net_tcp_remote_address(const NET_TCP_SOCKET* sock);
+YAPI u32 net_tcp_wait(NET_TCP_SOCKET* sock, b8 want_read, b8 want_write, u32 timeout_ms);

@@ -124,6 +124,95 @@ b8 net_socket_wait_readable(NET_SOCKET* sock, u32 timeout_ms) {
     return false;
 }
 
+NET_SOCKET_RESULT net_resolve_host(const char* host, u16 port, NET_ADDRESS* out_addrs, u32 max_addrs, u32* out_count) {
+    (void)host;
+    (void)port;
+    (void)out_addrs;
+    (void)max_addrs;
+    if (out_count) *out_count = 0;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_begin(const NET_ADDRESS* remote, NET_TCP_SOCKET* out_sock) {
+    (void)remote;
+    if (out_sock) {
+        *out_sock = (NET_TCP_SOCKET){0};
+        out_sock->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_poll(NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_listen(const NET_ADDRESS* bind_addr, u32 backlog, b8 reuse_address, NET_TCP_SOCKET* out_listener) {
+    (void)bind_addr;
+    (void)backlog;
+    (void)reuse_address;
+    if (out_listener) {
+        *out_listener = (NET_TCP_SOCKET){0};
+        out_listener->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_accept(NET_TCP_SOCKET* listener, NET_TCP_SOCKET* out_client) {
+    (void)listener;
+    if (out_client) {
+        *out_client = (NET_TCP_SOCKET){0};
+        out_client->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_send(NET_TCP_SOCKET* sock, const void* data, u32 size, u32* out_sent) {
+    (void)sock;
+    (void)data;
+    (void)size;
+    if (out_sent) *out_sent = 0;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_recv(NET_TCP_SOCKET* sock, void* out_data, u32 capacity, u32* out_received) {
+    (void)sock;
+    (void)out_data;
+    (void)capacity;
+    if (out_received) *out_received = 0;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+void net_tcp_close(NET_TCP_SOCKET* sock) {
+    if (sock) {
+        *sock = (NET_TCP_SOCKET){0};
+        sock->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+}
+
+b8 net_tcp_is_open(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return false;
+}
+
+NET_ADDRESS net_tcp_local_address(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return (NET_ADDRESS){0};
+}
+
+NET_ADDRESS net_tcp_remote_address(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return (NET_ADDRESS){0};
+}
+
+u32 net_tcp_wait(NET_TCP_SOCKET* sock, b8 want_read, b8 want_write, u32 timeout_ms) {
+    (void)sock;
+    (void)want_read;
+    (void)want_write;
+    (void)timeout_ms;
+    return 0;
+}
+
 #else  // !YNET_DISABLED
 
 #include <limits.h>
@@ -565,9 +654,13 @@ void net_socket_system_shutdown(void) {
 static NET_SOCKET_RESULT map_wsa_error(int err) {
     switch (err) {
         case WSAEWOULDBLOCK: return NET_SOCKET_WOULD_BLOCK;
+        case WSAEINPROGRESS:
+        case WSAEALREADY: return NET_SOCKET_IN_PROGRESS;
         case WSAEADDRINUSE: return NET_SOCKET_ERR_ADDR_IN_USE;
         case WSAEMSGSIZE: return NET_SOCKET_ERR_MSG_TOO_LARGE;
         case WSAECONNRESET: return NET_SOCKET_ERR_CONN_RESET;
+        case WSAECONNREFUSED: return NET_SOCKET_ERR_CONN_REFUSED;
+        case WSAETIMEDOUT: return NET_SOCKET_ERR_TIMEOUT;
         case WSAEAFNOSUPPORT:
         case WSAEPROTONOSUPPORT: return NET_SOCKET_ERR_UNSUPPORTED;
         case WSAEINVAL: return NET_SOCKET_ERR_INVALID;
@@ -796,11 +889,338 @@ b8 net_socket_wait_readable(NET_SOCKET* sock, u32 timeout_ms) {
     return rc > 0 && (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP)) != 0;
 }
 
+NET_SOCKET_RESULT net_resolve_host(const char* host, u16 port, NET_ADDRESS* out_addrs, u32 max_addrs, u32* out_count) {
+    if (out_count) *out_count = 0;
+    if (!host || host[0] == '\0' || !out_addrs || max_addrs == 0) return NET_SOCKET_ERR_INVALID;
+
+    NET_ADDRESS literal = {0};
+    if (net_address_parse(host, &literal)) {
+        literal.port = port;
+        out_addrs[0] = net_address_normalize(literal);
+        if (out_count) *out_count = 1U;
+        return NET_SOCKET_OK;
+    }
+
+    if (!net_socket_system_init()) return NET_SOCKET_ERR_SYSTEM;
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%u", (u32)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    struct addrinfo* res = 0;
+    int rc = getaddrinfo(host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        net_socket_system_shutdown();
+        return NET_SOCKET_ERR_RESOLVE;
+    }
+
+    u32 count = 0;
+    for (struct addrinfo* it = res; it && count < max_addrs; it = it->ai_next) {
+        if (it->ai_family == AF_INET || it->ai_family == AF_INET6) {
+            struct sockaddr_storage ss;
+            memset(&ss, 0, sizeof(ss));
+            size_t copy_len = (size_t)it->ai_addrlen;
+            if (copy_len > sizeof(ss)) copy_len = sizeof(ss);
+            memcpy(&ss, it->ai_addr, copy_len);
+            NET_ADDRESS a = sockaddr_to_net_address(&ss, true);
+            a.port = port;
+            out_addrs[count++] = a;
+        }
+    }
+    freeaddrinfo(res);
+    net_socket_system_shutdown();
+
+    if (out_count) *out_count = count;
+    return count > 0 ? NET_SOCKET_OK : NET_SOCKET_ERR_RESOLVE;
+}
+
+static void win_tcp_configure_nodelay_and_nb(SOCKET s) {
+    u_long non_blocking = 1;
+    (void)ioctlsocket(s, FIONBIO, &non_blocking);
+    BOOL nodelay = TRUE;
+    (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, (int)sizeof(nodelay));
+}
+
+NET_SOCKET_RESULT net_tcp_connect_begin(const NET_ADDRESS* remote, NET_TCP_SOCKET* out_sock) {
+    if (!out_sock) return NET_SOCKET_ERR_INVALID;
+    *out_sock = (NET_TCP_SOCKET){0};
+    out_sock->handle = NET_SOCKET_INVALID_HANDLE;
+    if (!net_address_is_valid(remote)) return NET_SOCKET_ERR_INVALID;
+
+    NET_ADDRESS norm = net_address_normalize(*remote);
+    if (!net_socket_system_init()) return NET_SOCKET_ERR_SYSTEM;
+
+    int af = (norm.family == NET_ADDR_IPV6) ? AF_INET6 : AF_INET;
+    SOCKET s = socket(af, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        int err = WSAGetLastError();
+        net_socket_system_shutdown();
+        return map_wsa_error(err);
+    }
+
+    win_tcp_configure_nodelay_and_nb(s);
+
+    struct sockaddr_storage ss;
+    int ss_len = 0;
+    if (!net_address_to_sockaddr(&norm, norm.family, false, &ss, &ss_len)) {
+        closesocket(s);
+        net_socket_system_shutdown();
+        return NET_SOCKET_ERR_INVALID;
+    }
+
+    int rc = connect(s, (const struct sockaddr*)&ss, ss_len);
+    if (rc == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+            closesocket(s);
+            net_socket_system_shutdown();
+            return map_wsa_error(err);
+        }
+        out_sock->handle = (u64)s;
+        out_sock->remote_address = norm;
+        out_sock->family = norm.family;
+        out_sock->is_open = true;
+        out_sock->is_connected = false;
+        return NET_SOCKET_IN_PROGRESS;
+    }
+
+    struct sockaddr_storage local_ss;
+    int local_len = (int)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    if (getsockname(s, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        out_sock->local_address = sockaddr_to_net_address(&local_ss, true);
+    }
+    out_sock->handle = (u64)s;
+    out_sock->remote_address = norm;
+    out_sock->family = norm.family;
+    out_sock->is_open = true;
+    out_sock->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_poll(NET_TCP_SOCKET* sock) {
+    if (!net_tcp_is_open(sock) || sock->is_listener) return NET_SOCKET_ERR_INVALID;
+    if (sock->is_connected) return NET_SOCKET_OK;
+
+    WSAPOLLFD pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = (SOCKET)sock->handle;
+    pfd.events = POLLWRNORM;
+    int rc = WSAPoll(&pfd, 1, 0);
+    if (rc < 0) {
+        return map_wsa_error(WSAGetLastError());
+    }
+    if (rc == 0) {
+        return NET_SOCKET_IN_PROGRESS;
+    }
+
+    int so_err = 0;
+    int opt_len = (int)sizeof(so_err);
+    if (getsockopt((SOCKET)sock->handle, SOL_SOCKET, SO_ERROR, (char*)&so_err, &opt_len) == SOCKET_ERROR) {
+        return map_wsa_error(WSAGetLastError());
+    }
+    if (so_err != 0) {
+        return map_wsa_error(so_err);
+    }
+
+    struct sockaddr_storage local_ss;
+    int local_len = (int)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    if (getsockname((SOCKET)sock->handle, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        sock->local_address = sockaddr_to_net_address(&local_ss, true);
+    }
+    sock->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_listen(const NET_ADDRESS* bind_addr, u32 backlog, b8 reuse_address, NET_TCP_SOCKET* out_listener) {
+    if (!out_listener) return NET_SOCKET_ERR_INVALID;
+    *out_listener = (NET_TCP_SOCKET){0};
+    out_listener->handle = NET_SOCKET_INVALID_HANDLE;
+
+    NET_ADDRESS target = (bind_addr && net_address_is_valid(bind_addr)) ? net_address_normalize(*bind_addr) : net_address_any_v4(0);
+    if (!net_socket_system_init()) return NET_SOCKET_ERR_SYSTEM;
+
+    int af = (target.family == NET_ADDR_IPV6) ? AF_INET6 : AF_INET;
+    SOCKET s = socket(af, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        int err = WSAGetLastError();
+        net_socket_system_shutdown();
+        return map_wsa_error(err);
+    }
+
+    if (target.family == NET_ADDR_IPV6) {
+        DWORD v6only = 0;
+        (void)setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&v6only, (int)sizeof(v6only));
+    }
+    if (reuse_address) {
+        BOOL reuse = TRUE;
+        (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, (int)sizeof(reuse));
+    }
+    u_long non_blocking = 1;
+    if (ioctlsocket(s, FIONBIO, &non_blocking) == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        closesocket(s);
+        net_socket_system_shutdown();
+        return map_wsa_error(err);
+    }
+
+    struct sockaddr_storage ss;
+    int ss_len = 0;
+    if (!net_address_to_sockaddr(&target, target.family, target.family == NET_ADDR_IPV6, &ss, &ss_len)) {
+        closesocket(s);
+        net_socket_system_shutdown();
+        return NET_SOCKET_ERR_INVALID;
+    }
+
+    if (bind(s, (const struct sockaddr*)&ss, ss_len) == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        closesocket(s);
+        net_socket_system_shutdown();
+        return map_wsa_error(err);
+    }
+    int bl = backlog > 0 ? (backlog > (u32)INT_MAX ? INT_MAX : (int)backlog) : 16;
+    if (listen(s, bl) == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        closesocket(s);
+        net_socket_system_shutdown();
+        return map_wsa_error(err);
+    }
+
+    struct sockaddr_storage local_ss;
+    int local_len = (int)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    NET_ADDRESS local_addr = target;
+    if (getsockname(s, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        local_addr = sockaddr_to_net_address(&local_ss, true);
+    }
+
+    out_listener->handle = (u64)s;
+    out_listener->local_address = local_addr;
+    out_listener->family = target.family;
+    out_listener->is_open = true;
+    out_listener->is_listener = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_accept(NET_TCP_SOCKET* listener, NET_TCP_SOCKET* out_client) {
+    if (!out_client) return NET_SOCKET_ERR_INVALID;
+    *out_client = (NET_TCP_SOCKET){0};
+    out_client->handle = NET_SOCKET_INVALID_HANDLE;
+    if (!net_tcp_is_open(listener) || !listener->is_listener) return NET_SOCKET_ERR_INVALID;
+
+    struct sockaddr_storage ss;
+    int ss_len = (int)sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    SOCKET c = accept((SOCKET)listener->handle, (struct sockaddr*)&ss, &ss_len);
+    if (c == INVALID_SOCKET) {
+        return map_wsa_error(WSAGetLastError());
+    }
+
+    if (!net_socket_system_init()) {
+        closesocket(c);
+        return NET_SOCKET_ERR_SYSTEM;
+    }
+
+    win_tcp_configure_nodelay_and_nb(c);
+    struct sockaddr_storage local_ss;
+    int local_len = (int)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    NET_ADDRESS local_addr = listener->local_address;
+    if (getsockname(c, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        local_addr = sockaddr_to_net_address(&local_ss, true);
+    }
+    NET_ADDRESS remote_addr = sockaddr_to_net_address(&ss, true);
+
+    out_client->handle = (u64)c;
+    out_client->local_address = local_addr;
+    out_client->remote_address = remote_addr;
+    out_client->family = remote_addr.family;
+    out_client->is_open = true;
+    out_client->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_send(NET_TCP_SOCKET* sock, const void* data, u32 size, u32* out_sent) {
+    if (out_sent) *out_sent = 0;
+    if (!net_tcp_is_open(sock) || sock->is_listener) return NET_SOCKET_ERR_INVALID;
+    if (!data && size > 0) return NET_SOCKET_ERR_INVALID;
+    if (size == 0) return NET_SOCKET_OK;
+
+    int to_send = size > (u32)INT_MAX ? INT_MAX : (int)size;
+    int sent = send((SOCKET)sock->handle, (const char*)data, to_send, 0);
+    if (sent == SOCKET_ERROR) {
+        return map_wsa_error(WSAGetLastError());
+    }
+    if (out_sent) *out_sent = (u32)sent;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_recv(NET_TCP_SOCKET* sock, void* out_data, u32 capacity, u32* out_received) {
+    if (out_received) *out_received = 0;
+    if (!net_tcp_is_open(sock) || sock->is_listener || !out_data || capacity == 0) return NET_SOCKET_ERR_INVALID;
+
+    int cap = capacity > (u32)INT_MAX ? INT_MAX : (int)capacity;
+    int recvd = recv((SOCKET)sock->handle, (char*)out_data, cap, 0);
+    if (recvd == 0) {
+        return NET_SOCKET_CLOSED;
+    }
+    if (recvd == SOCKET_ERROR) {
+        return map_wsa_error(WSAGetLastError());
+    }
+    if (out_received) *out_received = (u32)recvd;
+    return NET_SOCKET_OK;
+}
+
+void net_tcp_close(NET_TCP_SOCKET* sock) {
+    if (!sock) return;
+    if (sock->is_open && sock->handle != NET_SOCKET_INVALID_HANDLE) {
+        closesocket((SOCKET)sock->handle);
+        net_socket_system_shutdown();
+    }
+    *sock = (NET_TCP_SOCKET){0};
+    sock->handle = NET_SOCKET_INVALID_HANDLE;
+}
+
+b8 net_tcp_is_open(const NET_TCP_SOCKET* sock) {
+    return sock && sock->is_open && sock->handle != NET_SOCKET_INVALID_HANDLE;
+}
+
+NET_ADDRESS net_tcp_local_address(const NET_TCP_SOCKET* sock) {
+    return net_tcp_is_open(sock) ? sock->local_address : (NET_ADDRESS){0};
+}
+
+NET_ADDRESS net_tcp_remote_address(const NET_TCP_SOCKET* sock) {
+    return net_tcp_is_open(sock) ? sock->remote_address : (NET_ADDRESS){0};
+}
+
+u32 net_tcp_wait(NET_TCP_SOCKET* sock, b8 want_read, b8 want_write, u32 timeout_ms) {
+    if (!net_tcp_is_open(sock) || (!want_read && !want_write)) return 0;
+    WSAPOLLFD pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = (SOCKET)sock->handle;
+    if (want_read) pfd.events |= POLLRDNORM;
+    if (want_write) pfd.events |= POLLWRNORM;
+    int timeout = timeout_ms > (u32)INT_MAX ? INT_MAX : (int)timeout_ms;
+    int rc = WSAPoll(&pfd, 1, timeout);
+    if (rc <= 0) return 0;
+    u32 mask = 0;
+    if (pfd.revents & (POLLRDNORM | POLLHUP)) mask |= NET_WAIT_READ;
+    if (pfd.revents & POLLWRNORM) mask |= NET_WAIT_WRITE;
+    if (pfd.revents & (POLLERR | POLLNVAL)) mask |= NET_WAIT_ERROR;
+    return mask;
+}
+
 #elif defined(YPLATFORM_LINUX) || defined(YPLATFORM_APPLE) || defined(YPLATFORM_ANDROID) || defined(YPLATFORM_UNIX) || defined(YPLATFORM_POSIX)
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -839,9 +1259,12 @@ void net_socket_system_shutdown(void) {
 
 static NET_SOCKET_RESULT map_errno(int err) {
     if (err == EAGAIN || err == EWOULDBLOCK) return NET_SOCKET_WOULD_BLOCK;
+    if (err == EINPROGRESS || err == EALREADY) return NET_SOCKET_IN_PROGRESS;
     if (err == EADDRINUSE) return NET_SOCKET_ERR_ADDR_IN_USE;
     if (err == EMSGSIZE) return NET_SOCKET_ERR_MSG_TOO_LARGE;
-    if (err == ECONNRESET) return NET_SOCKET_ERR_CONN_RESET;
+    if (err == ECONNRESET || err == EPIPE) return NET_SOCKET_ERR_CONN_RESET;
+    if (err == ECONNREFUSED) return NET_SOCKET_ERR_CONN_REFUSED;
+    if (err == ETIMEDOUT) return NET_SOCKET_ERR_TIMEOUT;
     if (err == EAFNOSUPPORT || err == EPROTONOSUPPORT) return NET_SOCKET_ERR_UNSUPPORTED;
     if (err == EINVAL) return NET_SOCKET_ERR_INVALID;
     return NET_SOCKET_ERR_SYSTEM;
@@ -1070,6 +1493,343 @@ b8 net_socket_wait_readable(NET_SOCKET* sock, u32 timeout_ms) {
     return rc > 0 && (pfd.revents & (POLLIN | POLLERR | POLLHUP)) != 0;
 }
 
+NET_SOCKET_RESULT net_resolve_host(const char* host, u16 port, NET_ADDRESS* out_addrs, u32 max_addrs, u32* out_count) {
+    if (out_count) *out_count = 0;
+    if (!host || host[0] == '\0' || !out_addrs || max_addrs == 0) return NET_SOCKET_ERR_INVALID;
+
+    NET_ADDRESS literal = {0};
+    if (net_address_parse(host, &literal)) {
+        literal.port = port;
+        out_addrs[0] = net_address_normalize(literal);
+        if (out_count) *out_count = 1U;
+        return NET_SOCKET_OK;
+    }
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%u", (u32)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    struct addrinfo* res = 0;
+    int rc = getaddrinfo(host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        return NET_SOCKET_ERR_RESOLVE;
+    }
+
+    u32 count = 0;
+    for (struct addrinfo* it = res; it && count < max_addrs; it = it->ai_next) {
+        if (it->ai_family == AF_INET || it->ai_family == AF_INET6) {
+            struct sockaddr_storage ss;
+            memset(&ss, 0, sizeof(ss));
+            size_t copy_len = (size_t)it->ai_addrlen;
+            if (copy_len > sizeof(ss)) copy_len = sizeof(ss);
+            memcpy(&ss, it->ai_addr, copy_len);
+            NET_ADDRESS a = sockaddr_to_net_address(&ss, true);
+            a.port = port;
+            out_addrs[count++] = a;
+        }
+    }
+    freeaddrinfo(res);
+    if (out_count) *out_count = count;
+    return count > 0 ? NET_SOCKET_OK : NET_SOCKET_ERR_RESOLVE;
+}
+
+static void posix_tcp_configure(int fd) {
+    int fd_flags = fcntl(fd, F_GETFD, 0);
+    if (fd_flags >= 0) {
+        (void)fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+    }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) {
+        (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
+    int nodelay = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, (socklen_t)sizeof(nodelay));
+#ifdef SO_NOSIGPIPE
+    int nosig = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, (socklen_t)sizeof(nosig));
+#endif
+}
+
+NET_SOCKET_RESULT net_tcp_connect_begin(const NET_ADDRESS* remote, NET_TCP_SOCKET* out_sock) {
+    if (!out_sock) return NET_SOCKET_ERR_INVALID;
+    *out_sock = (NET_TCP_SOCKET){0};
+    out_sock->handle = NET_SOCKET_INVALID_HANDLE;
+    if (!net_address_is_valid(remote)) return NET_SOCKET_ERR_INVALID;
+
+    NET_ADDRESS norm = net_address_normalize(*remote);
+    if (!net_socket_system_init()) return NET_SOCKET_ERR_SYSTEM;
+
+    int af = (norm.family == NET_ADDR_IPV6) ? AF_INET6 : AF_INET;
+    int fd = socket(af, SOCK_STREAM, 0);
+    if (fd < 0) {
+        int err = errno;
+        net_socket_system_shutdown();
+        return map_errno(err);
+    }
+
+    posix_tcp_configure(fd);
+
+    struct sockaddr_storage ss;
+    socklen_t ss_len = 0;
+    if (!net_address_to_sockaddr(&norm, norm.family, false, &ss, &ss_len)) {
+        close(fd);
+        net_socket_system_shutdown();
+        return NET_SOCKET_ERR_INVALID;
+    }
+
+    int rc = connect(fd, (const struct sockaddr*)&ss, ss_len);
+    if (rc < 0) {
+        int err = errno;
+        if (err != EINPROGRESS && err != EAGAIN && err != EWOULDBLOCK) {
+            close(fd);
+            net_socket_system_shutdown();
+            return map_errno(err);
+        }
+        out_sock->handle = (u64)(u32)fd;
+        out_sock->remote_address = norm;
+        out_sock->family = norm.family;
+        out_sock->is_open = true;
+        out_sock->is_connected = false;
+        return NET_SOCKET_IN_PROGRESS;
+    }
+
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = (socklen_t)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    if (getsockname(fd, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        out_sock->local_address = sockaddr_to_net_address(&local_ss, true);
+    }
+    out_sock->handle = (u64)(u32)fd;
+    out_sock->remote_address = norm;
+    out_sock->family = norm.family;
+    out_sock->is_open = true;
+    out_sock->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_poll(NET_TCP_SOCKET* sock) {
+    if (!net_tcp_is_open(sock) || sock->is_listener) return NET_SOCKET_ERR_INVALID;
+    if (sock->is_connected) return NET_SOCKET_OK;
+
+    struct pollfd pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = (int)sock->handle;
+    pfd.events = POLLOUT;
+    int rc;
+    do {
+        rc = poll(&pfd, 1, 0);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) return map_errno(errno);
+    if (rc == 0) return NET_SOCKET_IN_PROGRESS;
+
+    int so_err = 0;
+    socklen_t opt_len = (socklen_t)sizeof(so_err);
+    if (getsockopt((int)sock->handle, SOL_SOCKET, SO_ERROR, &so_err, &opt_len) < 0) {
+        return map_errno(errno);
+    }
+    if (so_err != 0) {
+        return map_errno(so_err);
+    }
+
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = (socklen_t)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    if (getsockname((int)sock->handle, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        sock->local_address = sockaddr_to_net_address(&local_ss, true);
+    }
+    sock->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_listen(const NET_ADDRESS* bind_addr, u32 backlog, b8 reuse_address, NET_TCP_SOCKET* out_listener) {
+    if (!out_listener) return NET_SOCKET_ERR_INVALID;
+    *out_listener = (NET_TCP_SOCKET){0};
+    out_listener->handle = NET_SOCKET_INVALID_HANDLE;
+
+    NET_ADDRESS target = (bind_addr && net_address_is_valid(bind_addr)) ? net_address_normalize(*bind_addr) : net_address_any_v4(0);
+    if (!net_socket_system_init()) return NET_SOCKET_ERR_SYSTEM;
+
+    int af = (target.family == NET_ADDR_IPV6) ? AF_INET6 : AF_INET;
+    int fd = socket(af, SOCK_STREAM, 0);
+    if (fd < 0) {
+        int err = errno;
+        net_socket_system_shutdown();
+        return map_errno(err);
+    }
+
+    posix_tcp_configure(fd);
+    if (target.family == NET_ADDR_IPV6) {
+        int v6only = 0;
+        (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, (socklen_t)sizeof(v6only));
+    }
+    if (reuse_address) {
+        int reuse = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, (socklen_t)sizeof(reuse));
+    }
+
+    struct sockaddr_storage ss;
+    socklen_t ss_len = 0;
+    if (!net_address_to_sockaddr(&target, target.family, target.family == NET_ADDR_IPV6, &ss, &ss_len)) {
+        close(fd);
+        net_socket_system_shutdown();
+        return NET_SOCKET_ERR_INVALID;
+    }
+
+    if (bind(fd, (const struct sockaddr*)&ss, ss_len) < 0) {
+        int err = errno;
+        close(fd);
+        net_socket_system_shutdown();
+        return map_errno(err);
+    }
+    int bl = backlog > 0 ? (backlog > (u32)INT_MAX ? INT_MAX : (int)backlog) : 16;
+    if (listen(fd, bl) < 0) {
+        int err = errno;
+        close(fd);
+        net_socket_system_shutdown();
+        return map_errno(err);
+    }
+
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = (socklen_t)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    NET_ADDRESS local_addr = target;
+    if (getsockname(fd, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        local_addr = sockaddr_to_net_address(&local_ss, true);
+    }
+
+    out_listener->handle = (u64)(u32)fd;
+    out_listener->local_address = local_addr;
+    out_listener->family = target.family;
+    out_listener->is_open = true;
+    out_listener->is_listener = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_accept(NET_TCP_SOCKET* listener, NET_TCP_SOCKET* out_client) {
+    if (!out_client) return NET_SOCKET_ERR_INVALID;
+    *out_client = (NET_TCP_SOCKET){0};
+    out_client->handle = NET_SOCKET_INVALID_HANDLE;
+    if (!net_tcp_is_open(listener) || !listener->is_listener) return NET_SOCKET_ERR_INVALID;
+
+    struct sockaddr_storage ss;
+    socklen_t ss_len = (socklen_t)sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    int cfd;
+    do {
+        cfd = accept((int)listener->handle, (struct sockaddr*)&ss, &ss_len);
+    } while (cfd < 0 && errno == EINTR);
+    if (cfd < 0) {
+        return map_errno(errno);
+    }
+
+    if (!net_socket_system_init()) {
+        close(cfd);
+        return NET_SOCKET_ERR_SYSTEM;
+    }
+
+    posix_tcp_configure(cfd);
+    struct sockaddr_storage local_ss;
+    socklen_t local_len = (socklen_t)sizeof(local_ss);
+    memset(&local_ss, 0, sizeof(local_ss));
+    NET_ADDRESS local_addr = listener->local_address;
+    if (getsockname(cfd, (struct sockaddr*)&local_ss, &local_len) == 0) {
+        local_addr = sockaddr_to_net_address(&local_ss, true);
+    }
+    NET_ADDRESS remote_addr = sockaddr_to_net_address(&ss, true);
+
+    out_client->handle = (u64)(u32)cfd;
+    out_client->local_address = local_addr;
+    out_client->remote_address = remote_addr;
+    out_client->family = remote_addr.family;
+    out_client->is_open = true;
+    out_client->is_connected = true;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_send(NET_TCP_SOCKET* sock, const void* data, u32 size, u32* out_sent) {
+    if (out_sent) *out_sent = 0;
+    if (!net_tcp_is_open(sock) || sock->is_listener) return NET_SOCKET_ERR_INVALID;
+    if (!data && size > 0) return NET_SOCKET_ERR_INVALID;
+    if (size == 0) return NET_SOCKET_OK;
+
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
+    ssize_t sent;
+    do {
+        sent = send((int)sock->handle, data, (size_t)size, flags);
+    } while (sent < 0 && errno == EINTR);
+    if (sent < 0) {
+        return map_errno(errno);
+    }
+    if (out_sent) *out_sent = (u32)sent;
+    return NET_SOCKET_OK;
+}
+
+NET_SOCKET_RESULT net_tcp_recv(NET_TCP_SOCKET* sock, void* out_data, u32 capacity, u32* out_received) {
+    if (out_received) *out_received = 0;
+    if (!net_tcp_is_open(sock) || sock->is_listener || !out_data || capacity == 0) return NET_SOCKET_ERR_INVALID;
+
+    ssize_t recvd;
+    do {
+        recvd = recv((int)sock->handle, out_data, (size_t)capacity, 0);
+    } while (recvd < 0 && errno == EINTR);
+    if (recvd == 0) {
+        return NET_SOCKET_CLOSED;
+    }
+    if (recvd < 0) {
+        return map_errno(errno);
+    }
+    if (out_received) *out_received = (u32)recvd;
+    return NET_SOCKET_OK;
+}
+
+void net_tcp_close(NET_TCP_SOCKET* sock) {
+    if (!sock) return;
+    if (sock->is_open && sock->handle != NET_SOCKET_INVALID_HANDLE) {
+        close((int)sock->handle);
+        net_socket_system_shutdown();
+    }
+    *sock = (NET_TCP_SOCKET){0};
+    sock->handle = NET_SOCKET_INVALID_HANDLE;
+}
+
+b8 net_tcp_is_open(const NET_TCP_SOCKET* sock) {
+    return sock && sock->is_open && sock->handle != NET_SOCKET_INVALID_HANDLE;
+}
+
+NET_ADDRESS net_tcp_local_address(const NET_TCP_SOCKET* sock) {
+    return net_tcp_is_open(sock) ? sock->local_address : (NET_ADDRESS){0};
+}
+
+NET_ADDRESS net_tcp_remote_address(const NET_TCP_SOCKET* sock) {
+    return net_tcp_is_open(sock) ? sock->remote_address : (NET_ADDRESS){0};
+}
+
+u32 net_tcp_wait(NET_TCP_SOCKET* sock, b8 want_read, b8 want_write, u32 timeout_ms) {
+    if (!net_tcp_is_open(sock) || (!want_read && !want_write)) return 0;
+    struct pollfd pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = (int)sock->handle;
+    if (want_read) pfd.events |= POLLIN;
+    if (want_write) pfd.events |= POLLOUT;
+    int timeout = timeout_ms > (u32)INT_MAX ? INT_MAX : (int)timeout_ms;
+    int rc;
+    do {
+        rc = poll(&pfd, 1, timeout);
+    } while (rc < 0 && errno == EINTR);
+    if (rc <= 0) return 0;
+    u32 mask = 0;
+    if (pfd.revents & (POLLIN | POLLHUP)) mask |= NET_WAIT_READ;
+    if (pfd.revents & POLLOUT) mask |= NET_WAIT_WRITE;
+    if (pfd.revents & (POLLERR | POLLNVAL)) mask |= NET_WAIT_ERROR;
+    return mask;
+}
+
 #else  // Web / unsupported socket platforms
 
 b8 net_sockets_available(void) { return false; }
@@ -1124,6 +1884,99 @@ b8 net_socket_wait_readable(NET_SOCKET* sock, u32 timeout_ms) {
     (void)sock;
     (void)timeout_ms;
     return false;
+}
+
+NET_SOCKET_RESULT net_resolve_host(const char* host, u16 port, NET_ADDRESS* out_addrs, u32 max_addrs, u32* out_count) {
+    if (out_count) *out_count = 0;
+    if (!host || host[0] == '\0' || !out_addrs || max_addrs == 0) return NET_SOCKET_ERR_INVALID;
+    NET_ADDRESS literal = {0};
+    if (net_address_parse(host, &literal)) {
+        literal.port = port;
+        out_addrs[0] = net_address_normalize(literal);
+        if (out_count) *out_count = 1U;
+        return NET_SOCKET_OK;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_begin(const NET_ADDRESS* remote, NET_TCP_SOCKET* out_sock) {
+    (void)remote;
+    if (out_sock) {
+        *out_sock = (NET_TCP_SOCKET){0};
+        out_sock->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_connect_poll(NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_listen(const NET_ADDRESS* bind_addr, u32 backlog, b8 reuse_address, NET_TCP_SOCKET* out_listener) {
+    (void)bind_addr;
+    (void)backlog;
+    (void)reuse_address;
+    if (out_listener) {
+        *out_listener = (NET_TCP_SOCKET){0};
+        out_listener->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_accept(NET_TCP_SOCKET* listener, NET_TCP_SOCKET* out_client) {
+    (void)listener;
+    if (out_client) {
+        *out_client = (NET_TCP_SOCKET){0};
+        out_client->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_send(NET_TCP_SOCKET* sock, const void* data, u32 size, u32* out_sent) {
+    (void)sock;
+    (void)data;
+    (void)size;
+    if (out_sent) *out_sent = 0;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+NET_SOCKET_RESULT net_tcp_recv(NET_TCP_SOCKET* sock, void* out_data, u32 capacity, u32* out_received) {
+    (void)sock;
+    (void)out_data;
+    (void)capacity;
+    if (out_received) *out_received = 0;
+    return NET_SOCKET_ERR_UNSUPPORTED;
+}
+
+void net_tcp_close(NET_TCP_SOCKET* sock) {
+    if (sock) {
+        *sock = (NET_TCP_SOCKET){0};
+        sock->handle = NET_SOCKET_INVALID_HANDLE;
+    }
+}
+
+b8 net_tcp_is_open(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return false;
+}
+
+NET_ADDRESS net_tcp_local_address(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return (NET_ADDRESS){0};
+}
+
+NET_ADDRESS net_tcp_remote_address(const NET_TCP_SOCKET* sock) {
+    (void)sock;
+    return (NET_ADDRESS){0};
+}
+
+u32 net_tcp_wait(NET_TCP_SOCKET* sock, b8 want_read, b8 want_write, u32 timeout_ms) {
+    (void)sock;
+    (void)want_read;
+    (void)want_write;
+    (void)timeout_ms;
+    return 0;
 }
 
 #endif

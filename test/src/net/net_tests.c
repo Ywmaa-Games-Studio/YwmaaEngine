@@ -4,6 +4,9 @@
 #include "../test_manager.h"
 
 #include <net/net_http.h>
+#include <net/net_interest.h>
+#include <net/net_lag_comp.h>
+#include <net/net_prediction.h>
 #include <net/net_replication.h>
 #include <net/net_rpc.h>
 #include <net/net_socket.h>
@@ -202,6 +205,103 @@ static u8 should_stub_all_networking_when_disabled(void) {
     NET_RPC_STATS rpc_stats = {0};
     net_rpc_stats(0, &rpc_stats);
     net_rpc_destroy(0);
+
+    // Step 6: net_repl interest hooks, net_interest, net_prediction, and net_lag_comp stubs.
+    expect_should_be(0U, net_repl_max_entities(0));
+    expect_to_be_false(net_id_is_valid(net_repl_slot_net_id(0, 0)));
+    expect_should_be(0U, net_repl_current_tick(0));
+    expect_should_be(0U, net_repl_slot_last_dirty_tick(0, 0));
+    net_repl_set_interest(0, 0);
+    expect_to_be_true(net_repl_get_interest(0) == 0);
+
+    expect_to_be_false(net_interest_is_available());
+    expect_to_be_true(net_interest_create(0) == 0);
+    expect_to_be_false(net_interest_set_client_observer(0, YNET_PEER_HANDLE_INVALID, (Vector3){0}, 1.0f));
+    net_interest_clear_client_observer(0, YNET_PEER_HANDLE_INVALID);
+    expect_to_be_false(net_interest_set_entity_position(0, NET_ID_INVALID, (Vector3){0}));
+    expect_to_be_false(net_interest_set_entity_override(0, NET_ID_INVALID, 0));
+    net_interest_clear_entity_override(0, NET_ID_INVALID);
+    net_interest_evaluate(0, 0.0);
+    expect_to_be_false(net_interest_is_visible(0, YNET_PEER_HANDLE_INVALID, NET_ID_INVALID));
+    expect_to_be_false(net_interest_is_visible_slot(0, 0, 0));
+    expect_should_be(0.0f, net_interest_get_priority(0, 0, 0));
+    expect_should_be(0.0f, net_interest_send_threshold(0));
+    net_interest_on_entity_sent(0, 0, 0);
+    net_interest_note_throttled(0);
+    net_interest_on_peer_disconnected(0, YNET_PEER_HANDLE_INVALID);
+    expect_should_be(0U, net_interest_query_radius(0, (Vector3){0}, 10.0f, 0, 0));
+    NET_INTEREST_STATS istats = {0};
+    net_interest_stats(0, &istats);
+    net_interest_destroy(0);
+
+    expect_to_be_false(net_pred_is_available());
+    expect_to_be_false(net_pred_write_input_snapshot(&bs, 0, 1));
+    expect_to_be_false(net_pred_read_input_snapshot(&bs, 1, 0));
+    expect_to_be_true(net_pred_client_create(0, 0) == 0);
+    net_pred_client_set_server_peer(0, YNET_PEER_HANDLE_INVALID);
+    net_pred_client_reset(0, 0, 0);
+    expect_should_be(0ULL, net_pred_client_step(0, 0));
+    expect_to_be_false(net_pred_client_encode_input_bundle(0, raw, sizeof(raw), 0));
+    expect_to_be_false(net_pred_client_send_inputs(0, 0.0));
+    expect_to_be_false(net_pred_client_on_server_state(0, 0, 0, 0));
+    expect_to_be_false(net_pred_client_handle_message(0, YNET_PEER_HANDLE_INVALID, 0, rx, 1, 0.0));
+    net_pred_client_update_smoothing(0, 0.016f);
+    expect_to_be_true(net_pred_client_logical_state(0) == 0);
+    Vector3 vpos = {0};
+    Quaternion vrot = {0};
+    net_pred_client_visual_pose(0, &vpos, &vrot);
+    net_pred_client_visual_offset(0, &vpos, &vrot);
+    expect_should_be(0ULL, net_pred_client_current_tick(0));
+    expect_should_be(0ULL, net_pred_client_last_acked_tick(0));
+    NET_PRED_CLIENT_STATS pcstats = {0};
+    net_pred_client_stats(0, &pcstats);
+    net_pred_client_destroy(0);
+
+    expect_to_be_true(net_pred_server_create(0) == 0);
+    expect_to_be_false(net_pred_server_on_peer_connected(0, YNET_PEER_HANDLE_INVALID, 0.0));
+    net_pred_server_on_peer_disconnected(0, YNET_PEER_HANDLE_INVALID);
+    expect_to_be_false(net_pred_server_handle_message(0, YNET_PEER_HANDLE_INVALID, 0, rx, 1, 0.0));
+    expect_to_be_false(net_pred_server_pop_input(0, YNET_PEER_HANDLE_INVALID, 0));
+    expect_should_be(0ULL, net_pred_server_last_processed_tick(0, YNET_PEER_HANDLE_INVALID));
+    expect_should_be(0U, net_pred_server_buffered_count(0, YNET_PEER_HANDLE_INVALID));
+    expect_to_be_false(net_pred_server_send_auth_state(0, YNET_PEER_HANDLE_INVALID, 0, 0.0, 0, 0, 0.0));
+    NET_PRED_SERVER_STATS psstats = {0};
+    net_pred_server_stats(0, &psstats);
+    net_pred_server_destroy(0);
+
+    expect_to_be_true(net_interp_create(0) == 0);
+    expect_to_be_false(net_interp_push_sample(0, NET_ID_INVALID, 0, 0.0));
+    net_interp_update_network_jitter(0, 0.01);
+    net_interp_remove(0, NET_ID_INVALID);
+    expect_to_be_false(net_interp_sample_at(0, NET_ID_INVALID, 0.0, 0));
+    expect_should_be(0.0, net_interp_current_delay(0));
+    expect_to_be_false(net_interp_latest_timestamp(0, NET_ID_INVALID, 0));
+    NET_INTERP_STATS ipstats = {0};
+    net_interp_stats(0, &ipstats);
+    net_interp_destroy(0);
+
+    expect_to_be_false(net_lag_comp_is_available());
+    expect_to_be_true(net_lag_comp_create(0) == 0);
+    expect_to_be_false(net_lag_comp_begin_frame(0, 1, 0.0));
+    expect_to_be_false(net_lag_comp_record_entity(0, 0));
+    expect_to_be_false(net_lag_comp_end_frame(0));
+    expect_to_be_false(net_lag_comp_record_frame(0, 1, 0.0, 0, 0));
+    net_lag_comp_remove_entity(0, NET_ID_INVALID);
+    expect_should_be(0.0, net_lag_comp_max_rewind(0));
+    expect_should_be(1.0, net_lag_comp_compute_rewind_time(0, 1.0, 0, YNET_PEER_HANDLE_INVALID, 0.1, 0));
+    expect_should_be(0.5, net_lag_comp_clamp_rewind_time(0, 1.0, 0.5, 0));
+    expect_to_be_false(net_lag_comp_sample_entity(0, NET_ID_INVALID, 0.0, true, 0, 0));
+    NET_LAG_HIT lhit = {0};
+    expect_to_be_false(net_lag_comp_raycast(0, (Vector3){0}, (Vector3){0, 0, 1}, 10.0f, 0, &lhit));
+    expect_should_be(0U, net_lag_comp_overlap_sphere(0, (Vector3){0}, 1.0f, 0, 0, 0));
+    expect_should_be(0U, net_lag_comp_overlap_capsule(0, (Vector3){0}, (Vector3){0, 1, 0}, 1.0f, 0, 0, 0));
+    expect_should_be(0U, net_lag_comp_overlap_aabb(0, (Vector3){0}, (Vector3){1, 1, 1}, 0, 0, 0));
+    NET_LAG_REWIND_SCOPE lscope = {0};
+    expect_to_be_false(net_lag_comp_rewind_begin(0, 0, 0, 0.0, true, 0, 0, 0, &lscope));
+    net_lag_comp_rewind_end(&lscope);
+    NET_LAG_COMP_STATS lstats = {0};
+    net_lag_comp_stats(0, &lstats);
+    net_lag_comp_destroy(0);
     return true;
 }
 
@@ -222,6 +322,9 @@ void net_ws_register_tests(void);
 void net_webrtc_register_tests(void);
 void net_replication_register_tests(void);
 void net_rpc_register_tests(void);
+void net_interest_register_tests(void);
+void net_prediction_register_tests(void);
+void net_lag_comp_register_tests(void);
 
 void net_register_tests(void) {
     ybitstream_register_tests();
@@ -235,6 +338,9 @@ void net_register_tests(void) {
     net_webrtc_register_tests();
     net_replication_register_tests();
     net_rpc_register_tests();
+    net_interest_register_tests();
+    net_prediction_register_tests();
+    net_lag_comp_register_tests();
 }
 
 #endif

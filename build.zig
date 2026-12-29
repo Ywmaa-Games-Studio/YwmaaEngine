@@ -1439,9 +1439,9 @@ pub fn build(b: *std.Build) !void {
             test_step,
             libengine,
             if (accesskit_file != null)
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" }
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "+net_interest_is_available", "+net_pred_is_available", "+net_lag_comp_is_available", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" }
             else
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" },
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "+net_interest_is_available", "+net_pred_is_available", "+net_lag_comp_is_available", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" },
         );
         // With default -Dnet=true -Dwebrtc=false, no native WebRTC/libdatachannel symbols are compiled into the engine.
         if (net_enabled and !webrtc_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -2264,7 +2264,7 @@ fn addNetTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: st
     const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true, null, null);
     net_step.dependOn(&b.addRunArtifact(disabled).step);
     if (target.result.ofmt == .elf) {
-        addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" });
+        addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "+net_interest_is_available", "+net_pred_is_available", "+net_lag_comp_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" });
         if (webrtc_plugin == null) {
             addSymbolCheck(b, net_step, net_test_rs, &.{ "+net_transport_webrtc_is_available", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create", "-_ZN3rtc" });
         }
@@ -2304,6 +2304,9 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/net/net_webrtc_tests.c",
         "test/src/net/net_replication_tests.c",
         "test/src/net/net_rpc_tests.c",
+        "test/src/net/net_interest_tests.c",
+        "test/src/net/net_prediction_tests.c",
+        "test/src/net/net_lag_comp_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
@@ -2316,6 +2319,9 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "engine/src/net/net_ws.c",
         "engine/src/net/net_replication.c",
         "engine/src/net/net_rpc.c",
+        "engine/src/net/net_interest.c",
+        "engine/src/net/net_prediction.c",
+        "engine/src/net/net_lag_comp.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",
@@ -3273,6 +3279,9 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "test/src/net/net_webrtc_tests.c",
         "test/src/net/net_replication_tests.c",
         "test/src/net/net_rpc_tests.c",
+        "test/src/net/net_interest_tests.c",
+        "test/src/net/net_prediction_tests.c",
+        "test/src/net/net_lag_comp_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
@@ -3285,6 +3294,9 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/net/net_ws.c",
         "engine/src/net/net_replication.c",
         "engine/src/net/net_rpc.c",
+        "engine/src/net/net_interest.c",
+        "engine/src/net/net_prediction.c",
+        "engine/src/net/net_lag_comp.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",

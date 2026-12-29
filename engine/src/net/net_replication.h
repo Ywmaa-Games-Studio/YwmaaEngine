@@ -123,6 +123,7 @@ typedef struct NET_REPL_STATS {
 } NET_REPL_STATS;
 
 typedef struct NET_REPL_CONTEXT NET_REPL_CONTEXT;
+struct NET_INTEREST_CONTEXT;
 
 /** @brief Returns false when compiled with YNET_DISABLED / YPLATFORM_NONE. */
 YAPI b8 net_repl_is_available(void);
@@ -180,6 +181,16 @@ YAPI YNET_ENDPOINT* net_repl_endpoint(const NET_REPL_CONTEXT* ctx);
 YAPI u32 net_repl_connected_clients(const NET_REPL_CONTEXT* ctx, YNET_PEER_HANDLE* out_peers, u32 max_peers);
 YAPI b8 net_repl_client_slot(const NET_REPL_CONTEXT* ctx, YNET_PEER_HANDLE peer, u32* out_slot);
 YAPI u32 net_repl_max_clients(const NET_REPL_CONTEXT* ctx);
+YAPI u32 net_repl_max_entities(const NET_REPL_CONTEXT* ctx);
+YAPI NET_ID net_repl_slot_net_id(const NET_REPL_CONTEXT* ctx, u32 slot_index);
+YAPI u32 net_repl_current_tick(const NET_REPL_CONTEXT* ctx);
+YAPI u32 net_repl_slot_last_dirty_tick(const NET_REPL_CONTEXT* ctx, u32 slot_index);
+
+/** @brief Attaches (or detaches when NULL) a per-world interest management context on a server replicator. */
+YAPI void net_repl_set_interest(NET_REPL_CONTEXT* ctx, struct NET_INTEREST_CONTEXT* interest);
+
+/** @brief Returns the currently attached interest management context, or NULL if none. */
+YAPI struct NET_INTEREST_CONTEXT* net_repl_get_interest(const NET_REPL_CONTEXT* ctx);
 
 // ---- Connection events, message dispatch & ticking ----
 

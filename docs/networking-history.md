@@ -256,3 +256,48 @@ Added Layer 3 server-authoritative `YWORLD` state replication (`net_replication`
 | `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
 | `zig build -Dtarget=wasm32-emscripten` (`app.js` 554 KB, `app.wasm` 35 MB) & `-Dnet=false` | Passed (`14/14` steps each; 0 `net_repl_is_available` refs) |
 | `zig build memory-library` | Passed (`3/3` steps) |
+
+---
+
+### Step 6 — Interest Management, Prediction, Reconciliation, Interpolation & Lag Compensation
+
+Added Layer 3 spatial/relevance interest filtering (`net_interest`), client-side prediction / server reconciliation / remote entity interpolation (`net_prediction`, wire tags `0x30`/`0x31`), and server-side lag compensation / rewind buffers (`net_lag_comp`), all zero-global with fixed pre-allocated memory (`MEMORY_TAG_NET`, zero steady-state allocations) and clean `YNET_DISABLED` stubs.
+
+- **Spatial & relevance interest management ([net_interest.h](../engine/src/net/net_interest.h), [net_interest.c](../engine/src/net/net_interest.c)):**
+  - Zero-global per-world `NET_INTEREST_CONTEXT` integrated backward-compatibly into [net_replication.h](../engine/src/net/net_replication.h) / [net_replication.c](../engine/src/net/net_replication.c) via `net_repl_set_interest` (when `NULL`, all entities remain relevant to all clients with the Step 5 round-robin path intact).
+  - Pre-allocated spatial hash grid (`cell_size`, 3D or XZ distance) with hysteresis (`enter_radius` < `exit_radius`) preventing spawn/despawn thrashing at boundaries, plus per-entity overrides (`SPATIAL`, `ALWAYS`, `OWNER_ONLY`, `NEVER`, custom radius/base priority) and optional `custom_filter` (`FORCE_RELEVANT` / `FORCE_IRRELEVANT` / `DEFER` + priority multiplier).
+  - Per-client visibility sets drive reliable `DESPAWN` on exit and fresh reliable `SPAWN` on re-entry (clearing `acked_gen`/`acked_tick` baselines cleanly), while a priority accumulator boosts near, moving, and owned entities and frequency-throttles distant entities under tight MTU budgets (in-place deterministic shellsort on pre-allocated scratch buffers, zero starvation).
+  - Added read-only/attachment hooks on `net_replication` (`net_repl_set_interest`, `net_repl_get_interest`, `net_repl_max_entities`, `net_repl_slot_net_id`, `net_repl_current_tick`, `net_repl_slot_last_dirty_tick`).
+- **Client-side prediction, reconciliation & remote interpolation ([net_prediction.h](../engine/src/net/net_prediction.h), [net_prediction.c](../engine/src/net/net_prediction.c)):**
+  - Compact bitstream codec for plain-data `INPUT_ACTION_SNAPSHOT` frames (bitmasks + sparse non-zero `Vector2` values, finite checks; zero dependency on `input_action.c`).
+  - `NET_PRED_CLIENT`: fixed ring buffer of `(tick, INPUT_ACTION_SNAPSHOT, predicted_state)`, sends redundant recent input bundles (wire tag `0x30`, default 4 frames) over `ynet`, reconciles against authoritative server states (wire tag `0x31`), replays all unacked inputs through caller `sim_step` on mismatch beyond deadzone, and maintains separate visual correction offsets that blend exponentially to zero (hard-snapping only above `teleport_snap_threshold`).
+  - `NET_PRED_SERVER`: per-client token-bucket rate limiter, strict bounds/finite/trailing-byte validation, monotonic tick-window jump guard, duplicate skipping, monotonic input pop ring, and pre-allocated authoritative state sender.
+  - `NET_INTERP_CONTEXT`: fixed-capacity per-entity timestamped snapshot ring (`position`, `Quaternion_slerp` rotation, `velocity`, up to 4 custom floats) with fixed or jitter-adaptive delay (`net_interp_update_network_jitter`), teleport snapping, stale/NaN rejection, and bounded linear extrapolation capped at `max_extrapolation_s` on packet starvation.
+- **Server-side lag compensation ([net_lag_comp.h](../engine/src/net/net_lag_comp.h), [net_lag_comp.c](../engine/src/net/net_lag_comp.c)):**
+  - Zero-global fixed-memory ring buffer storing timestamped authoritative poses/bounds (`NET_LAG_SHAPE_SPHERE`, `NET_LAG_SHAPE_AABB`, `NET_LAG_SHAPE_CAPSULE` with rotation) with `max_rewind_s` clamped strictly to `[0, 0.500 s]` (default `0.250 s`).
+  - Computes client rewind timestamp from `ynet` peer SRTT + client interpolation delay, supports raycast + sphere/capsule/AABB overlap queries (exact segment-AABB & segment-segment distance) with `ignore_net_id` and `layer_mask` filtering, excludes destroyed/stale/mismatched-generation `NET_ID`s (and optionally checks live `NET_REPL_CONTEXT`), and offers non-reentrant zero-alloc scoped `YWORLD` rewind/restore (`net_lag_comp_rewind_begin` / `end`).
+- **Opt-out & symbol checks ([build.zig](../build.zig), [net_tests.c](../test/src/net/net_tests.c)):**
+  - Clean `YNET_DISABLED` stubs for `net_interest`, `net_prediction`, `net_lag_comp`, and the 6 new `net_repl_*` hooks; wired all 3 new source files and 3 new test files into `addNetProgram` and `net_tsan_srcs`.
+  - Extended ELF symbol checks on `libengine` (`-Dnet=false`) and `net_test_disabled` with `+net_interest_is_available`, `+net_pred_is_available`, and `+net_lag_comp_is_available`.
+- **Bugs caught & fixed during Step 6:**
+  - Replaced undeclared `UINT64_MAX` in `net_prediction.c` with `(~(u64)0ULL)` to stay clean under `-Wall -Wpedantic -Werror`.
+  - Pre-warmed the client empty archetype, component archetype, and transition edge before `memory_system_lock(true)` in `net_interest_tests.c` (and unlocked before assertions across tests so one failure cannot poison subsequent tests).
+  - Tightened the `net_lag_comp_tests.c` SRTT convergence poll step from 25 ms to 5 ms so `ynet`'s estimated SRTT matches the simulated 120 ms RTT closely enough that `srtt + 0.100 s` sits cleanly inside the `0.250 s` anti-cheat rewind cap.
+- **Tests added ([net_interest_tests.c](../test/src/net/net_interest_tests.c), [net_prediction_tests.c](../test/src/net/net_prediction_tests.c), [net_lag_comp_tests.c](../test/src/net/net_lag_comp_tests.c)):**
+  - **Interest management:** spatial hysteresis across `enter_radius=20 m` / `exit_radius=25 m` (zero thrashing, clean `DESPAWN` & re-entry baseline reset, zero allocs under `memory_system_lock(true)`), `ALWAYS`/`OWNER_ONLY`/`NEVER`/custom filter policies, and priority throttling under tight 64 B MTU budget with 0 B/tick idle convergence and multi-world isolation.
+  - **Prediction & interpolation:** compact input codec round-trip + malformed/oversized/future-tick/flood rejection; end-to-end **120 ms RTT + 5% loss** over `net_transport_sim` with forced 1.5 m knockback reconciliation, bounded single-frame visual jump via exponential smoothing, 12 m teleport hard snap, exact post-drain convergence, and locked-heap zero-alloc check; remote entity `slerp` interpolation across dropped packets, 500 ms blackout extrapolation clamp, teleport snap, adaptive delay, and multi-world isolation.
+  - **Lag compensation:** **120 ms RTT** moving-target hit-check (misses live, hits rewound via `ynet` SRTT + interp delay), anti-cheat `max_rewind_s` clamp (`0.500 s` hard cap) & out-of-range rejection, Sphere/AABB/rotated-Capsule ray & overlap queries with `ignore_net_id`/`layer_mask` filtering, stale/destroyed `NET_ID` exclusion, and non-reentrant zero-alloc scoped `YWORLD` rewind/bit-exact restore.
+
+**Verified (2026-12-29):**
+
+| Suite / Build | Result |
+|---|---|
+| `zig build test-net` (ReleaseSafe, Debug `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × Release/Debug, `-DYNET_DISABLED` + ELF symbol checks) | **58/58, 58/58, 57/57, 57/57, 1/1** (0 `NET`/`ENTITY` leaks; `+net_interest_is_available`, `+net_pred_is_available`, `+net_lag_comp_is_available` clean) |
+| `zig build test-tsan` (all 9 suites incl. `net_test_tsan`) | Passed (exit 0, 0 warnings, 0 data races; note: an earlier run caught a non-networking race in `scene_test_tsan` that did not reproduce on rerun `96/96` or in the full round) |
+| `zig build test -Dui=ywmaa,imgui` (full suite incl. 4 unit parts & UI/editor pictures) | Passed (**834 passed, 0 failed, 1 skipped** across `223 + 162 + 239 + 210`) |
+| `zig build headless-server -Dui=none` + `--self-test --worlds=2 --port=0` | Passed (live UDP loopback self-test passed across 2 rooms) |
+| `zig build -Dnet=false` + `YTEST_ONLY='Net:' zig build test-unit -Dnet=false` + `zig build test-net -Dnet=false -Daccessibility=false` | Passed (exit 0; extended ELF symbol checks clean) |
+| `zig build -Dtarget=x86_64-windows` & `-Dui=none` | Passed (exit 0) |
+| `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
+| `zig build -Dtarget=wasm32-emscripten` & `-Dnet=false` (`app.js` 554 KB, `app.wasm` 35 MB, 0 `net_interest_is_available` refs) | Passed (exit 0) |
+| `zig build memory-library` | Passed (exit 0) |

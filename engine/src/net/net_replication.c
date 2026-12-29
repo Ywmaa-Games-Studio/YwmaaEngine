@@ -124,6 +124,38 @@ u32 net_repl_max_clients(const NET_REPL_CONTEXT* ctx) {
     return 0;
 }
 
+u32 net_repl_max_entities(const NET_REPL_CONTEXT* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+NET_ID net_repl_slot_net_id(const NET_REPL_CONTEXT* ctx, u32 slot_index) {
+    (void)ctx;
+    (void)slot_index;
+    return NET_ID_INVALID;
+}
+
+u32 net_repl_current_tick(const NET_REPL_CONTEXT* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+u32 net_repl_slot_last_dirty_tick(const NET_REPL_CONTEXT* ctx, u32 slot_index) {
+    (void)ctx;
+    (void)slot_index;
+    return 0;
+}
+
+void net_repl_set_interest(NET_REPL_CONTEXT* ctx, struct NET_INTEREST_CONTEXT* interest) {
+    (void)ctx;
+    (void)interest;
+}
+
+struct NET_INTEREST_CONTEXT* net_repl_get_interest(const NET_REPL_CONTEXT* ctx) {
+    (void)ctx;
+    return 0;
+}
+
 b8 net_repl_on_peer_connected(NET_REPL_CONTEXT* ctx, YNET_PEER_HANDLE peer, f64 now_s) {
     (void)ctx;
     (void)peer;
@@ -227,6 +259,7 @@ b8 net_reflect_read_struct(
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "net/net_interest.h"
 
 #include <string.h>
 
@@ -373,6 +406,7 @@ struct NET_REPL_CONTEXT {
     PFN_NET_REPL_RECIPE_SPAWN on_recipe_spawn;
     PFN_NET_REPL_RECIPE_DESPAWN on_recipe_despawn;
     void* user_data;
+    NET_INTEREST_CONTEXT* interest;
 
     // Component registry (local to this world/context).
     NET_REPL_COMP_INFO comps[NET_REPL_MAX_COMPONENTS];
@@ -424,6 +458,8 @@ struct NET_REPL_CONTEXT {
     u8* comp_scratch;   // [max_entity_state_bytes], 64-byte aligned
     u64* decode_field_masks;  // [NET_REPL_MAX_COMPONENTS]
     u8* decode_comp_present;  // [NET_REPL_MAX_COMPONENTS]
+    u32* cand_indices;        // [max_entities], server-only priority sort scratch
+    f32* cand_priorities;     // [max_entities], server-only priority sort scratch
 
     NET_REPL_STATS stats;
 };
@@ -1059,10 +1095,13 @@ NET_REPL_CONTEXT* net_repl_create(const NET_REPL_CONFIG* config) {
         ctx->ring_gen = (u32*)nr_alloc(&alloc, sizeof(u32) * ring_slots, 8U);
         ctx->ring_present = (u64*)nr_alloc(&alloc, sizeof(u64) * ring_slots, 8U);
         ctx->ring_data = (u8*)nr_alloc(&alloc, ring_bytes, 16U);
+        ctx->cand_indices = (u32*)nr_alloc(&alloc, sizeof(u32) * max_entities, 8U);
+        ctx->cand_priorities = (f32*)nr_alloc(&alloc, sizeof(f32) * max_entities, 8U);
 
         if (!ctx->clients || !ctx->client_entities || !ctx->pending_pkts ||
             !ctx->pending_ent_indices || !ctx->pending_ent_gens ||
-            !ctx->ring_ticks || !ctx->ring_gen || !ctx->ring_present || !ctx->ring_data) {
+            !ctx->ring_ticks || !ctx->ring_gen || !ctx->ring_present || !ctx->ring_data ||
+            !ctx->cand_indices || !ctx->cand_priorities) {
             net_repl_destroy(ctx);
             return 0;
         }
@@ -1089,6 +1128,8 @@ void net_repl_destroy(NET_REPL_CONTEXT* ctx) {
     u64 ring_slots = (u64)history_len * (u64)max_entities;
     u64 ring_bytes = ring_slots * (u64)max_state_bytes;
 
+    nr_free(&alloc, ctx->cand_priorities, sizeof(f32) * max_entities);
+    nr_free(&alloc, ctx->cand_indices, sizeof(u32) * max_entities);
     nr_free(&alloc, ctx->ring_data, ring_bytes);
     nr_free(&alloc, ctx->ring_present, sizeof(u64) * ring_slots);
     nr_free(&alloc, ctx->ring_gen, sizeof(u32) * ring_slots);
@@ -1358,6 +1399,36 @@ u32 net_repl_max_clients(const NET_REPL_CONTEXT* ctx) {
     return ctx ? ctx->max_clients : 0;
 }
 
+u32 net_repl_max_entities(const NET_REPL_CONTEXT* ctx) {
+    return ctx ? ctx->max_entities : 0;
+}
+
+NET_ID net_repl_slot_net_id(const NET_REPL_CONTEXT* ctx, u32 slot_index) {
+    if (!ctx || slot_index >= ctx->max_entities) return NET_ID_INVALID;
+    const NET_REPL_SLOT* s = &ctx->slots[slot_index];
+    if (!s->active) return NET_ID_INVALID;
+    return (NET_ID){slot_index, s->generation};
+}
+
+u32 net_repl_current_tick(const NET_REPL_CONTEXT* ctx) {
+    return ctx ? ctx->current_tick : 0U;
+}
+
+u32 net_repl_slot_last_dirty_tick(const NET_REPL_CONTEXT* ctx, u32 slot_index) {
+    if (!ctx || slot_index >= ctx->max_entities) return 0U;
+    const NET_REPL_SLOT* s = &ctx->slots[slot_index];
+    return s->active ? s->last_dirty_tick : 0U;
+}
+
+void net_repl_set_interest(NET_REPL_CONTEXT* ctx, NET_INTEREST_CONTEXT* interest) {
+    if (!ctx || !ctx->is_server) return;
+    ctx->interest = interest;
+}
+
+NET_INTEREST_CONTEXT* net_repl_get_interest(const NET_REPL_CONTEXT* ctx) {
+    return ctx ? ctx->interest : 0;
+}
+
 // ---------------------------------------------------------------------------
 // Connection lifecycle
 // ---------------------------------------------------------------------------
@@ -1412,6 +1483,9 @@ void net_repl_on_peer_disconnected(NET_REPL_CONTEXT* ctx, YNET_PEER_HANDLE peer)
     }
     u32 slot = 0;
     if (!net_repl_client_slot(ctx, peer, &slot)) return;
+    if (ctx->interest) {
+        net_interest_on_peer_disconnected(ctx->interest, peer);
+    }
     ctx->clients[slot].connected = false;
     ctx->clients[slot].peer = YNET_PEER_HANDLE_INVALID;
     memset(&ctx->client_entities[(u64)slot * ctx->max_entities], 0,
@@ -1606,6 +1680,131 @@ static void nr_capture_world_snapshot(NET_REPL_CONTEXT* ctx, u32 cur_ring_slot, 
     }
 }
 
+static b8 nr_cand_greater(const u32* indices, const f32* prios, u32 a, u32 b) {
+    if (prios[a] != prios[b]) return prios[a] > prios[b];
+    return indices[a] < indices[b];  // Deterministic tie-break by slot index.
+}
+
+static void nr_sort_candidates(u32* indices, f32* prios, u32 count) {
+    // In-place shellsort: zero heap allocations, deterministic order, fast for game snapshot counts.
+    for (u32 gap = count / 2U; gap > 0U; gap /= 2U) {
+        for (u32 i = gap; i < count; ++i) {
+            u32 ti = indices[i];
+            f32 tp = prios[i];
+            u32 j = i;
+            while (j >= gap) {
+                u32 pi = indices[j - gap];
+                f32 pp = prios[j - gap];
+                if (pp > tp || (pp == tp && pi < ti)) break;
+                indices[j] = pi;
+                prios[j] = pp;
+                j -= gap;
+            }
+            indices[j] = ti;
+            prios[j] = tp;
+        }
+    }
+    (void)nr_cand_greater;
+}
+
+static b8 nr_pack_entity_delta(
+    NET_REPL_CONTEXT* ctx,
+    u32 client_idx,
+    u32 cur_ring_slot,
+    u32 e,
+    u32 avail,
+    u32* io_tx_len,
+    u16* io_packed_count,
+    u32* pent_idx,
+    u32* pent_gen,
+    b8* out_did_not_fit) {
+    const NET_REPL_SLOT* s = &ctx->slots[e];
+    NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)client_idx * ctx->max_entities + e];
+    if (out_did_not_fit) *out_did_not_fit = false;
+
+    u64 cur_ridx = (u64)cur_ring_slot * ctx->max_entities + e;
+    u64 cur_present = ctx->ring_present[cur_ridx];
+    const u8* cur_data = nr_ring_entity_cptr(ctx, cur_ring_slot, e);
+
+    u32 base_tick = ce->acked_tick;
+    u32 base_slot = base_tick % ctx->history_len;
+    u64 base_ridx = (u64)base_slot * ctx->max_entities + e;
+    b8 has_valid_base = (ce->acked_gen == s->generation) &&
+                        (base_tick != 0U) &&
+                        ((ctx->current_tick - base_tick) < ctx->history_len) &&
+                        (ctx->ring_ticks[base_slot] == base_tick) &&
+                        (ctx->ring_gen[base_ridx] == s->generation);
+
+    u64 base_present = has_valid_base ? ctx->ring_present[base_ridx] : 0ULL;
+    const u8* base_data = has_valid_base ? nr_ring_entity_cptr(ctx, base_slot, e) : 0;
+
+    b8 comp_mask_changed = (!has_valid_base) || (cur_present != base_present);
+    u64 dirty_comp_mask = 0ULL;
+    u64 field_masks[NET_REPL_MAX_COMPONENTS] = {0};
+
+    for (u32 c = 0; c < ctx->comp_count; ++c) {
+        if ((cur_present & (1ULL << c)) == 0) continue;
+        const NET_REPL_COMP_INFO* ci = &ctx->comps[c];
+        const u8* cur_comp = cur_data + ci->state_offset;
+        const u8* cmp_base = 0;
+        if (has_valid_base && (base_present & (1ULL << c)) != 0) {
+            cmp_base = base_data + ci->state_offset;
+        } else {
+            const COMPONENT_DESC* desc = yworld_component_desc(ctx->world, ci->comp_id);
+            if (!desc || !desc->properties || !desc->properties->default_value) continue;
+            cmp_base = (const u8*)desc->properties->default_value;
+        }
+        u64 fmask = nr_compute_field_dirty_mask(ctx, c, cur_comp, cmp_base);
+        // When a component is newly added or baseline expired, include it so client stays synced.
+        if (fmask != 0ULL || !has_valid_base || (base_present & (1ULL << c)) == 0) {
+            dirty_comp_mask |= (1ULL << c);
+            field_masks[c] = fmask;
+        }
+    }
+
+    if (!comp_mask_changed && dirty_comp_mask == 0ULL) return false;
+
+    // Encode this entity into entity_tmp_buf to guarantee strict MTU budgeting with zero partial writes.
+    YBITSTREAM ebs;
+    if (avail == 0 || !ybitstream_writer_init(&ebs, ctx->entity_tmp_buf, ctx->max_snapshot_bytes)) {
+        if (out_did_not_fit) *out_did_not_fit = true;
+        return false;
+    }
+    b8 enc_ok = ybitstream_write_varuint32(&ebs, e) &&
+                ybitstream_write_varuint32(&ebs, s->generation) &&
+                ybitstream_write_bool(&ebs, comp_mask_changed);
+    if (enc_ok && comp_mask_changed && ctx->comp_count > 0) {
+        enc_ok = ybitstream_write_dirty_mask(&ebs, cur_present, ctx->comp_count);
+    }
+    if (enc_ok && ctx->comp_count > 0) {
+        enc_ok = ybitstream_write_dirty_mask(&ebs, dirty_comp_mask, ctx->comp_count);
+    }
+    if (enc_ok) {
+        for (u32 c = 0; c < ctx->comp_count; ++c) {
+            if ((dirty_comp_mask & (1ULL << c)) == 0) continue;
+            const NET_REPL_COMP_INFO* ci = &ctx->comps[c];
+            if (!nr_write_component_delta(ctx, &ebs, c, cur_data + ci->state_offset, field_masks[c])) {
+                enc_ok = false;
+                break;
+            }
+        }
+    }
+    if (!enc_ok || ybitstream_has_error(&ebs)) return false;
+
+    u32 ent_bytes = ybitstream_bytes_used(&ebs);
+    if (ent_bytes > avail) {
+        if (out_did_not_fit) *out_did_not_fit = true;
+        return false;
+    }
+
+    memcpy(ctx->tx_buf + *io_tx_len, ctx->entity_tmp_buf, ent_bytes);
+    *io_tx_len += ent_bytes;
+    pent_idx[*io_packed_count] = e;
+    pent_gen[*io_packed_count] = s->generation;
+    (*io_packed_count)++;
+    return true;
+}
+
 static void nr_send_client_snapshot(NET_REPL_CONTEXT* ctx, u32 client_idx, u32 cur_ring_slot, f64 now_s) {
     NET_REPL_CLIENT* client = &ctx->clients[client_idx];
     u32 max_bytes = ctx->max_snapshot_bytes;
@@ -1622,127 +1821,93 @@ static void nr_send_client_snapshot(NET_REPL_CONTEXT* ctx, u32 client_idx, u32 c
     u32* pent_idx = &ctx->pending_ent_indices[pent_base];
     u32* pent_gen = &ctx->pending_ent_gens[pent_base];
 
-    u32 start = client->rr_cursor % ctx->max_entities;
-    u32 next_cursor = start;
-    b8 deferred = false;
+    NET_INTEREST_CONTEXT* interest = ctx->interest;
+    f32 prio_threshold = interest ? net_interest_send_threshold(interest) : 0.0f;
 
-    for (u32 step = 0; step < ctx->max_entities; ++step) {
-        u32 e = (start + step) % ctx->max_entities;
-        if (packed_count >= ctx->max_entities_per_snapshot) {
-            next_cursor = e;
-            deferred = true;
-            break;
-        }
-        const NET_REPL_SLOT* s = &ctx->slots[e];
-        NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)client_idx * ctx->max_entities + e];
-        if (!s->active || ce->spawned_gen != s->generation) continue;
-        // Wait until the client has ACKed this entity's reliable SPAWN before sending deltas.
-        if (nr_seq_newer(ce->spawn_seq, client->acked_spawn_seq)) continue;
-        // Idle fast-path: client already has the latest dirty tick for this exact generation.
-        if (ce->acked_gen == s->generation && ce->acked_tick >= s->last_dirty_tick && ce->acked_tick != 0U) continue;
+    if (!interest) {
+        u32 start = client->rr_cursor % ctx->max_entities;
+        u32 next_cursor = start;
+        b8 deferred = false;
 
-        u64 cur_ridx = (u64)cur_ring_slot * ctx->max_entities + e;
-        u64 cur_present = ctx->ring_present[cur_ridx];
-        const u8* cur_data = nr_ring_entity_cptr(ctx, cur_ring_slot, e);
-
-        u32 base_tick = ce->acked_tick;
-        u32 base_slot = base_tick % ctx->history_len;
-        u64 base_ridx = (u64)base_slot * ctx->max_entities + e;
-        b8 has_valid_base = (ce->acked_gen == s->generation) &&
-                            (base_tick != 0U) &&
-                            ((ctx->current_tick - base_tick) < ctx->history_len) &&
-                            (ctx->ring_ticks[base_slot] == base_tick) &&
-                            (ctx->ring_gen[base_ridx] == s->generation);
-
-        u64 base_present = has_valid_base ? ctx->ring_present[base_ridx] : 0ULL;
-        const u8* base_data = has_valid_base ? nr_ring_entity_cptr(ctx, base_slot, e) : 0;
-
-        b8 comp_mask_changed = (!has_valid_base) || (cur_present != base_present);
-        u64 dirty_comp_mask = 0ULL;
-        u64 field_masks[NET_REPL_MAX_COMPONENTS] = {0};
-
-        for (u32 c = 0; c < ctx->comp_count; ++c) {
-            if ((cur_present & (1ULL << c)) == 0) continue;
-            const NET_REPL_COMP_INFO* ci = &ctx->comps[c];
-            const u8* cur_comp = cur_data + ci->state_offset;
-            const u8* cmp_base = 0;
-            if (has_valid_base && (base_present & (1ULL << c)) != 0) {
-                cmp_base = base_data + ci->state_offset;
-            } else {
-                const COMPONENT_DESC* desc = yworld_component_desc(ctx->world, ci->comp_id);
-                if (!desc || !desc->properties || !desc->properties->default_value) continue;
-                cmp_base = (const u8*)desc->properties->default_value;
+        for (u32 step = 0; step < ctx->max_entities; ++step) {
+            u32 e = (start + step) % ctx->max_entities;
+            if (packed_count >= ctx->max_entities_per_snapshot) {
+                next_cursor = e;
+                deferred = true;
+                break;
             }
-            u64 fmask = nr_compute_field_dirty_mask(ctx, c, cur_comp, cmp_base);
-            // When a component is newly added or baseline expired, include it so client stays synced.
-            if (fmask != 0ULL || !has_valid_base || (base_present & (1ULL << c)) == 0) {
-                dirty_comp_mask |= (1ULL << c);
-                field_masks[c] = fmask;
-            }
-        }
+            const NET_REPL_SLOT* s = &ctx->slots[e];
+            NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)client_idx * ctx->max_entities + e];
+            if (!s->active || ce->spawned_gen != s->generation) continue;
+            // Wait until the client has ACKed this entity's reliable SPAWN before sending deltas.
+            if (nr_seq_newer(ce->spawn_seq, client->acked_spawn_seq)) continue;
+            // Idle fast-path: client already has the latest dirty tick for this exact generation.
+            if (ce->acked_gen == s->generation && ce->acked_tick >= s->last_dirty_tick && ce->acked_tick != 0U) continue;
 
-        if (!comp_mask_changed && dirty_comp_mask == 0ULL) continue;
-
-        // Encode this entity into entity_tmp_buf to guarantee strict MTU budgeting with zero partial writes.
-        YBITSTREAM ebs;
-        u32 avail = max_bytes - tx_len;
-        if (avail == 0 || !ybitstream_writer_init(&ebs, ctx->entity_tmp_buf, max_bytes)) {
-            next_cursor = e;
-            deferred = true;
-            break;
-        }
-        b8 enc_ok = ybitstream_write_varuint32(&ebs, e) &&
-                    ybitstream_write_varuint32(&ebs, s->generation) &&
-                    ybitstream_write_bool(&ebs, comp_mask_changed);
-        if (enc_ok && comp_mask_changed && ctx->comp_count > 0) {
-            enc_ok = ybitstream_write_dirty_mask(&ebs, cur_present, ctx->comp_count);
-        }
-        if (enc_ok && ctx->comp_count > 0) {
-            enc_ok = ybitstream_write_dirty_mask(&ebs, dirty_comp_mask, ctx->comp_count);
-        }
-        if (enc_ok) {
-            for (u32 c = 0; c < ctx->comp_count; ++c) {
-                if ((dirty_comp_mask & (1ULL << c)) == 0) continue;
-                const NET_REPL_COMP_INFO* ci = &ctx->comps[c];
-                if (!nr_write_component_delta(ctx, &ebs, c, cur_data + ci->state_offset, field_masks[c])) {
-                    enc_ok = false;
-                    break;
-                }
-            }
-        }
-        if (!enc_ok || ybitstream_has_error(&ebs)) continue;
-
-        u32 ent_bytes = ybitstream_bytes_used(&ebs);
-        if (ent_bytes > avail) {
-            if (packed_count > 0) {
+            b8 did_not_fit = false;
+            nr_pack_entity_delta(
+                ctx, client_idx, cur_ring_slot, e, max_bytes - tx_len,
+                &tx_len, &packed_count, pent_idx, pent_gen, &did_not_fit);
+            if (did_not_fit && packed_count > 0) {
                 next_cursor = e;
                 deferred = true;
                 ctx->stats.budget_deferred_entities++;
                 break;
             }
-            // Single entity exceeds max_snapshot_bytes — skip so we don't emit an oversized packet.
-            continue;
+        }
+        client->rr_cursor = deferred ? next_cursor : 0U;
+    } else {
+        // Interest-managed path: filter by visibility & threshold, sort by descending accumulated priority.
+        u32 cand_count = 0U;
+        for (u32 e = 0; e < ctx->max_entities; ++e) {
+            const NET_REPL_SLOT* s = &ctx->slots[e];
+            NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)client_idx * ctx->max_entities + e];
+            if (!s->active || ce->spawned_gen != s->generation) continue;
+            if (!net_interest_is_visible_slot(interest, client_idx, e)) continue;
+            if (nr_seq_newer(ce->spawn_seq, client->acked_spawn_seq)) continue;
+            if (ce->acked_gen == s->generation && ce->acked_tick >= s->last_dirty_tick && ce->acked_tick != 0U) continue;
+
+            f32 prio = net_interest_get_priority(interest, client_idx, e);
+            if (prio < prio_threshold) {
+                net_interest_note_throttled(interest);
+                continue;
+            }
+            ctx->cand_indices[cand_count] = e;
+            ctx->cand_priorities[cand_count] = prio;
+            cand_count++;
         }
 
-        memcpy(ctx->tx_buf + tx_len, ctx->entity_tmp_buf, ent_bytes);
-        tx_len += ent_bytes;
-        pent_idx[packed_count] = e;
-        pent_gen[packed_count] = s->generation;
-        packed_count++;
-    }
+        if (cand_count > 1U) {
+            nr_sort_candidates(ctx->cand_indices, ctx->cand_priorities, cand_count);
+        }
 
-    if (deferred) {
-        client->rr_cursor = next_cursor;
-    } else {
-        client->rr_cursor = 0U;
+        for (u32 i = 0; i < cand_count; ++i) {
+            u32 e = ctx->cand_indices[i];
+            if (packed_count >= ctx->max_entities_per_snapshot) {
+                ctx->stats.budget_deferred_entities += (cand_count - i);
+                break;
+            }
+            b8 did_not_fit = false;
+            nr_pack_entity_delta(
+                ctx, client_idx, cur_ring_slot, e, max_bytes - tx_len,
+                &tx_len, &packed_count, pent_idx, pent_gen, &did_not_fit);
+            if (did_not_fit) {
+                ctx->stats.budget_deferred_entities++;
+                // Continue so smaller high-priority entities can still fill remaining MTU space.
+            }
+        }
     }
 
     b8 has_unacked_entity = false;
     for (u32 e = 0; e < ctx->max_entities; ++e) {
         const NET_REPL_SLOT* s = &ctx->slots[e];
         const NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)client_idx * ctx->max_entities + e];
-        if (s->active && ce->spawned_gen == s->generation &&
-            (ce->acked_gen != s->generation || ce->acked_tick < s->last_dirty_tick || ce->acked_tick == 0U)) {
+        if (!s->active || ce->spawned_gen != s->generation) continue;
+        if (interest && (!net_interest_is_visible_slot(interest, client_idx, e) ||
+                         net_interest_get_priority(interest, client_idx, e) < prio_threshold)) {
+            continue;
+        }
+        if (ce->acked_gen != s->generation || ce->acked_tick < s->last_dirty_tick || ce->acked_tick == 0U) {
             has_unacked_entity = true;
             break;
         }
@@ -1766,6 +1931,11 @@ static void nr_send_client_snapshot(NET_REPL_CONTEXT* ctx, u32 client_idx, u32 c
         pkt->server_tick = ctx->current_tick;
         pkt->entity_count = packed_count;
         pkt->valid = true;
+        if (interest) {
+            for (u16 i = 0; i < packed_count; ++i) {
+                net_interest_on_entity_sent(interest, client_idx, pent_idx[i]);
+            }
+        }
         ctx->stats.snapshots_sent++;
         ctx->stats.snapshot_bytes_sent += tx_len;
         ctx->stats.entity_deltas_sent += packed_count;
@@ -1791,6 +1961,11 @@ void net_repl_server_tick(NET_REPL_CONTEXT* ctx, f64 now_s) {
     u32 prev_slot = prev_tick % ctx->history_len;
     nr_capture_world_snapshot(ctx, cur_slot, prev_slot, prev_tick != 0U);
 
+    // 2b. Evaluate spatial/relevance interest sets if attached.
+    if (ctx->interest) {
+        net_interest_evaluate(ctx->interest, now_s);
+    }
+
     // 3. Drive schema, despawn, spawn, and delta snapshots per connected client.
     for (u32 c = 0; c < ctx->max_clients; ++c) {
         NET_REPL_CLIENT* client = &ctx->clients[c];
@@ -1799,17 +1974,21 @@ void net_repl_server_tick(NET_REPL_CONTEXT* ctx, f64 now_s) {
             if (!nr_send_schema(ctx, client, now_s)) continue;
             client->schema_sent = true;
         }
-        // Despawns before spawns so slot reuse never collides on the client.
+        // Despawns before spawns so slot reuse (or visibility exit/re-entry) never collides on the client.
         for (u32 e = 0; e < ctx->max_entities; ++e) {
             NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)c * ctx->max_entities + e];
-            if (ce->spawned_gen != 0U && (!ctx->slots[e].active || ctx->slots[e].generation != ce->spawned_gen)) {
+            if (ce->spawned_gen != 0U &&
+                (!ctx->slots[e].active ||
+                 ctx->slots[e].generation != ce->spawned_gen ||
+                 (ctx->interest && !net_interest_is_visible_slot(ctx->interest, c, e)))) {
                 nr_send_despawn(ctx, c, e, ce->spawned_gen, now_s);
             }
         }
         for (u32 e = 0; e < ctx->max_entities; ++e) {
             const NET_REPL_SLOT* s = &ctx->slots[e];
             NET_REPL_CLIENT_ENTITY* ce = &ctx->client_entities[(u64)c * ctx->max_entities + e];
-            if (s->active && ce->spawned_gen != s->generation) {
+            if (s->active && ce->spawned_gen != s->generation &&
+                (!ctx->interest || net_interest_is_visible_slot(ctx->interest, c, e))) {
                 nr_send_spawn(ctx, c, e, cur_slot, now_s);
             }
         }

@@ -205,3 +205,54 @@ Added WebRTC DataChannel support behind the existing `NET_TRANSPORT` vtable (`yn
 | `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
 | `zig build -Dtarget=wasm32-emscripten` (`app.js` 574 KB w/ `web/net_webrtc.js`, `app.wasm` 35 MB) & `-Dnet=false` (`0` `netWebRtc` refs) | Passed (exit 0) |
 | `zig build memory-library` | Passed (exit 0) |
+
+---
+
+### Step 5 — Headless Dedicated Server & `YWORLD` State Replication
+
+Added Layer 3 server-authoritative `YWORLD` state replication (`net_replication`), typed reliable/unreliable entity RPCs (`net_rpc`), generational `NET_ID` mapping with zero globals (multi-world safe), `YPROP_NETWORK` delta bitstreams with canonicalized quantization, and a portable headless dedicated server target/sample (`samples/headless_server/main.c`, `zig build headless-server -Dui=none`).
+
+- **State replication & generational `NET_ID` ([net_replication.h](../engine/src/net/net_replication.h), [net_replication.c](../engine/src/net/net_replication.c)):**
+  - Verified existing `YPROP_NETWORK = 0x4` and `YPROP_ALL` flags in [yreflect.h](../engine/src/core/yreflect.h) (no changes required to `yreflect.{h,c}`).
+  - Zero global state: all tables, rings, and scratch buffers live inside `NET_REPL_CONTEXT` (one per `YWORLD`), pre-allocated once at `net_repl_create` via `allocator_allocate` / `allocator_free` (`MEMORY_TAG_NET` default) with zero steady-state per-tick heap allocations.
+  - Generational `NET_ID` (`index` + `generation`, invalid sentinel, retired at `0xFFFFFFFFU`) mapped bidirectionally to `ENTITY_HANDLE` via a pre-allocated slot table + freelist and an open-addressing reverse hash map with backward-shift deletion.
+  - Shared `yreflect` ↔ `ybitstream` codec (`net_reflect_{write,read}_{property,struct}`) covering `BOOL`, `I32`/`U32` (varints), `I64`/`U64`, `F32`/`F64`, `VEC2`/`VEC3`/`VEC4`/`COLOR`, `QUAT`, `STRING` (strict length bounds + NUL padding), `YNAME`, `ASSET_ID`, `ENTITY_HANDLE` (`ENTITY_HANDLE` ↔ `NET_ID` translation), `ENUM`/`FLAGS`, nested `STRUCT` (depth cap 8), `ARRAY`, and `YLIST` (strict capacity validation).
+  - Non-`YPROP_NETWORK` fields stay strictly server-side (and `nr_handle_spawn` updates only `YPROP_NETWORK` fields in-place when a client recipe callback pre-attaches a component).
+  - Wire protocol (`0x10..0x14`): reliable `SCHEMA` (name-hash mapping supporting differing component registration orders between worlds/clients), reliable `SPAWN` (`ASSET_ID` recipe + initial `YPROP_NETWORK` delta vs defaults + local ownership flag), reliable `DESPAWN` (sent before slot reuse spawns), `SNAPSHOT` (1-bit field dirty masks, byte-aligned per-entity MTU-budgeted packing with round-robin fairness, server-tick monotonicity, atomic decode-before-mutate), and `SNAPSHOT_ACK` (32-bit ACK bitmask + monotonic `last_spawn_seq`).
+  - Quantization (`NET_PROP_QUANT`: bounded float/vec3, smallest-three quaternion defaulting to 10 bits / 32 bits total, octahedral unit vec3) canonicalized by round-tripping through `ybitstream` when capturing into the server snapshot ring so server baselines match decoded client bits identically.
+  - Idle-entity dirty-tick tracking (`last_dirty_tick`) yields 0 snapshot bytes/tick once converged, even past the snapshot history window.
+- **Typed Reliable/Unreliable RPCs ([net_rpc.h](../engine/src/net/net_rpc.h), [net_rpc.c](../engine/src/net/net_rpc.c)):**
+  - Zero-global `NET_RPC_CONTEXT` bound to a `NET_REPL_CONTEXT`, supporting typed reflected-struct (`YSTRUCT_DESC`) and raw bounded-byte RPCs across `NET_RPC_RELIABLE_ORDERED`, `NET_RPC_RELIABLE_UNORDERED`, and `NET_RPC_UNRELIABLE` channels (wire tag `0x20`).
+  - Security invariants enforced on receipt before invoking handlers: strict bounds & trailing-byte checks, unknown-RPC & direction checks, global + per-RPC token-bucket client rate limits (with automatic reset when a peer handle slot is reused), generational `NET_ID` liveness checks (rejecting destroyed or mismatched-generation IDs), and fail-closed server-side ownership enforcement (`NET_RPC_AUTH_OWNER_ONLY` default; explicit `NET_RPC_AUTH_ANY_CONNECTED` opt-in).
+- **Headless Dedicated Server sample ([samples/headless_server/main.c](../samples/headless_server/main.c)):**
+  - Portable C sample (`zig build headless-server -Dui=none`, `run-headless-server`) running multiple independent `YWORLD` rooms (`--worlds=<N>`, `--port=<u16>`, `--tick-rate=<Hz>`, `--max-ticks=<N>`) with `render_scene_create(false)` (`attach_gpu = false`, zero GPU/windowing) over `ynet` + `net_transport_udp`.
+  - Includes `--self-test` verifying live loopback UDP handshake, recipe spawn, delta snapshot replication, C2S owner-only RPC, S2C broadcast RPC, non-`YPROP_NETWORK` isolation, and zero `MEMORY_TAG_NET` leaks under `ymemory_checkpoint_end`.
+- **Opt-out & symbol checks ([build.zig](../build.zig)):**
+  - Clean `YNET_DISABLED` stubs for `net_replication` and `net_rpc`, exercised in [net_tests.c](../test/src/net/net_tests.c).
+  - Extended ELF symbol checks on `libengine` (`-Dnet=false`) and `net_test_disabled` with `+net_repl_is_available` and `+net_rpc_is_available`.
+  - Wired `net_replication_tests.c`, `net_rpc_tests.c`, `yworld.c`, `yecs.c`, `yreflect.c`, `yname.c`, and `uuid.c` into both `addNetProgram` and `net_tsan_srcs`, and initialized `yname_system_init()` / `yname_system_shutdown()` in [test/net/main.c](../test/net/main.c).
+- **Bugs caught & fixed during Step 5:**
+  - Fixed empty-probe ping-pong loop in `net_replication.c` caught by the 10%-loss 60 ms-RTT convergence test: previously the server emitted a new 11-byte empty probe whenever `last_sent_snapshot_seq > last_acked_snapshot_seq` and `now - last_tx >= 50 ms`, which kept re-probing in flight when RTT exceeded 50 ms; fixed to probe only when a spawn or entity update is actually unacked (`next_spawn_seq > acked_spawn_seq` or any active entity has `acked_tick < last_dirty_tick`), restoring exact 0 B/tick idle steady-state traffic.
+  - Updated `nr_handle_spawn` to preserve client-local non-`YPROP_NETWORK` fields when `on_recipe_spawn` pre-attaches a component.
+  - Fixed test pump helpers in `net_replication_tests.c` and `net_rpc_tests.c` to collect all peers connecting on the same tick and drain final in-flight packets before `memory_system_lock(false)`.
+- **Tests added ([net_replication_tests.c](../test/src/net/net_replication_tests.c), [net_rpc_tests.c](../test/src/net/net_rpc_tests.c), [net_tests.c](../test/src/net/net_tests.c)):**
+  - Generational `NET_ID` mapping, slot reuse generation bump, and full `yreflect` bitstream round-trip (all property types, `ENTITY_HANDLE` ↔ `NET_ID`, `YPROP_NETWORK` filtering).
+  - Two clients + headless server over `net_transport_sim` under **10% simulated packet loss & 30 ms latency** (with reversed component registration order on client 2, mid-run despawn + slot-reusing respawns, quantized positions & quats): verified delta compression well below 25% of full-struct equivalent bandwidth, 0 B/tick idle traffic once converged, bit-exact client 1 == client 2 state, exact server match within quantization bounds, and zero `server_secret` leakage.
+  - Zero steady-state allocations under `memory_system_lock(true)` and zero `NET`/`ENTITY` leaks under `YMEMORY_DEBUG=1`.
+  - Tight 160 B MTU budget round-robin deferral + convergence across 24 dirty entities, plus malformed/truncated/stale packet, oversized `STRING`, and oversized `YLIST` rejection.
+  - Multi-world isolation (two independent `YWORLD` servers/clients in one process with reversed component orders).
+  - Typed C2S/S2C/broadcast (with `exclude_peer`)/raw RPCs across all 3 reliability modes, plus stale `NET_ID`, unauthorized ownership, global/per-RPC token-bucket rate limit (with refill check), unknown RPC, wrong direction, and malformed payload rejection.
+
+**Verified (2026-12-29):**
+
+| Suite / Build | Result |
+|---|---|
+| `zig build test-net` (ReleaseSafe, Debug `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × Release/Debug, `-DYNET_DISABLED` + ELF symbol checks) | **49/49, 49/49, 48/48, 48/48, 1/1** (`19/19` steps; 0 `NET`/`ENTITY` leaks) |
+| `zig build headless-server -Dui=none` + `--self-test --worlds=2 --port=0` + `--max-ticks=30 --worlds=2 --port=0` | Passed (`8/8` steps; live UDP loopback self-test passed across 2 rooms) |
+| `zig build test-tsan` (all 9 suites incl. incremental `net_test_tsan` on final `net_replication.c`) | Passed (`289/289` steps, 0 warnings, 0 data races) |
+| `zig build test -Dui=ywmaa,imgui` (full suite incl. 4 unit parts & UI/editor pictures) | Passed (**809 passed, 0 failed, 1 skipped** across `220 + 184 + 250 + 155`, `268/268` steps) |
+| `zig build -Dnet=false` + `YTEST_ONLY='Net:' zig build test-unit -Dnet=false` + `zig build test-net -Dnet=false -Daccessibility=false` | Passed (`28/28`, `29/29` w/ `1 passed`, `19/19` w/ ELF checks clean) |
+| `zig build -Dtarget=x86_64-windows` & `headless-server -Dtarget=x86_64-windows -Dui=none` | Passed (exit 0; `8/8` steps on `headless-server`) |
+| `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
+| `zig build -Dtarget=wasm32-emscripten` (`app.js` 554 KB, `app.wasm` 35 MB) & `-Dnet=false` | Passed (`14/14` steps each; 0 `net_repl_is_available` refs) |
+| `zig build memory-library` | Passed (`3/3` steps) |

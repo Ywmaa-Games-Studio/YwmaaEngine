@@ -916,6 +916,36 @@ pub fn build(b: *std.Build) !void {
             if (physics_plugin) |plugin| b.installArtifact(plugin);
             if (webrtc_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
+            // Headless dedicated server sample (`zig build headless-server -Dui=none`).
+            {
+                const headless_step = b.step("headless-server", "Build the headless dedicated server sample (works with -Dui=none)");
+                if (net_enabled) {
+                    const headless = b.addExecutable(.{
+                        .name = "headless_server",
+                        .root_module = b.createModule(.{
+                            .target = target,
+                            .optimize = optimize,
+                            .link_libc = true,
+                        }),
+                    });
+                    headless.root_module.addIncludePath(wf.getDirectory());
+                    headless.root_module.addIncludePath(b.path("engine/src"));
+                    headless.root_module.addCSourceFile(.{ .file = b.path("samples/headless_server/main.c"), .flags = testbed_flags.items });
+                    headless.root_module.linkLibrary(libengine);
+                    headless.root_module.addRPathSpecial("$ORIGIN/../lib");
+                    headless.root_module.addRPathSpecial("$ORIGIN");
+                    const install_headless = b.addInstallArtifact(headless, .{});
+                    headless_step.dependOn(&install_headless.step);
+
+                    const run_headless = b.addRunArtifact(headless);
+                    run_headless.step.dependOn(&install_headless.step);
+                    run_headless.addPassthruArgs();
+                    run_headless.has_side_effects = true;
+                    b.step("run-headless-server", "Run the headless dedicated server sample").dependOn(&run_headless.step);
+                } else {
+                    headless_step.dependOn(&b.addFail("headless-server requires -Dnet=true").step);
+                }
+            }
             // docs/scripting/reference, from the headers and the components: engine/tools/docs_tool.c.
             if (docs_tool) |tool| {
                 const run_docs = b.addRunArtifact(tool);
@@ -1417,9 +1447,9 @@ pub fn build(b: *std.Build) !void {
             test_step,
             libengine,
             if (accesskit_file != null)
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" }
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" }
             else
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" },
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" },
         );
         // With default -Dnet=true -Dwebrtc=false, no native WebRTC/libdatachannel symbols are compiled into the engine.
         if (net_enabled and !webrtc_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -2239,7 +2269,7 @@ fn addNetTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: st
     const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true, null, null);
     net_step.dependOn(&b.addRunArtifact(disabled).step);
     if (target.result.ofmt == .elf) {
-        addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" });
+        addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "+net_repl_is_available", "+net_rpc_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" });
         if (webrtc_plugin == null) {
             addSymbolCheck(b, net_step, net_test_rs, &.{ "+net_transport_webrtc_is_available", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create", "-_ZN3rtc" });
         }
@@ -2277,6 +2307,8 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/net/net_http_tests.c",
         "test/src/net/net_ws_tests.c",
         "test/src/net/net_webrtc_tests.c",
+        "test/src/net/net_replication_tests.c",
+        "test/src/net/net_rpc_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
@@ -2287,10 +2319,17 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "engine/src/net/net_tls.c",
         "engine/src/net/net_http.c",
         "engine/src/net/net_ws.c",
+        "engine/src/net/net_replication.c",
+        "engine/src/net/net_rpc.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",
         "engine/src/net/ynet.c",
+        "engine/src/scene/yworld.c",
+        "engine/src/scene/yecs.c",
+        "engine/src/core/yreflect.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/uuid.c",
         "engine/src/systems/job_system.c",
         "engine/src/platform/cpu_topology.c",
         "engine/src/core/thread_profiler.c",
@@ -3232,6 +3271,8 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "test/src/net/net_http_tests.c",
         "test/src/net/net_ws_tests.c",
         "test/src/net/net_webrtc_tests.c",
+        "test/src/net/net_replication_tests.c",
+        "test/src/net/net_rpc_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
@@ -3242,10 +3283,17 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/net/net_tls.c",
         "engine/src/net/net_http.c",
         "engine/src/net/net_ws.c",
+        "engine/src/net/net_replication.c",
+        "engine/src/net/net_rpc.c",
         "engine/src/net/ybitstream.c",
         "engine/src/net/ynet_crypto.c",
         "engine/src/net/ynet_channels.c",
         "engine/src/net/ynet.c",
+        "engine/src/scene/yworld.c",
+        "engine/src/scene/yecs.c",
+        "engine/src/core/yreflect.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/uuid.c",
         "engine/src/systems/job_system.c",
         "engine/src/platform/cpu_topology.c",
         "engine/src/core/thread_profiler.c",

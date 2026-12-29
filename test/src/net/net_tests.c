@@ -4,6 +4,8 @@
 #include "../test_manager.h"
 
 #include <net/net_http.h>
+#include <net/net_replication.h>
+#include <net/net_rpc.h>
 #include <net/net_socket.h>
 #include <net/net_tls.h>
 #include <net/net_transport.h>
@@ -164,6 +166,42 @@ static u8 should_stub_all_networking_when_disabled(void) {
     net_webrtc_signal_relay_poll(0);
     expect_should_be(0U, net_webrtc_signal_relay_client_count(0));
     net_webrtc_signal_relay_destroy(0);
+
+    // Step 5: net_replication & net_rpc stubs.
+    expect_to_be_false(net_repl_is_available());
+    expect_to_be_true(net_repl_create(0) == 0);
+    expect_to_be_false(net_repl_register_component(0, 1));
+    expect_should_be(0U, net_repl_register_all_components(0));
+    expect_to_be_false(net_repl_set_field_quantization(0, 1, "pos", 0));
+    expect_to_be_false(net_id_is_valid(net_repl_spawn(0, ENTITY_HANDLE_INVALID, ASSET_ID_NONE, YNET_PEER_HANDLE_INVALID)));
+    expect_to_be_false(net_repl_despawn(0, NET_ID_INVALID));
+    expect_to_be_false(net_repl_set_owner(0, NET_ID_INVALID, YNET_PEER_HANDLE_INVALID));
+    expect_to_be_false(entity_handle_is_valid(net_repl_resolve(0, NET_ID_INVALID)));
+    expect_to_be_false(net_id_is_valid(net_repl_find_net_id(0, ENTITY_HANDLE_INVALID)));
+    expect_to_be_false(net_repl_is_owned_by(0, NET_ID_INVALID, YNET_PEER_HANDLE_INVALID));
+    expect_to_be_false(net_repl_on_peer_connected(0, YNET_PEER_HANDLE_INVALID, 0.0));
+    net_repl_on_peer_disconnected(0, YNET_PEER_HANDLE_INVALID);
+    expect_to_be_false(net_repl_handle_message(0, YNET_PEER_HANDLE_INVALID, 0, rx, 1, 0.0));
+    net_repl_server_tick(0, 0.0);
+    net_repl_client_tick(0, 0.0);
+    NET_REPL_STATS rstats = {0};
+    net_repl_stats(0, &rstats);
+    expect_to_be_false(net_reflect_write_property(&bs, 0, 0, 0, 0));
+    expect_to_be_false(net_reflect_read_property(&bs, 0, 0, 0, 0));
+    expect_to_be_false(net_reflect_write_struct(&bs, 0, 0, true, 0));
+    expect_to_be_false(net_reflect_read_struct(&bs, 0, 0, true, 0));
+    net_repl_destroy(0);
+
+    expect_to_be_false(net_rpc_is_available());
+    expect_to_be_true(net_rpc_create(0) == 0);
+    expect_to_be_false(net_rpc_register(0, 0));
+    expect_should_be(NET_RPC_ERR_UNSUPPORTED, net_rpc_call(0, YNET_PEER_HANDLE_INVALID, NET_ID_INVALID, 1, 0, 0, 0.0));
+    expect_should_be(0U, net_rpc_broadcast(0, NET_ID_INVALID, 1, 0, 0, YNET_PEER_HANDLE_INVALID, 0.0));
+    expect_to_be_false(net_rpc_handle_message(0, YNET_PEER_HANDLE_INVALID, 0, rx, 1, 0.0));
+    net_rpc_on_peer_disconnected(0, YNET_PEER_HANDLE_INVALID);
+    NET_RPC_STATS rpc_stats = {0};
+    net_rpc_stats(0, &rpc_stats);
+    net_rpc_destroy(0);
     return true;
 }
 
@@ -182,6 +220,8 @@ void net_tls_register_tests(void);
 void net_http_register_tests(void);
 void net_ws_register_tests(void);
 void net_webrtc_register_tests(void);
+void net_replication_register_tests(void);
+void net_rpc_register_tests(void);
 
 void net_register_tests(void) {
     ybitstream_register_tests();
@@ -193,6 +233,8 @@ void net_register_tests(void) {
     net_http_register_tests();
     net_ws_register_tests();
     net_webrtc_register_tests();
+    net_replication_register_tests();
+    net_rpc_register_tests();
 }
 
 #endif

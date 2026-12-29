@@ -151,3 +151,57 @@ Added non-blocking TCP sockets, DNS resolution, proven TLS 1.2/1.3 via **mbedTLS
 | `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
 | `zig build -Dtarget=wasm32-emscripten` (`libengine.a` + full `emcc` link with `web/net_http.js` & `web/net_ws.js`) & `-Dnet=false` | Passed (exit 0; `app.js` 564 KB, `app.wasm` 35 MB) |
 | `zig build memory-library` | Passed (exit 0) |
+
+---
+
+### Step 4 — WebRTC DataChannel Transport (`net_transport_webrtc`), Browser JS Bridge, Optional `-Dwebrtc=true` Plugin, & Signaling Helper
+
+Added WebRTC DataChannel support behind the existing `NET_TRANSPORT` vtable (`ynet` runs unmodified on top of it), a `SharedArrayBuffer`-safe browser `RTCPeerConnection` bridge, an optional `-Dwebrtc=true` native `libdatachannel` plugin (completely excluded from default builds), and a minimal vendor-agnostic JSON signaling helper + `net_ws` client + in-process localhost relay.
+
+- **Pure-C plugin interface & transport ([net_webrtc_plugin.h](../engine/src/net/net_webrtc_plugin.h), [net_transport_webrtc.h](../engine/src/net/net_transport_webrtc.h), [net_transport_webrtc.c](../engine/src/net/net_transport_webrtc.c)):**
+  - Zero third-party or OS headers leaked into public headers; clean stubs under `YNET_DISABLED` / `YPLATFORM_NONE`.
+  - Implements `NET_TRANSPORT` (`.name = "webrtc"`) with generational `NET_PEER_ID` handles, pre-allocated RX ring, bounded signaling event queue, unreliable/unordered (UDP-like: `ordered = false, max_retransmits = 0`) and reliable (`reliable = true`) channel configs (rejecting conflicting `max_retransmits` + `max_packet_lifetime_ms`), and strict pure-C ICE/STUN/TURN validation (`stun:`, `stuns:`, `turn:`, `turns:`, IPv4/hostname/`[IPv6]`, port bounds, `?transport=udp|tcp`, CR/LF & control char rejection).
+  - Thread-safe `YMUTEX` protection for callback threads with deadlock-free teardown (`peer_destroy` and `peer_send` always invoked outside `t->mutex`). All engine-side allocations routed through `ALLOCATOR` / `MEMORY_TAG_NET`.
+- **Browser JS bridge ([web/net_webrtc.js](../web/net_webrtc.js)):**
+  - Wraps `RTCPeerConnection` + `RTCDataChannel` (`binaryType = 'arraybuffer'`), re-reading `HEAPU8`/`HEAPU32` on every call (`ALLOW_MEMORY_GROWTH=1`) and copying via `HEAPU8.slice()` (`USE_PTHREADS=1` / `SharedArrayBuffer`).
+  - Wired via `--pre-js web/net_webrtc.js` in [build.zig](../build.zig) strictly when `net_enabled` is true (verified `0` `netWebRtc` references in `app.js` under `-Dnet=false`).
+- **Optional native plugin (`-Dwebrtc=true`, default `false`, [net_webrtc/](../net_webrtc/README.md)):**
+  - Vendored minimal third-party sources isolated under `net_webrtc/thirdparty/` (never touched when `-Dwebrtc=false`):
+    - `libdatachannel v0.25.0` (MPL-2.0, SHA-256 `319a49bce81255bbac4ee28d1e3a8e12b1466030705319de4a4ed566541dc34a`)
+    - `libjuice` commit `9924b454794e00237192c799b7d07d9c7b00af2e` (MPL-2.0, SHA-256 `fae77ffe265e7d0634d70b19fe4d1b19de7268a2f89b48691a49768095f00338`, `JUICE_ENABLE_LOCALHOST_ADDRESS=1`)
+    - `usrsctp` commit `6a768c4618ca2442cfda21064075f84ff94c1863` (BSD-3-Clause, SHA-256 `ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed`)
+    - `plog` commit `94899e0b926ac1b0f4750bfbd495167b4a6ae9ef` (MIT, SHA-256 `92a08bce559b5f28aa88d3fd9071567414b9f43a83fe2a05a6dd14f1da536072`)
+  - Reuses `engine/thirdparty/mbedtls/library/*.c` (3.6.8 LTS) compiled separately into a hidden-visibility `mbedtls_webrtc` static lib via [ywmaa_mbedtls_webrtc_config.h](../net_webrtc/src/ywmaa_mbedtls_webrtc_config.h) and `std::mutex`-backed [threading_alt.h](../net_webrtc/src/threading_alt.h).
+  - Thin C++ wrapper [net_webrtc_plugin_main.cpp](../net_webrtc/src/net_webrtc_plugin_main.cpp) uses `std::shared_ptr<PeerWrapper>` in callbacks for teardown safety and compiles with `-fvisibility=hidden -DYEXPORT -Wall -Werror` — verified via `readelf` that `libnet_webrtc.so` exports only a single symbol: `net_webrtc_create`.
+- **Minimal signaling helper & localhost relay ([net_webrtc_signal.h](../engine/src/net/net_webrtc_signal.h), [net_webrtc_signal.c](../engine/src/net/net_webrtc_signal.c)):**
+  - Pure-C RFC 8259 JSON encoder/decoder for `join`, `leave`, `offer`, `answer`, `ice` messages with strict validation (rejects missing required fields, empty SDP/candidate, unknown fields, invalid ID chars, unescaped control chars, trailing garbage, oversized payloads).
+  - `net_ws` client (`ws://` & `wss://`) auto-sending `join` on open / `leave` on destroy, plus convenience `net_webrtc_signal_client_send_event`.
+  - In-process native `net_ws_server` signaling relay routing room `join` (including existing room member announcements to newly joining clients), `leave`, and unicast/broadcast `offer`/`answer`/`ice` messages.
+- **ELF symbol checks & opt-out ([build.zig](../build.zig)):**
+  - Extended `-Dnet=false` symbol checks on `libengine` and `net_test_disabled` with `+net_transport_webrtc_is_available`, `+net_webrtc_signal_encode`, `-rtcCreate`, `-juice_`, `-usrsctp_`, `-net_webrtc_create`.
+  - Added default `-Dnet=true -Dwebrtc=false` symbol checks on `libengine` and `net_test` asserting `-rtcCreate`, `-juice_`, `-usrsctp_`, `-net_webrtc_create`, `-_ZN3rtc`.
+- **Bugs caught & fixed during Step 4:**
+  - Restored `track.{cpp,hpp}`, `mediahandler.cpp`, `dtlssrtptransport.{cpp,hpp}`, and `rtp.cpp` into `net_webrtc/thirdparty/libdatachannel/` (referenced by `peerconnection.cpp` / `track.cpp` even with `RTC_ENABLE_MEDIA=0`).
+  - Updated `net_webrtc_signal_relay_poll` to announce existing room peers to newly joining clients so both peers see `JOIN` regardless of connection order.
+  - Removed duplicate `-D_WIN32_WINNT=0x0602` from `common_cxx` in `build.zig` to fix `-Werror` macro redefinition on `x86_64-windows -Dwebrtc=true`.
+  - Registered `net_webrtc_create` via `plugin_builtin_register("net_webrtc", net_webrtc_create)` inside `test/src/net/net_webrtc_tests.c` when `!defined(YNET_WEBRTC_DIRECT)` (matching `physics_jolt`'s test pattern so `ld.lld --as-needed` keeps `libnet_webrtc.so` and `test-unit -Dwebrtc=true` finds it without `../lib/`).
+- **Tests added ([net_webrtc_tests.c](../test/src/net/net_webrtc_tests.c), [net_tests.c](../test/src/net/net_tests.c)):**
+  - Signaling JSON codec round-trips (`join`, `offer` with `\r\n`/quotes/backslashes, `ice` with `mid`) and strict malformed/oversized rejection.
+  - ICE URL validation, default `-Dwebrtc=false` stub check, generational `NET_PEER_ID` invalidation on disconnect/reuse, and full unmodified `ynet` 4-channel exchange over an in-process mock `NET_WEBRTC_PLUGIN`.
+  - Localhost `ws://` and `wss://` signaling relay exchange (`JOIN`, unicast `OFFER`/`ANSWER`, `LEAVE` on disconnect).
+  - Real `libdatachannel v0.25.0` localhost WebRTC DataChannel (unreliable/unordered) + `ws://` relay + unmodified `ynet` encrypted handshake & 4-channel exchange (incl. 4 KB fragmented reliable message) + reliable-channel smoke test (`-Dwebrtc=true`), all verified with 0 `NET` leaks under `YMEMORY_DEBUG=1`.
+
+**Verified (2026-12-29):**
+
+| Suite / Build | Result |
+|---|---|
+| `zig build test-net` (default `-Dwebrtc=false`: ReleaseSafe, Debug `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × Release/Debug, `-DYNET_DISABLED` + ELF symbol checks for `-Dnet=false` & `-Dwebrtc=false`) | **41/41, 41/41, 40/40, 40/40, 1/1** (0 `NET` leaks) |
+| `zig build test-net -Dwebrtc=true` (real localhost `libdatachannel` + relay + `ynet`, ReleaseSafe & Debug `YMEMORY_DEBUG=1`) | **42/42, 42/42** (0 `NET` leaks; `libnet_webrtc.so` exports only `net_webrtc_create`) |
+| `zig build test-unit -Dwebrtc=true` (`YTEST_ONLY='Net WebRTC:'` via `libengine.so` + `plugin_loader`) | **4/4** passed (0.18s) |
+| `zig build test-tsan` (all 9 suites incl. `net_test_tsan`) | Passed (exit 0, 0 warnings, 0 data races) |
+| `zig build test -Dui=ywmaa,imgui` (full suite incl. 4 unit parts & 60 UI pictures) | Passed (**787 passed, 0 failed, 1 skipped** across `194 + 266 + 176 + 151`) |
+| `zig build -Dnet=false` + `YTEST_ONLY='Net:' test-unit -Dnet=false` + `-Dnet=false -Daccessibility=false` + `test-net -Dnet=false -Daccessibility=false` | Passed (exit 0, extended `libengine.so` & `net_test_disabled` symbol checks clean) |
+| `zig build -Dtarget=x86_64-windows`, `-Dui=none`, & `-Dwebrtc=true` | Passed (exit 0) |
+| `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
+| `zig build -Dtarget=wasm32-emscripten` (`app.js` 574 KB w/ `web/net_webrtc.js`, `app.wasm` 35 MB) & `-Dnet=false` (`0` `netWebRtc` refs) | Passed (exit 0) |
+| `zig build memory-library` | Passed (exit 0) |

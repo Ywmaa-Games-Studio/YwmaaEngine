@@ -116,6 +116,9 @@ pub fn build(b: *std.Build) !void {
 
     // Networking (docs/roadmap-networking.md). Automatically off on freestanding targets.
     const net_enabled = b.option(bool, "net", "Networking subsystem: true, or false to compile it out completely [default: true, false on freestanding]") orelse (target.result.os.tag != .freestanding);
+    // Optional native WebRTC DataChannel plugin (libdatachannel). Off by default so native builds stay lean.
+    const webrtc_enabled = b.option(bool, "webrtc", "Native WebRTC DataChannel plugin (libdatachannel): true or false [default: false]") orelse false;
+    const webrtc_native = net_enabled and webrtc_enabled and !is_web;
 
     const major = 0;
     const minor = 1;
@@ -242,6 +245,10 @@ pub fn build(b: *std.Build) !void {
     if (!net_enabled) {
         try engine_flags.append("-DYNET_DISABLED");
         try testbed_flags.append("-DYNET_DISABLED");
+    }
+    if (webrtc_native) {
+        try engine_flags.append("-DYNET_WEBRTC_NATIVE=1");
+        try testbed_flags.append("-DYNET_WEBRTC_NATIVE=1");
     }
     if (!help_texts) try testbed_flags.append("-DYHELP_TEXTS_OFF");
     // Engine Flag -DYEXPORT
@@ -567,6 +574,9 @@ pub fn build(b: *std.Build) !void {
     const physics_plugin: ?*std.Build.Step.Compile = if (physics_option == .jolt) try addPhysicsJolt(b, io, target, optimize, libengine, if (android_apk) |apk| apk.ndk.sysroot_path else null) else null;
     if (is_web and physics_plugin != null) libengine.root_module.addIncludePath(b.path("physics_jolt/src"));
 
+    // Optional native WebRTC DataChannel plugin (libdatachannel), only built when -Dwebrtc=true.
+    const webrtc_plugin: ?*std.Build.Step.Compile = if (webrtc_native) try addWebRtcPlugin(b, io, target, optimize, if (android_apk) |apk| apk.ndk.sysroot_path else null) else null;
+
     //START ************ GAME LIB ************//
     const testbed_lib = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
         .linkage = .dynamic, // make it a shared library
@@ -830,6 +840,7 @@ pub fn build(b: *std.Build) !void {
             if (ywmaa_ui_plugin) |plugin| apk.addArtifact(plugin);
             if (imgui_ui_plugin) |plugin| apk.addArtifact(plugin);
             if (physics_plugin) |plugin| apk.addArtifact(plugin);
+            if (webrtc_plugin) |plugin| apk.addArtifact(plugin);
             apk.addArtifact(testbed_lib);
 
             // Standalone Export Template APK (`zig build export-template -Dtarget=aarch64-linux-android [-Dopenxr=true] [-Druntime-importers=false]`).
@@ -884,6 +895,7 @@ pub fn build(b: *std.Build) !void {
             tpl_apk.addArtifact(webgpu_plugin);
             if (ywmaa_ui_plugin) |plugin| tpl_apk.addArtifact(plugin);
             if (physics_plugin) |plugin| tpl_apk.addArtifact(plugin);
+            if (webrtc_plugin) |plugin| tpl_apk.addArtifact(plugin);
             const tpl_variant = if (openxr)
                 (if (runtime_importers) "quest-importers" else "quest")
             else
@@ -901,6 +913,7 @@ pub fn build(b: *std.Build) !void {
             if (ywmaa_ui_plugin) |plugin| b.installArtifact(plugin);
             if (imgui_ui_plugin) |plugin| b.installArtifact(plugin);
             if (physics_plugin) |plugin| b.installArtifact(plugin);
+            if (webrtc_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
             // docs/scripting/reference, from the headers and the components: engine/tools/docs_tool.c.
             if (docs_tool) |tool| {
@@ -972,7 +985,7 @@ pub fn build(b: *std.Build) !void {
 
                 const install_tpl_exe = b.addInstallArtifact(tpl_exe, .{ .dest_dir = .{ .override = .{ .custom = tpl_dir } } });
                 tpl_step.dependOn(&install_tpl_exe.step);
-                for ([_]?*std.Build.Step.Compile{ libengine, vulkan_plugin, webgpu_plugin, ywmaa_ui_plugin, physics_plugin }) |maybe_lib| {
+                for ([_]?*std.Build.Step.Compile{ libengine, vulkan_plugin, webgpu_plugin, ywmaa_ui_plugin, physics_plugin, webrtc_plugin }) |maybe_lib| {
                     const lib = maybe_lib orelse continue;
                     const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = tpl_lib_dir } } });
                     tpl_step.dependOn(&inst.step);
@@ -1148,11 +1161,13 @@ pub fn build(b: *std.Build) !void {
             emcc.addFileArg(b.path("web/ui_dom.js"));
         }
         if (net_enabled) {
-            // Web Fetch & WebSocket bridges for net_http and net_ws; excluded under -Dnet=false.
+            // Web Fetch, WebSocket & WebRTC bridges for net_http, net_ws and net_transport_webrtc; excluded under -Dnet=false.
             emcc.addArg("--pre-js");
             emcc.addFileArg(b.path("web/net_http.js"));
             emcc.addArg("--pre-js");
             emcc.addFileArg(b.path("web/net_ws.js"));
+            emcc.addArg("--pre-js");
+            emcc.addFileArg(b.path("web/net_webrtc.js"));
         }
 
         // Add the engine and testbed as inputs
@@ -1320,6 +1335,9 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.addIncludePath(b.path("physics_jolt/src"));
             unit_tests.root_module.linkLibrary(plugin);
         }
+        if (webrtc_plugin) |plugin| {
+            unit_tests.root_module.linkLibrary(plugin);
+        }
 
         // The groups of tests are shared by several processes, see test/src/test_manager.h.
         var run_unit_tests: [4]*std.Build.Step.Run = undefined;
@@ -1389,17 +1407,24 @@ pub fn build(b: *std.Build) !void {
         addAudioTests(b, test_step, target, audio == .miniaudio);
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
-        try addNetTests(b, io, test_step, target);
-        // Without networking, no OS socket calls, DNS, crypto, or TLS implementation symbols are left in the engine.
+        try addNetTests(b, io, test_step, target, webrtc_plugin);
+        // Without networking, no OS socket calls, DNS, crypto, TLS, or WebRTC implementation symbols are left in the engine.
         // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
         if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(
             b,
             test_step,
             libengine,
             if (accesskit_file != null)
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" }
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" }
             else
-                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" },
+                &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-getsockname", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" },
+        );
+        // With default -Dnet=true -Dwebrtc=false, no native WebRTC/libdatachannel symbols are compiled into the engine.
+        if (net_enabled and !webrtc_enabled and target.result.ofmt == .elf) addSymbolCheck(
+            b,
+            test_step,
+            libengine,
+            &.{ "+net_transport_webrtc_is_available", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create", "-_ZN3rtc" },
         );
         addSceneTests(b, test_step, target);
         const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
@@ -2198,21 +2223,27 @@ fn addMbedTls(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optim
 }
 
 /// Networking standalone tests: `zig build test-net` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and -DYNET_DISABLED).
-fn addNetTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+fn addNetTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, webrtc_plugin: ?*std.Build.Step.Compile) !void {
     const net_step = b.step("test-net", "Run only the networking tests (threaded + no-threads, ReleaseSafe + Debug, and disabled)");
     test_step.dependOn(net_step);
     const mbedtls_threaded = try addMbedTls(b, io, target, .ReleaseSafe, false);
     const mbedtls_nothreads = try addMbedTls(b, io, target, .ReleaseSafe, true);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test", target, .ReleaseSafe, false, false, false, mbedtls_threaded)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug", target, .Debug, false, true, false, mbedtls_threaded)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_nothreads", target, .ReleaseSafe, true, false, false, mbedtls_nothreads)).step);
-    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false, mbedtls_nothreads)).step);
-    const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true, null);
+    const net_test_rs = addNetProgram(b, "net_test", target, .ReleaseSafe, false, false, false, mbedtls_threaded, webrtc_plugin);
+    net_step.dependOn(&b.addRunArtifact(net_test_rs).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug", target, .Debug, false, true, false, mbedtls_threaded, webrtc_plugin)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_nothreads", target, .ReleaseSafe, true, false, false, mbedtls_nothreads, null)).step);
+    net_step.dependOn(&b.addRunArtifact(addNetProgram(b, "net_test_debug_nothreads", target, .Debug, true, true, false, mbedtls_nothreads, null)).step);
+    const disabled = addNetProgram(b, "net_test_disabled", target, .ReleaseSafe, false, true, true, null, null);
     net_step.dependOn(&b.addRunArtifact(disabled).step);
-    if (target.result.ofmt == .elf) addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_" });
+    if (target.result.ofmt == .elf) {
+        addSymbolCheck(b, net_step, disabled, &.{ "+net_is_available", "+ynet_crypto_is_available", "+net_tls_is_available", "+net_http_is_available", "+net_ws_is_available", "+net_transport_webrtc_is_available", "+net_webrtc_signal_encode", "-sendto", "-recvfrom", "-getsockname", "-setsockopt", "-connect", "-listen", "-accept", "-getaddrinfo", "-crypto_aead_", "-crypto_x25519", "-crypto_blake2b", "-crypto_chacha20", "-crypto_poly1305", "-mbedtls_", "-psa_", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create" });
+        if (webrtc_plugin == null) {
+            addSymbolCheck(b, net_step, net_test_rs, &.{ "+net_transport_webrtc_is_available", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create", "-_ZN3rtc" });
+        }
+    }
 }
 
-fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool, mbedtls_lib: ?*std.Build.Step.Compile) *std.Build.Step.Compile {
+fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, net_disabled: bool, mbedtls_lib: ?*std.Build.Step.Compile, webrtc_plugin: ?*std.Build.Step.Compile) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
@@ -2224,6 +2255,9 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
     if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     if (net_disabled) flags_list.append(b.allocator, "-DYNET_DISABLED=1") catch @panic("OOM");
+    if (!net_disabled and !no_threads and webrtc_plugin != null) {
+        flags_list.appendSlice(b.allocator, &.{ "-DYNET_WEBRTC_NATIVE=1", "-DYNET_WEBRTC_DIRECT=1" }) catch @panic("OOM");
+    }
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
@@ -2239,11 +2273,14 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/net/net_tls_tests.c",
         "test/src/net/net_http_tests.c",
         "test/src/net/net_ws_tests.c",
+        "test/src/net/net_webrtc_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
         "engine/src/net/net_transport_ws.c",
+        "engine/src/net/net_transport_webrtc.c",
+        "engine/src/net/net_webrtc_signal.c",
         "engine/src/net/net_tls.c",
         "engine/src/net/net_http.c",
         "engine/src/net/net_ws.c",
@@ -2279,6 +2316,13 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         program.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/library"));
         program.root_module.addCMacro("MBEDTLS_USER_CONFIG_FILE", "\"ywmaa_mbedtls_config.h\"");
         if (mbedtls_lib) |ml| program.root_module.linkLibrary(ml);
+        if (!no_threads) {
+            if (webrtc_plugin) |wp| {
+                program.root_module.linkLibrary(wp);
+                program.root_module.addRPathSpecial("$ORIGIN");
+                program.root_module.addRPathSpecial("$ORIGIN/../lib");
+            }
+        }
     }
     if (target.result.os.tag == .windows and !net_disabled) {
         program.root_module.linkSystemLibrary("ws2_32", .{});
@@ -2286,6 +2330,273 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         program.root_module.linkSystemLibrary("crypt32", .{});
     }
     return program;
+}
+
+/// Optional native WebRTC DataChannel plugin (libdatachannel v0.25.0 + libjuice + usrsctp + mbedTLS DTLS).
+/// Only built when -Dwebrtc=true on non-Web targets. Exports only `net_webrtc_create`.
+fn addWebRtcPlugin(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ndk_sysroot: ?[]const u8) !*std.Build.Step.Compile {
+    const is_debug = optimize == .debug;
+    const is_win = target.result.os.tag == .windows;
+    const is_apple = target.result.os.tag == .macos or target.result.os.tag == .ios;
+    const opt_mode: std.builtin.OptimizeMode = if (is_debug) .ReleaseSafe else optimize;
+
+    // 1. Plugin-private mbedTLS 3.6.8 with DTLS 1.2 + SRTP + X509 write (reusing engine/thirdparty/mbedtls/library).
+    const mbedtls_rtc = b.addLibrary(.{
+        .linkage = .static,
+        .name = "mbedtls_webrtc",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = opt_mode,
+            .link_libc = true,
+            .pic = true,
+            .sanitize_c = .off,
+        }),
+    });
+    mbedtls_rtc.root_module.addIncludePath(b.path("net_webrtc/src"));
+    mbedtls_rtc.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/include"));
+    mbedtls_rtc.root_module.addIncludePath(b.path("engine/thirdparty/mbedtls/library"));
+    const mbedtls_rtc_flags: []const []const u8 = &.{
+        "-w",
+        "-fvisibility=hidden",
+        "-fno-sanitize=undefined",
+        "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_webrtc_config.h\"",
+    };
+    for (try collectMbedTlsSources(b, io)) |path| {
+        mbedtls_rtc.root_module.addCSourceFile(.{ .file = b.path(path), .flags = mbedtls_rtc_flags });
+    }
+
+    // 2. libjuice (ICE/STUN/TURN in C11).
+    const libjuice = b.addLibrary(.{
+        .linkage = .static,
+        .name = "juice_webrtc",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = opt_mode,
+            .link_libc = true,
+            .pic = true,
+            .sanitize_c = .off,
+        }),
+    });
+    libjuice.root_module.addIncludePath(b.path("net_webrtc/thirdparty/libjuice/include"));
+    libjuice.root_module.addIncludePath(b.path("net_webrtc/thirdparty/libjuice/include/juice"));
+    libjuice.root_module.addIncludePath(b.path("net_webrtc/thirdparty/libjuice/src"));
+    var juice_flags: std.ArrayList([]const u8) = .empty;
+    try juice_flags.appendSlice(b.allocator, &.{
+        "-std=c11",
+        "-w",
+        "-fvisibility=hidden",
+        "-fno-sanitize=undefined",
+        "-DUSE_NETTLE=0",
+        "-DNO_SERVER",
+        "-DJUICE_STATIC",
+        "-DJUICE_EXPORTS",
+        "-DJUICE_ENABLE_LOCALHOST_ADDRESS=1",
+    });
+    if (is_win) {
+        try juice_flags.appendSlice(b.allocator, &.{ "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601" });
+    } else if (!is_apple) {
+        try juice_flags.append(b.allocator, "-D_GNU_SOURCE");
+    }
+    const juice_srcs = [_][]const u8{
+        "net_webrtc/thirdparty/libjuice/src/addr.c",
+        "net_webrtc/thirdparty/libjuice/src/agent.c",
+        "net_webrtc/thirdparty/libjuice/src/base64.c",
+        "net_webrtc/thirdparty/libjuice/src/conn.c",
+        "net_webrtc/thirdparty/libjuice/src/conn_mux.c",
+        "net_webrtc/thirdparty/libjuice/src/conn_poll.c",
+        "net_webrtc/thirdparty/libjuice/src/conn_thread.c",
+        "net_webrtc/thirdparty/libjuice/src/const_time.c",
+        "net_webrtc/thirdparty/libjuice/src/crc32.c",
+        "net_webrtc/thirdparty/libjuice/src/hash.c",
+        "net_webrtc/thirdparty/libjuice/src/hmac.c",
+        "net_webrtc/thirdparty/libjuice/src/ice.c",
+        "net_webrtc/thirdparty/libjuice/src/juice.c",
+        "net_webrtc/thirdparty/libjuice/src/log.c",
+        "net_webrtc/thirdparty/libjuice/src/random.c",
+        "net_webrtc/thirdparty/libjuice/src/server.c",
+        "net_webrtc/thirdparty/libjuice/src/stun.c",
+        "net_webrtc/thirdparty/libjuice/src/tcp.c",
+        "net_webrtc/thirdparty/libjuice/src/timestamp.c",
+        "net_webrtc/thirdparty/libjuice/src/turn.c",
+        "net_webrtc/thirdparty/libjuice/src/udp.c",
+    };
+    for (juice_srcs) |path| {
+        libjuice.root_module.addCSourceFile(.{ .file = b.path(path), .flags = juice_flags.items });
+    }
+
+    // 3. usrsctp (userspace SCTP for WebRTC DataChannels).
+    const libusrsctp = b.addLibrary(.{
+        .linkage = .static,
+        .name = "usrsctp_webrtc",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = opt_mode,
+            .link_libc = true,
+            .pic = true,
+            .sanitize_c = .off,
+        }),
+    });
+    libusrsctp.root_module.addIncludePath(b.path("net_webrtc/thirdparty/usrsctp/usrsctplib"));
+    var sctp_flags: std.ArrayList([]const u8) = .empty;
+    try sctp_flags.appendSlice(b.allocator, &.{
+        "-w",
+        "-fvisibility=hidden",
+        "-fno-sanitize=undefined",
+        "-D__Userspace__",
+        "-DSCTP_SIMPLE_ALLOCATOR",
+        "-DSCTP_PROCESS_LEVEL_LOCKS",
+        "-DSCTP_STDINT_INCLUDE=<stdint.h>",
+    });
+    if (is_win) {
+        try sctp_flags.appendSlice(b.allocator, &.{ "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601" });
+    } else if (is_apple) {
+        try sctp_flags.append(b.allocator, "-D__APPLE_USE_RFC_2292");
+    } else {
+        try sctp_flags.append(b.allocator, "-D_GNU_SOURCE");
+    }
+    const sctp_srcs = [_][]const u8{
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet6/sctp6_usrreq.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_asconf.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_auth.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_bsd_addr.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_callout.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_cc_functions.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_crc32.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_indata.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_input.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_output.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_pcb.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_peeloff.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_sha1.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_ss_functions.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_sysctl.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_timer.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_userspace.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctp_usrreq.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/netinet/sctputil.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/user_environment.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/user_mbuf.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/user_recv_thread.c",
+        "net_webrtc/thirdparty/usrsctp/usrsctplib/user_socket.c",
+    };
+    for (sctp_srcs) |path| {
+        libusrsctp.root_module.addCSourceFile(.{ .file = b.path(path), .flags = sctp_flags.items });
+    }
+
+    // 4. Shared plugin library net_webrtc (libdatachannel v0.25.0 + thin C++ wrapper).
+    const plugin = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "net_webrtc",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = opt_mode,
+            .link_libc = true,
+            .link_libcpp = if (ndk_sysroot != null) null else true,
+            .strip = if (is_debug) null else true,
+            .sanitize_c = .off,
+        }),
+    });
+    const mod = plugin.root_module;
+    mod.addIncludePath(b.path("engine/src"));
+    mod.addIncludePath(b.path("net_webrtc/src"));
+    mod.addIncludePath(b.path("engine/thirdparty/mbedtls/include"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/libdatachannel/include"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/libdatachannel/include/rtc"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/libdatachannel/src"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/libdatachannel/src/impl"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/libjuice/include"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/usrsctp/usrsctplib"));
+    mod.addIncludePath(b.path("net_webrtc/thirdparty/plog/include"));
+
+    var common_cxx: std.ArrayList([]const u8) = .empty;
+    if (ndk_sysroot) |sysroot| {
+        const triple = switch (target.result.cpu.arch) {
+            .aarch64 => "aarch64-linux-android",
+            .arm => "arm-linux-androideabi",
+            .x86_64 => "x86_64-linux-android",
+            .x86 => "i686-linux-android",
+            else => return error.UnsupportedAndroidArch,
+        };
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "include", "c++", "v1" }) });
+        for ([_][]const u8{ "libc++_static.a", "libc++abi.a" }) |name| {
+            mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "lib", triple, name }) });
+        }
+        mod.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, sysroot, target) });
+        try common_cxx.append(b.allocator, "-nostdinc++");
+    }
+    try common_cxx.appendSlice(b.allocator, &.{
+        "-std=c++17",
+        "-fvisibility=hidden",
+        "-fvisibility-inlines-hidden",
+        "-fno-sanitize=undefined",
+        "-DRTC_STATIC=1",
+        "-DRTC_ENABLE_MEDIA=0",
+        "-DRTC_ENABLE_WEBSOCKET=0",
+        "-DUSE_MBEDTLS=1",
+        "-DUSE_NICE=0",
+        "-DJUICE_STATIC",
+        "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_webrtc_config.h\"",
+    });
+    if (is_win) {
+        try common_cxx.appendSlice(b.allocator, &.{ "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX" });
+    }
+
+    var dc_flags: std.ArrayList([]const u8) = .empty;
+    try dc_flags.appendSlice(b.allocator, common_cxx.items);
+    try dc_flags.append(b.allocator, "-w");
+    const dc_srcs = [_][]const u8{
+        "net_webrtc/thirdparty/libdatachannel/src/candidate.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/capi.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/channel.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/configuration.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/datachannel.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/description.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/global.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/iceudpmuxlistener.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/mediahandler.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/message.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/peerconnection.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/rtp.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/track.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/certificate.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/channel.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/datachannel.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/dtlssrtptransport.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/dtlstransport.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/icetransport.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/iceudpmuxlistener.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/init.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/logcounter.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/peerconnection.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/pollinterrupter.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/pollservice.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/processor.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/sctptransport.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/sha.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/threadpool.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/tls.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/track.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/transport.cpp",
+        "net_webrtc/thirdparty/libdatachannel/src/impl/utils.cpp",
+    };
+    for (dc_srcs) |path| {
+        mod.addCSourceFile(.{ .file = b.path(path), .flags = dc_flags.items });
+    }
+
+    var wrap_flags: std.ArrayList([]const u8) = .empty;
+    try wrap_flags.appendSlice(b.allocator, common_cxx.items);
+    try wrap_flags.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror" });
+    mod.addCSourceFile(.{ .file = b.path("net_webrtc/src/net_webrtc_plugin_main.cpp"), .flags = wrap_flags.items });
+
+    mod.linkLibrary(mbedtls_rtc);
+    mod.linkLibrary(libjuice);
+    mod.linkLibrary(libusrsctp);
+    if (is_win) {
+        mod.linkSystemLibrary("ws2_32", .{});
+        mod.linkSystemLibrary("bcrypt", .{});
+        mod.linkSystemLibrary("iphlpapi", .{});
+    }
+    return plugin;
 }
 
 fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
@@ -2816,11 +3127,14 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/src/net/net_tls_tests.c",
         "test/src/net/net_http_tests.c",
         "test/src/net/net_ws_tests.c",
+        "test/src/net/net_webrtc_tests.c",
         "engine/src/net/net_socket.c",
         "engine/src/net/net_transport.c",
         "engine/src/net/net_transport_udp.c",
         "engine/src/net/net_transport_sim.c",
         "engine/src/net/net_transport_ws.c",
+        "engine/src/net/net_transport_webrtc.c",
+        "engine/src/net/net_webrtc_signal.c",
         "engine/src/net/net_tls.c",
         "engine/src/net/net_http.c",
         "engine/src/net/net_ws.c",

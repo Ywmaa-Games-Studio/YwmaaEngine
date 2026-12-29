@@ -9,7 +9,9 @@
 #include <net/net_transport.h>
 #include <net/net_transport_sim.h>
 #include <net/net_transport_udp.h>
+#include <net/net_transport_webrtc.h>
 #include <net/net_transport_ws.h>
+#include <net/net_webrtc_signal.h>
 #include <net/net_ws.h>
 #include <net/ybitstream.h>
 #include <net/ynet.h>
@@ -135,11 +137,38 @@ static u8 should_stub_all_networking_when_disabled(void) {
     expect_to_be_false(net_transport_ws_create(0, &t));
     expect_to_be_false(net_peer_id_is_valid(net_transport_ws_connect(&t, "ws://127.0.0.1:80/")));
     expect_should_be(0U, net_transport_ws_peer_count(&t));
+
+    // Step 4: net_transport_webrtc & net_webrtc_signal stubs.
+    expect_to_be_false(net_transport_webrtc_is_available());
+    NET_WEBRTC_ICE_SERVER ice = { .url = "stun:127.0.0.1:3478" };
+    expect_to_be_false(net_transport_webrtc_validate_ice_server(&ice));
+    expect_to_be_false(net_transport_webrtc_register_plugin(0));
+    expect_to_be_false(net_transport_webrtc_create(0, &t));
+    expect_to_be_false(net_peer_id_is_valid(net_transport_webrtc_create_peer(&t, true)));
+    expect_to_be_false(net_transport_webrtc_set_remote_description(&t, NET_PEER_ID_INVALID, true, "sdp"));
+    expect_to_be_false(net_transport_webrtc_add_ice_candidate(&t, NET_PEER_ID_INVALID, "cand", "0"));
+    NET_WEBRTC_SIGNAL_EVENT sev;
+    expect_to_be_false(net_transport_webrtc_poll_signal(&t, &sev, buf, sizeof(buf)));
+    expect_should_be(0U, net_transport_webrtc_peer_count(&t));
+
+    NET_WEBRTC_SIGNAL_MSG smsg = { .type = NET_WEBRTC_SIGNAL_MSG_JOIN, .room = "r1", .from = "a" };
+    u32 slen = 0;
+    expect_should_be(NET_WEBRTC_SIGNAL_ERR_UNSUPPORTED, net_webrtc_signal_encode(&smsg, buf, sizeof(buf), &slen));
+    expect_should_be(NET_WEBRTC_SIGNAL_ERR_UNSUPPORTED, net_webrtc_signal_decode("{}", 2, &smsg, buf, sizeof(buf)));
+    expect_to_be_true(net_webrtc_signal_client_create(0) == 0);
+    expect_should_be(NET_WEBRTC_SIGNAL_ERR_UNSUPPORTED, net_webrtc_signal_client_send(0, &smsg));
+    expect_should_be(NET_WEBRTC_SIGNAL_ERR_UNSUPPORTED, net_webrtc_signal_client_send_event(0, "b", &sev, "p"));
+    expect_should_be(NET_WEBRTC_SIGNAL_ERR_UNSUPPORTED, net_webrtc_signal_client_recv(0, &smsg, buf, sizeof(buf)));
+    net_webrtc_signal_client_destroy(0);
+    expect_to_be_true(net_webrtc_signal_relay_create(0) == 0);
+    net_webrtc_signal_relay_poll(0);
+    expect_should_be(0U, net_webrtc_signal_relay_client_count(0));
+    net_webrtc_signal_relay_destroy(0);
     return true;
 }
 
 void net_register_tests(void) {
-    test_manager_register_test(should_stub_all_networking_when_disabled, "Net: disabled stubs compile cleanly with no sockets, crypto, or TLS");
+    test_manager_register_test(should_stub_all_networking_when_disabled, "Net: disabled stubs compile cleanly with no sockets, crypto, TLS, or WebRTC");
 }
 
 #else
@@ -152,6 +181,7 @@ void ynet_register_tests(void);
 void net_tls_register_tests(void);
 void net_http_register_tests(void);
 void net_ws_register_tests(void);
+void net_webrtc_register_tests(void);
 
 void net_register_tests(void) {
     ybitstream_register_tests();
@@ -162,6 +192,7 @@ void net_register_tests(void) {
     net_tls_register_tests();
     net_http_register_tests();
     net_ws_register_tests();
+    net_webrtc_register_tests();
 }
 
 #endif

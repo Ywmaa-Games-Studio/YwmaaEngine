@@ -53,8 +53,8 @@ Capability-Based Mod Sandbox & Packaging
 | [script_components.h](../engine/src/scripting/script_components.h) | Step 1 ([scripting-history.md](scripting-history.md)): `YPROPERTY_DESC`-reflected `Script` ECS component (`SCRIPT_COMP` + `SCRIPT_PROPERTY_OVERRIDE`), override apply/capture helpers, and `SCRIPT_WORLD_RUNNER` (`on_create`, `on_fixed_update`, `on_update`, `on_event`, `on_destroy` outside open queries) |
 | [script_native.h](../engine/src/scripting/script_native.h) | Step 2 ([scripting-history.md](scripting-history.md)): formalized native C/Zig `SCRIPT_BACKEND` adapter wrapping dynamic/static `GAME_LIB` modules (API version checks, reflected custom component discovery, unregister-before-unload `on_exchange` hook shared with live-reload during Play, zero-overhead direct tick access) and per-entity `YNATIVE_SCRIPT_DESC` behaviors with schema-migrated hot-reload and snapshots; wired into `editor_game_lib.{h,c}` |
 | [ywmaa.h](../engine/src/ywmaa.h) & [ywmaa.zig](../sdk/zig/ywmaa.zig) | Step 2 ([scripting-history.md](scripting-history.md)): C umbrella header with inline auto-dirty transform/entity/query helpers, plus first-party Zig SDK (`@import("ywmaa")`) with `comptime` `@typeInfo` reflection, typed query iterators auto-marking `tree->dirty`, `ywmaa.log.*`, and `ywmaa.exportGame(...)` (removing manual Zig reflection tables and `src/engine.h`) |
-| [roadmap-scenes.md](roadmap-scenes.md) | Reserving the `Script` component slot + `SCRIPT_BACKEND` plugin vtable and `YPROPERTY_DESC` reflection |
-| [roadmap-assets.md](roadmap-assets.md) | Package-scoped VFS mounts (`res://`, plugin/mod `.ypak` overlays) and `ASSET_ID` |
+| [roadmap-scenes.md](roadmap-scenes.md) | `YWORLD`, `YPROPERTY_DESC` reflection, and `Script` component (`SCRIPT_COMP`, implemented in Step 1) |
+| [roadmap-assets.md](roadmap-assets.md) | Package-scoped VFS mounts (`res://`, priority-stacked `.ypak` overlays via `vfs_pak.h`) and `ASSET_ID` (Assets Steps 1–5 done) |
 | [ui_graph.c](../ywmaa_ui/src/ui/ui_graph.c) | Existing Blender-style node graph canvas ready for Visual Scripting |
 
 ## Core Design

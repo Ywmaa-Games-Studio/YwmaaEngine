@@ -2,9 +2,7 @@
 // Gem Run: collect all gems, keep away from what is red, and reach the gate. What is in the level, and where, is only in
 // assets/scenes: the code finds everything by its components.
 
-#include "core/game_lib.h"
-#include "input/input_action.h"
-#include "scene/scene_tree.h"
+#include "ywmaa.h"
 
 #define START_LIVES 3
 #define LIFE_POINTS 250

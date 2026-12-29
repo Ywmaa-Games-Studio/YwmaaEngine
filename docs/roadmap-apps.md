@@ -25,12 +25,12 @@ How YwmaaEngine builds **Telegram / Flutter-class native consumer and productivi
   └── Rich Media Seam (optional -Dvideo=true / -Dcamera=true: native HW decoders & cameras → TEXTURE)
         ▼
 OS Shell & Platform Integration (`engine/src/platform/`)
-  iOS (UIKit + Metal/MoltenVK or WebGPU) · Several Windows (Parts 2/4/5) · Fractional HiDPI
+  iOS (UIKit + Metal/MoltenVK or WebGPU) · Several Windows (macOS remaining) · Fractional HiDPI
   native file/folder dialogs · system tray & macOS menu bar · OS notifications · drag-out
   system dark/light theme sync · deep links (custom URL schemes) · push hooks (APNs/FCM/Web Push)
         ▼
 App Services & Local Data (all opt-in!)
-  async HTTPS / HTTP2 / WebSockets / TLS (roadmap-networking.md)
+  async HTTPS / WebSockets / TLS (done, roadmap-networking.md); HTTP/2 planned
   OS Keychain / Secret Service / DPAPI / Android Keystore / Web Crypto · encrypted KV store
   optional vendored SQLite (-Dapp-sqlite=true, routed through ymemory)
 ```
@@ -97,7 +97,7 @@ File dialogs (also our own, where the system has none), notifications, the tray 
 - **Done when:** Reference app builds cleanly across Linux, Android, and Web with documented binary size, cold start, idle GPU/CPU, and memory footprint.
 
 ### 9. Adaptive UI: One UI for Phones, Tablets and Desktops
-Before step 4, whose sheets and transitions build on it, and before steps 14 and 15 of the [editor](roadmap-editor.md), its first large user. Needs none of the other steps.
+Before step 4, whose sheets and transitions build on it, and before step 15 of the [editor](roadmap-editor.md) (step 14 Compact/Touch is done). Needs none of the other steps.
 - **Scope:** three things that a program chooses apart from each other:
   - **Look:** colors and corners, as now in `UI_THEME`.
   - **Density:** Compact for a mouse, Touch for fingers. **Done** (2026-12-27): `ui_theme_density_set`, see [UISystem.md](UISystem.md#density-compact-and-touch) and [apps-history.md](apps-history.md#density-compact-and-touch-2026-12-27).
@@ -108,7 +108,7 @@ Before step 4, whose sheets and transitions build on it, and before steps 14 and
 - **Done when:** one small sample with navigation, list and details works at 360, 800 and 1,600 units in both densities, on the GPU and in HTML. Programs that choose nothing look as before.
 
 ### Steps 10 to 15: Creative Apps
-What [My Touch](https://github.com/ywmaa/My-Touch) needs, a paint and photo app made with Godot that is to be ported (about 47,000 lines), besides the 2D renderer with its [paint surfaces](roadmap-2d.md) (steps 1, 2, 4 and 9 there; step 5 for its light layers) and a timeline ([animation](roadmap-animation.md) steps 1 and 7). Most of it helps other apps too. Steps 10 to 14 don't need each other. **Order:** 10 and 11, then 15, which decides about the port, then the rest.
+What [My Touch](https://github.com/ywmaa/My-Touch) needs, a paint and photo app made with Godot that is to be ported (about 47,000 lines), besides the 2D renderer with its [paint surfaces](roadmap-2d.md) (steps 1, 2, 4 and 9 there; step 5 for its light layers) and a timeline ([animation](roadmap-animation.md) step 1 is done, step 7 remains). Most of it helps other apps too. Steps 10 to 14 don't need each other. **Order:** 10 and 11, then 15, which decides about the port, then the rest.
 
 ### 10. Files That Stay in the Browser
 - **Scope:** `user://` and `cache://` stay on the web when the page closes; now they are [gone](assets-history.md#L14). In the browser's own storage for files (OPFS), with IndexedDB where that is missing. An event when a file is really saved, how much room there is, and asking the browser not to clear it.
@@ -121,7 +121,7 @@ What [My Touch](https://github.com/ywmaa/My-Touch) needs, a paint and photo app 
   - Writing compressed PNG, JPEG and WebP, to a file or to memory, on any thread. Now there is only `image_png_write`, without compression.
   - Reading WebP.
   - Pictures in the clipboard, in both directions, with transparency. Now it takes only text.
-  - Reading and writing ZIP files, to pack a project into one file.
+  - Reading and writing ZIP files, to pack a project into one file (pure-C `yzip_*` helpers already exist in `engine/src/tools/apk_sign.{h,c}` and can be shared or moved to `engine/src/io/zip.{h,c}`).
 - **Files:** `engine/src/resources/{image_png,image_encode,image_decode}.{h,c}`, `engine/src/io/zip.{h,c}`, `platform_clipboard.h` and each platform, `build.zig`, tests.
 - **Watch out:** each format can be left out of a build, and small programs must not grow. In browsers, their own encoders cost no download. Files from others can be broken on purpose: check all sizes, and names in ZIP files that lead out of the folder.
 - **Done when:** pictures with and without transparency come back exactly from PNG and lossless WebP, other programs open all files, and a picture is copied to and from another program on Linux (X11 and Wayland), Windows, web and Android.
@@ -139,7 +139,7 @@ What [My Touch](https://github.com/ywmaa/My-Touch) needs, a paint and photo app 
 
 ### 13. Commands That Describe Themselves, and AI Agents
 - **Scope:** a list of commands with a name, a description, parameters with types and defaults, and results. Menus, shortcuts, scripts, the command line and other programs call the same ones. It writes its own description as JSON and Markdown. On top of it, a server for AI agents (MCP) over standard input and output, and over a local port.
-- **Files:** `engine/src/core/ycommand.{h,c}`, `engine/src/net/net_http_server.{h,c}` (after steps 1 and 3 of [networking](roadmap-networking.md), which plan a server only for WebSocket), tests. `console.h` has commands with untyped parameters: they become part of this, so that there aren't two lists.
+- **Files:** `engine/src/core/ycommand.{h,c}`, `engine/src/net/net_http_server.{h,c}` (networking steps 1 and 3 are done in [networking-history.md](networking-history.md); those cover a server only for WebSocket), tests. `console.h` has commands with untyped parameters: they become part of this, so that there aren't two lists.
 - **Watch out:** the server is off by default, only reachable from the same computer, needs a secret, and refuses web pages. What a program lets it do is up to the user. One call can be one undo step.
 - **Also helps:** the [editor](roadmap-editor.md) (search for commands, automation, agents) and the functions for [scripts](roadmap-scripting.md).
 - **Done when:** the testbed has ten commands that work from its console, the command line, a script file and an MCP client, all from one definition.

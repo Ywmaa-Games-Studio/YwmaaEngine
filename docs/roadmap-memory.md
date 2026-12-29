@@ -69,7 +69,7 @@ Each fits one session. A step that is about speed starts with a benchmark, and i
 - [ ] **4. The engine suggests the start size.**
   - **Scope:** a test run of the game writes its peaks (heap, frame arena, system arenas) into a file, with a margin, and exporting a game uses it. What the application sets by hand comes first. Several runs keep the highest numbers.
   - **Relationship to assets:** static cook-time asset/level memory analysis (`ASSET_MEMORY_FOOTPRINT` and `LEVEL_MEMORY_MANIFEST`, see [roadmap-assets.md](roadmap-assets.md#cook-time-memory-analyzer--deterministic-level-arenas)) sizes level arenas deterministically without a test run; this step's runtime peak profile covers dynamic gameplay and frame allocations.
-  - **Needs first:** exporting a game (see [Editor](roadmap-engine.md#editor)). Until then, the `[MEMORY]` line has the number.
+  - **Needs first:** exporting a game (Editor Step 8, `ywmaa export`) is now **done**, so this step is unblocked. Until then, the `[MEMORY]` line has the number.
   - **Done when:** a second run of the testbed with Sponza doesn't grow.
 
 **Later, if a benchmark asks for it:** TLSF for places in GPU buffers, with the bookkeeping outside, instead of the freelist. Loading adds and removes only a few hundred meshes today.

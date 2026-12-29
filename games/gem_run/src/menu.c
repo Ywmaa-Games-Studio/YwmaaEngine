@@ -1,6 +1,5 @@
 #include "gem_run.h"
 
-#include "math/ymath.h"
 #include "ui/ui_icons.h"
 #include "ui/ui_widgets.h"
 

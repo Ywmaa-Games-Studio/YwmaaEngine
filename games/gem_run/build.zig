@@ -1,8 +1,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    // This game is in the engine's own folder, and the build runs in the folder of the game. A copy somewhere else needs another path.
-    const engine = b.option([]const u8, "engine", "The folder of YwmaaEngine") orelse "../..";
+    const engine = engineFolder(b);
 
     const target = b.standardTargetOptions(.{});
     const library = b.addLibrary(.{
@@ -23,4 +22,14 @@ pub fn build(b: *std.Build) void {
         for ([_][]const u8{ "engine", "ywmaa_ui" }) |name| library.root_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ engine, "zig-out/lib", b.fmt("{s}.lib", .{name}) }) });
     }
     b.installArtifact(library);
+}
+
+/// Where YwmaaEngine is on this computer. Falls back to "../.." when built inside the engine repo.
+fn engineFolder(b: *std.Build) []const u8 {
+    if (b.option([]const u8, "engine", "The folder of YwmaaEngine")) |folder| return folder;
+    const file = ".ywmaa/engine.txt";
+    b.dependOnFileMetadata(b.path(file));
+    const text = b.root.root_dir.handle.readFileAlloc(b.graph.io, file, b.allocator, .unlimited) catch return "../..";
+    const trimmed = std.mem.trim(u8, text, " \r\n");
+    return if (trimmed.len > 0) trimmed else "../..";
 }

@@ -2,15 +2,13 @@
 
 What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [threading](roadmap-threading.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [plugins](roadmap-plugins.md), [scripting](roadmap-scripting.md), [terrain](roadmap-terrain.md), [water](roadmap-water.md), [destruction](roadmap-destruction.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md), [apps](roadmap-apps.md), [VR and AR](roadmap-xr.md), [non-Euclidean geometry](roadmap-non-euclidean.md) and a [desktop environment](roadmap-desktop.md) have. The UI system has its own documents too.
 
-**Suggested order** (2026-12-27), so that a game can be made in the editor as soon as possible:
+**Done so far:** [Gem Run](../games/gem_run/README.md) ([how it went](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)), [Animation](roadmap-animation.md) Steps 1–3, [Export](roadmap-editor.md) Step 8 alongside [Assets](roadmap-assets.md) Step 5 (`.ypak`), [Physics](roadmap-physics.md) Step 7 (deterministic mode & snapshots), [Networking](roadmap-networking.md) Steps 1–5 (sockets, `ynet`, TLS/HTTP/WS/WebRTC, replication & dedicated server), [Audio](roadmap-audio.md) Step 3 (`YAUDIO_GRAPH` & named mixer buses), and [Scripting](roadmap-scripting.md) Steps 1–2 (`SCRIPT_BACKEND` ABI, `script_native`, `ywmaa.h`, Zig SDK).
 
-1. [Animation](roadmap-animation.md) step 2 (mixing walking and running, state machines); steps 1 and 3 when something needs them
-2. [Export](roadmap-editor.md) (step 8 of the editor): **done** alongside [Assets](roadmap-assets.md) step 5 (`.ypak`)
-3. [Networking](roadmap-networking.md), with physics step 7 before it, as rollback needs its snapshots. Networking step 7 (snapshots of the world, the same result everywhere) can come earlier, also for [time travel in the editor](roadmap-editor.md#18-time-travel-and-recordings)
+**Remaining priorities:**
 
-Done: [Gem Run](../games/gem_run/README.md), a small, complete game made in the editor ([how it went](editor-history.md#a-first-game-made-in-the-editor-2026-12-28)), and [what it was missing](editor-history.md#what-the-first-game-was-missing-2026-12-28).
-
-YScript and visual scripting ([scripting](roadmap-scripting.md)) are easier to design once scripts have physics, sound and animation to call. If games without a compiler matter more, they come first.
+1. [Networking](roadmap-networking.md) Steps 6–12 (prediction/interpolation, deterministic world snapshots for rollback & [time travel](roadmap-editor.md#18-time-travel-and-recordings), lockstep, relay clock, host migration)
+2. [Scripting](roadmap-scripting.md) Steps 3–8 (WebAssembly sandbox, mods, YScript, visual scripting) if games without a compiler matter next
+3. [Physics](roadmap-physics.md) Steps 5–6 & 8 (joints/ragdolls, cooked collision shapes, Box2D 2D), [Audio](roadmap-audio.md) Steps 4–8 (synth/FX nodes, patch editor, HRTF, mic capture), and [Animation](roadmap-animation.md) Steps 4–7 (IK, morph targets, compression/retargeting, Editor panels)
 
 ## Backlog
 
@@ -20,78 +18,62 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ### Threading & concurrency
 
-Planned in [roadmap-threading.md](roadmap-threading.md) (zero-alloc work-stealing `job_system` v2 with isolated Frame-Compute vs. Background/I/O pools and futex/condvar wakeup, Bevy-style `reads[]`/`writes[]` parallel DAG inside `plugin_schedule.c`, thread-safe `YWORLD` with deterministic per-worker command buffers, wide in-frame `STAGE_PHYSICS` instead of a laggy async physics thread, configurable 2-stage Pipelined Render Thread with 0-lag VR/Web mode, big.LITTLE core budgeting, and TSan/determinism CI).
+Mostly done ([threading-history.md](threading-history.md), [roadmap-threading.md](roadmap-threading.md)): zero-alloc work-stealing `job_system` v2 with isolated Frame-Compute vs. Background/I/O pools and futex/condvar wakeup, Bevy-style `reads[]`/`writes[]` parallel DAG inside `plugin_schedule.c`, thread-safe `YWORLD` with deterministic per-worker command buffers, parallel `scene_tree_update` & `animation_batch_evaluate`, configurable 2-stage Pipelined Render Thread with 0-lag VR/Web mode, hybrid PC + big.LITTLE CPU topology budgeting, thread profiler (`F10` / Editor pane), and TSan/determinism CI. Only navigation/terrain pool adapters await those subsystems.
 
 ### Physics
 
-Started: Jolt runs behind the C interface, with all shapes, layers, rays, sweeps and overlaps, and scenes have bodies, colliders, areas and characters ([physics-history.md](physics-history.md)). Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jolt Physics 3D + Box2D v3 2D, `YHEAP`/`job_system` integration, fixed-step interpolation, deterministic snapshot/restore for rollback/lockstep/robotics, cooked BVH shapes, `-Dphysics=none` / `-Dphysics2d=none` opt-outs).
+Started (Steps 1–4 and 7 done, [physics-history.md](physics-history.md)): Jolt runs behind the C interface with all shapes, layers, rays, sweeps, overlaps, scene bodies/colliders/areas, character controller, deterministic mode (`-Dphysics-deterministic=true`, default), binary world snapshot/restore/hash, and `YPHYS_SNAPSHOT_RING`. Planned next in [roadmap-physics.md](roadmap-physics.md):
 
-- Rigid bodies, joints, character movement and vehicles **(G)**; soft bodies and ragdolls **(G)**, which need skeletal animation
-- Collision shapes: box, sphere, capsule and shapes made from meshes **(G)**; rays, and areas that notice what enters them **(G)**
-- 2D physics **(G)**
+- Joints and ragdolls **(G)**, cooked collision shapes, vehicles **(G)**, soft bodies **(G)**
+- 2D physics (Box2D v3) **(G)**
 - *Plan around:* fixed time steps with smooth drawing in between, and the same result on every run. Robotics, AI training and networked games need that, and many simulations at once without a window
 
 ### Audio
 
-Started: sounds and music from files play on every platform, with volume, pitch and many at once, and from places in a scene ([audio-history.md](audio-history.md)). Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
+Started (Steps 1–3 and core scene audio done, [audio-history.md](audio-history.md)): sounds and music from files play on every platform via `miniaudio`, with volume, pitch, streaming, and 3D scene placement (`AudioSource`/`AudioListener`); lock-free fixed-block `YAUDIO_GRAPH` DSP runtime and named mixer buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) with peak/RMS/clip meters are complete. Planned next in [roadmap-audio.md](roadmap-audio.md):
 
-- Hearing above, below and behind in VR **(G)**; mixing groups and effects **(G)**
-- Recording from a microphone, and text to speech **(G)**
+- Built-in synthesis & FX nodes, `.y_audio_graph` patch editor, cones/Doppler/`AudioReverbZone`, and optional VR HRTF **(G)**
+- Recording from a microphone (capture ring buffer), and text to speech **(G)**
 - *Plan around:* a mixer on its own thread that never waits or allocates, and the output of each platform (PipeWire/ALSA, WASAPI, CoreAudio, AAudio, Web Audio)
 
 ### Animation
 
-Started: characters from glTF files play their animations in scenes, fade between them, and tell when a foot touches the ground, with an `Animator` ([animation-history.md](animation-history.md)). Planned in [roadmap-animation.md](roadmap-animation.md) (unified curve/keyframe timelines for skeletal + reflected `YPROPERTY_DESC` properties, compiled flat `ANIM_GRAPH` with state machines/1D-2D blend trees/masks/additive layers, procedural IK incl. VR & foot grounding, root motion, GPU morph targets, compression/retargeting, and Editor panels on `ui_graph.c` + curve canvas).
+Started (Steps 1–3 done, [animation-history.md](animation-history.md)): unified curve core (`yanim_curve`), canonical `.y_anim` clips & reflected property timelines (`TimelinePlayer`), compiled flat `ANIM_GRAPH` (`.y_anim_graph`: state machines, 1D/2D blend trees, dead blending, feathered masks, additive layers, slots, overrides), root motion & distance matching, joint attachments & named sockets, distance/frustum LOD throttling, and GPU compute skinning. Planned next in [roadmap-animation.md](roadmap-animation.md):
 
-- Animating any value with curves and timelines, sound and function calls included **(G)**
-- Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**
-- Skeletal animation: works, from glTF files to the screen ([how](renderer-history.md#skeletal-animation-drawing))
+- Procedural IK (Two-Bone, FABRIK, Look-At, foot grounding, VR rig) **(G)**
+- GPU morph targets (blend shapes), compression/retargeting, and Editor graph/timeline panels **(G)**
 - *Plan around:* one system for UI, objects, cameras and bones
 
 ### Networking
 
-Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: sockets/HTTPS/WebSocket/WebRTC + deterministic NetSim, lean encrypted reliable-UDP `ynet`, and `YWORLD` state replication + GGPO-style rollback + RTS deterministic lockstep + P2P + matches without a host over a relay + host migration + headless dedicated servers).
+Started (Steps 1–5 done, [networking-history.md](networking-history.md)): dual-stack UDP/TCP sockets, `NET_TRANSPORT` vtable (`net_transport_udp`, `net_transport_ws`, `net_transport_webrtc` + browser JS bridge & optional `-Dwebrtc=true` `libdatachannel` plugin + signaling, deterministic `net_transport_sim`), `ybitstream` quantization, `ynet` reliable-UDP + Monocypher ChaCha20-Poly1305 AEAD, `net_tls` (mbedTLS 3.6.8), async `net_http` (`job_system` / Fetch), `net_ws`, `YWORLD` state replication (`YPROP_NETWORK`, recipe spawns, deltas), typed/raw RPCs, and headless dedicated server (`samples/headless_server/main.c`). Planned next in [roadmap-networking.md](roadmap-networking.md):
 
-- TCP, UDP, HTTP, WebSocket, WebRTC and encryption **(G)**
-- Multiplayer: copying objects and their changes to other players, remote calls **(G)**, prediction and rollback, servers without a window
+- Interest management, prediction/reconciliation, interpolation, and lag compensation
+- Deterministic `YWORLD` snapshots, GGPO-style rollback, RTS lockstep, relay clock, host migration, and replay verification
 - *Plan around:* the ideas under [Directions](#directions) (recipes, stable handles, sending only changes). Browsers allow only HTTP, WebSocket and WebRTC
 
 ### Scenes and game objects
 
-Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). What is done: [scenes-history.md](scenes-history.md).
-
-- A game is built from scenes, as in Godot: trees of entities with components
-- Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games
-- Loading parts of a large world as needed
+Core steps done ([scenes-history.md](scenes-history.md), [roadmap-scenes.md](roadmap-scenes.md)): zero-global Archetype ECS `YWORLD`, sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization (`.y_scene`), `Text`, `AreaSwitch`, and shared `engine/core` Undo/Redo (`yundo`). Still open: save games and streaming parts of a large world.
 
 ### Editor
 
-Planned in [roadmap-editor.md](roadmap-editor.md) (Godot-style single downloadable `ywmaa` Editor/Runner binary built exclusively on `ywmaa_ui`, `project.yproj`, crash-isolated `ywmaa --run` Play, in-process cooker/`.ypak`/APK v2 signer + pre-compiled zero-compiler Export Templates, optional Pro/Native `zig` tier for `game_lib`/AOT/static linking, `-Deditor=true` embedded mode, post-v0.1 Remote Inspector).
+Core Editor and Export done ([editor-history.md](editor-history.md), [roadmap-editor.md](roadmap-editor.md)): Steps 1–6 (project layout, Scene Tree, Inspector, 3D Viewport & gizmos, saving/inherited scenes, Asset Browser & `.import`, crash-isolated `ywmaa --run` Play, `-Deditor=true` embedded mode), Step 8 (Export UI, pre-compiled Export Templates, APK v2 signer, CLI `ywmaa cook/pack/export`), Step 10 (embeddable `EDIT_CONTEXT` panes), Step 14 (Compact/Touch & themes), Step 19 (C/Zig code templates, text editor integration, live materials, point/way handles), and F1 Help/Scripting docs.
 
-- Scene view with move, rotate and scale handles, an object tree, a property panel and an asset browser **(G)**; undo for everything **(G)**
-- Running the game inside the editor, and changing it from outside while it runs **(G)**: steps 13, 7 and 17 of the [editor](roadmap-editor.md)
-- Project creation and export for every platform **(G)**
-- *Already there:* docking, tables, menus, color picker, curve editor and node graph in the UI, a mock-up of the editor in the testbed, picking, and reloading of game code
-- *Needs first:* the scene format, debug lines, and drawing a camera into a texture
+- Remaining in [roadmap-editor.md](roadmap-editor.md): Remote Inspector (Step 7), multi-window pop-out panes (Step 9), quick editor plugins (Step 11), embeddable Asset Browser/Viewport (Step 12), Game pane (Step 13), mobile/Android editor (Steps 15–16), Live Sync (Step 17), Time Travel (Step 18), multi-view Viewport (Step 20), Export Template Manager (Step 21, unblocked by Networking Step 3), and one-click ADB Deploy (Step 22).
 
 ### Scripting and plugins
 
 - **Native engine plugins:** planned in [roadmap-plugins.md](roadmap-plugins.md) (self-contained `plugin.yproj` folders with source and/or prebuilt `bin/<target>/` binaries and no `build.zig.zon`, `[runtime]`/`[cooker]`/`[editor]` split + `load_phase`, `host_get_proc_address` + `api_min`/`api_max` additive C ABI, `zig build plugin-api-dump`, live-patched `plugin_services` + 1-to-many `plugin_impl`, declarative frame schedule stages, built-in `tests/` & `.yignore` `samples/`, per-plugin `YHEAP`, full hot-reload incl. driver-pinned renderers/UIs, and Editor Plugin Manager).
-- **Scripting & sandboxed player mods:** planned in [roadmap-scripting.md](roadmap-scripting.md) (pluggable `SCRIPT_BACKEND` ABI with C/Zig `game_lib`, sandboxed WebAssembly via WAMR/browser WebAssembly, optional YScript revived from `y_script` branch with live bi-directional Visual Scripting ⇄ `.yscript` on `ui_graph.c`, interpreted by default with auto-transpile to C99/Zig on export when `zig` is detected, and capability-sandboxed `mod.yproj` / `.ypak` mod overlays — each independently opt-outable).
+- **Scripting & sandboxed player mods:** Steps 1–2 done ([scripting-history.md](scripting-history.md)): zero-global `YSCRIPT_RUNTIME`, pluggable `SCRIPT_BACKEND` ABI, handle-based `yhost_*` API, reflected `Script` component (`SCRIPT_COMP`), `script_native` backend (wired into `editor_game_lib`), `ywmaa.h` umbrella header with auto-dirty helpers, and Zig SDK (`@import("ywmaa")`). Planned next in [roadmap-scripting.md](roadmap-scripting.md): sandboxed WebAssembly (WAMR / browser WebAssembly), capability-sandboxed `mod.yproj`/`.ypak` mods, optional YScript + bi-directional Visual Scripting on `ui_graph.c`, and `YSCRIPT_IR` → C99/Zig auto-transpilation on export.
 
-- C/Zig components and systems in hot-reloadable `game_lib` come first, with a pluggable `Script` component slot reserved in [roadmap-scenes.md](roadmap-scenes.md)
-- A language for game logic besides C and Zig **(G)** — candidates include **YScript** (early plugin interpreter on the `y_script` branch), WebAssembly, or visual scripting with the node graph
-- Mods and plugins from others **(G)**. Renderers and UI libraries are plugins already
-- *Plan around:* whether game code reloading in C and Zig is already enough
+- Mods and plugins from others **(G)**. Renderers, UI libraries and 3D physics are plugins already
 
 ### Assets
 
-Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, sub-assets, cooked cache, `.ypak`, hot-reload, glTF/USD import & export, `.blend` import).
+Steps 1–5 done ([assets-history.md](assets-history.md), [roadmap-assets.md](roadmap-assets.md)): package-scoped VFS mounts, `ASSET_ID`/`yname`, `ytext`/`.import` sidecars/sub-assets/registry, `ASSET_DOC` cooker (glTF/OBJ/images, BC7/ASTC compression, `-Druntime-importers=false`), async `asset_system` + hot-reload, dependency graph, `.ypak` archives, and `LEVEL_MEMORY_MANIFEST`.
 
-- An import step with settings per file, that runs again only for changed files **(G)**
-- Packing a game's files into one archive **(G)**, and downloading extra content
-- Swapping textures, meshes and shaders in the running game when the file changes **(G)**
-- Video playback **(G)**
+- Remaining: glTF 2.0 export, `.blend` headless Blender bridge, optional OpenUSD (`-Dusd=true`), and video playback **(G)**
 
 ### Navigation and game AI
 
@@ -115,8 +97,8 @@ Planned in [roadmap-destruction.md](roadmap-destruction.md) (off-by-default stri
 
 ### Languages and accessibility
 
-- Translated texts with plurals **(G)**. Arabic text and right-to-left lines exist
-- Screen readers **(G)**, subtitles, settings for color blindness
+- Translated texts with plurals **(G)** and 81-language CLDR i18n exist; Arabic text and right-to-left lines exist
+- Screen readers **(G)**: AccessKit on Linux/Windows and Web ARIA are done; macOS/mobile screen readers, subtitles, and settings for color blindness remain
 
 ### Windows and system
 
@@ -167,10 +149,10 @@ Each part fits about one session and leaves everything working with one window:
 
 ### Tools for developers
 
-- A profiler that shows CPU, GPU and memory over time **(G)**. The current numbers and the last 120 frame times are in the performance overlay (F3, [performance_overlay.h](../engine/src/systems/performance_overlay.h)) and in the `[PERF]` line
+- A profiler that shows CPU, GPU and memory over time **(G)**. The current numbers and the last 120 frame times are in the performance overlay (F3, [performance_overlay.h](../engine/src/systems/performance_overlay.h)) and in the `[PERF]` line. Per-thread profiler tracks are in the Editor Profiler pane and **F10** overlay
 - Crash reports with the place in the code, and logs from players' machines
-- Automatic tests of whole games, using recorded input. Recording and replaying input exists
-- Documentation for the API, examples and a template for new games
+- Automatic tests of whole games, using recorded input. Recording and replaying input exists; `zig build test-games` plays [Gem Run](../games/gem_run/README.md) with a bot
+- Documentation for the API ([docs/scripting](scripting/README.md) and **F1** Help), example scenes (`assets/scenes/examples/`), and C/Zig templates for new games exist
 
 ## Directions
 
@@ -182,13 +164,13 @@ Uses for the engine beyond games on one machine, written down during the rendere
 - **VR and AR:** Planned in [roadmap-xr.md](roadmap-xr.md): vibration and floor height, a rig, moving and grabbing for scenes, AR on headsets, on phones (ARCore, ARKit) and in the browser (WebXR).
 - **Non-Euclidean Geometry:** Planned in [roadmap-non-euclidean.md](roadmap-non-euclidean.md): portals and impossible rooms, also to walk through large worlds in a small room in VR, and curved spaces as an optional plugin.
 - **Desktop Environment, Flat and VR/AR:** Planned in [roadmap-desktop.md](roadmap-desktop.md): a Wayland compositor for Linux that shows normal programs on monitors, as panels in VR, and in the real room in AR. First as a window on another desktop, last as a session of its own.
-- **Networked Games:**
-  - **Dedicated headless servers:** Run the same game library without GPU/display by skipping GPU systems and creating `RENDER_SCENE` with `attach_gpu = false`.
-  - **Recipe-based replication & delta updates:** Spawning remote objects transmits the small CPU recipe (`resource_name`, `transform`, `parent_name`, `material_override`, light `desc`); clients hydrate GPU resources locally. A future per-slot `dirty_flags` bitmask (`TRANSFORM`, `VISIBILITY`, `MATERIAL`, `LIGHT`) can drive both network delta compression and P6 GPU-driven SSBO uploads.
-  - **Stable handles across rollback / reconnect / map swaps:** Generational `(index, generation)` handles automatically reject stale packets for destroyed slots, and reconciliation mutates CPU slot state without touching GPU pointers.
+- **Networked Games:** (Steps 1–5 done in [networking-history.md](networking-history.md).)
+  - **Dedicated headless servers:** Implemented in `samples/headless_server/main.c` (`zig build headless-server -Dui=none`), running independent `YWORLD` rooms with `attach_gpu = false` over `ynet` + `net_transport_udp`.
+  - **Recipe-based replication & delta updates:** Implemented in `net_replication.{h,c}` (`ASSET_ID` recipe spawns, `YPROP_NETWORK` baseline-delta bitstreams, quantization, MTU round-robin deferral) and `net_rpc.{h,c}` (typed/raw owner-authorized rate-limited RPCs).
+  - **Stable handles across rollback / reconnect / map swaps:** Generational `NET_ID` ↔ `ENTITY_HANDLE` mapping rejects stale packets cleanly; deterministic world snapshots and rollback come in Networking Steps 7–8.
 - **Cross-Platform App Development (Telegram / Flutter-class):** Planned in [roadmap-apps.md](roadmap-apps.md) (2D-only lean `-Dapp-2d=true` mode, desktop OS shell integration, iOS `UIKit` backend, spring touch physics, optional `HarfBuzz`/`FriBidi` + color emoji, native HW video/camera, OS Keychain + encrypted KV + optional SQLite, deep links, and push notification hooks).
-  - **Already in place:** Native C/Zig footprint with custom arenas (no Chromium/GC/JS bridge); one codebase across Linux (Wayland/X11), Windows, macOS, Android, and Web; hybrid Web DOM backend (`ui_html.c` + `ui_dom.js`) alongside GPU-rendered native UI; battery-friendly idle rendering (`engine_idle_rendering_set`); flexbox layout, virtualized lists, text editing/selection, clipboard, themes, docking, node graphs, color picker, early RTL/Arabic shaping, typing in any language with on-screen keyboards, font fallback, rich text, files dropped onto the window; and crash-resilient rebuildable/swappable GPU backends (P1–P4) for TDR/surface-loss recovery.
-  - **Missing for consumer-grade apps:** OS integration (iOS backend, screen-reader accessibility, multi-window/tray/menu/dialogs/dragging things out to other apps/notifications/fractional HiDPI), production text & media (HarfBuzz + FriBidi, color emoji, SDF/subpixel text, hardware video/audio/camera/mic), 2D-only app mode (skipping 3D shadow/HDR/bloom/IBL passes and 3D pools) plus springy touch feel, and async app services (HTTP/2 + WebSockets + TLS, encrypted local storage, push notifications).
+  - **Already in place:** Native C/Zig footprint with custom arenas (no Chromium/GC/JS bridge); one codebase across Linux (Wayland/X11), Windows, macOS, Android, and Web; hybrid Web DOM backend (`ui_html.c` + `ui_dom.js`) alongside GPU-rendered native UI; battery-friendly idle rendering (`engine_idle_rendering_set`); flexbox layout, virtualized lists, text editing/selection, clipboard, themes, docking, node graphs, color picker, early RTL/Arabic shaping, typing in any language with on-screen keyboards, font fallback, rich text, files dropped onto the window; multi-window (Linux/Windows); tray, notifications, drag-out, system dark/light theme & reduced motion (Linux/Windows); native file dialogs (Linux/Windows; also Web/Android); fractional HiDPI; AccessKit (Linux/Windows) + Web ARIA screen-reader accessibility; async `net_http`/`net_ws`/`net_tls`; and crash-resilient rebuildable/swappable GPU backends (P1–P4) for TDR/surface-loss recovery.
+  - **Missing for consumer-grade apps:** iOS backend, macOS OS shell & multi-window, production text & media (HarfBuzz + FriBidi, color emoji, SDF/subpixel text, hardware video/audio/camera/mic), 2D-only app mode (skipping 3D shadow/HDR/bloom/IBL passes and 3D pools) plus springy touch feel, HTTP/2, encrypted local storage, and push notifications.
 - **AI Training & Inference (Neural Networks without CUDA):** Planned in [roadmap-ai.md](roadmap-ai.md) (standalone `zig build ai-library` / `-Dai-ml=false` default, compute-only headless GPU device, `YAI_COMPUTE_PLUGIN` with WGSL baseline + Vulkan `VK_KHR_cooperative_matrix` `.spv` fast path + optional CUDA/ROCm/Metal plugins, `safetensors`/`GGUF`/`ONNX`, Q4/Q8 quantized LLM inference with KV-cache & CPU offload, autograd/RL training in headless `YWORLD`+`YPHYSICS_WORLD`, and multi-GPU collectives).
   - **Goal:** Train and run neural networks on the engine's own compute layer, using Vulkan or whichever backend fits, instead of requiring CUDA. The same code should then work on NVIDIA, AMD, Intel and mobile GPUs. Natural uses are in-game NPCs and robotics policies trained inside the engine's own simulation, LLMs and other large models, small on-device models in apps, and neural rendering (denoising, upscaling).
   - **Already in place:** Portable compute pipelines and dispatches on Vulkan and WebGPU (`renderer_compute_pipeline_create()`, `renderer_compute_dispatch()`), storage buffers, buffer copy/read, and GPU timestamps. The headless core above (`attach_gpu = false`) suits running many simulations at once to generate training data.

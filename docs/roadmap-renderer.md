@@ -126,7 +126,7 @@ Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, wit
 
 ## Next Steps, by Priority
 
-Each step should fit in one session. Finished steps are removed, and the others keep their numbers, because other roadmaps refer to them.
+Each step should fit in one session. Finished steps are removed (step 6 `keep_original_images` shipped in Editor Step 8), and the others keep their numbers, because other roadmaps refer to them.
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
@@ -136,11 +136,6 @@ The design is agreed: [materials-proposal.md](materials-proposal.md). Materials 
   - **Outline directions in the asset cooker:** they are calculated for every model that loads, which takes the phone 0.5 s of its loading threads for Sponza. Needs a new version of cooked models, so do it together with the next change to them.
   - **The images of effects** stay in memory after the effects are gone. A window's size each, so it only matters on small devices.
   - **To look at with the head moving,** in the headset: the outlines and flags at the edge of the view.
-
-### 6. Compressed textures: size of Android apps
-Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)). `-Druntime-importers=false` leaves the images out: 231 instead of 445 MB for the testbed ([history](assets-history.md#step-3-part-2-cooked-textures-memory-footprints-and-builds-without-importers-2026-12-26)).
-- **Decided:** each project chooses in its export settings (`project.yproj`, see [roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)). Only this setting is missing.
-- **Watch out:** without the images, a GPU that can't read ASTC has no textures.
 
 ### 7. Anti-aliasing in VR
 FXAA is built and off by default ([history](renderer-history.md#anti-aliasing-fxaa)).
@@ -234,7 +229,7 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Decals **(G)**
 - Many copies of any mesh in one draw, for grass and crowds **(G)**. Only the cube stress test does this today
 - Shapes that blend (morph targets), for faces **(G)**. They would run in the skinning shader
-- Characters that share their vertices while in the same pose, and fewer updates for distant ones
+- Characters that share their vertices while in the same pose; distance/frustum LOD throttling (`Animator` URO tiers) is done in [Animation Step 3](animation-history.md)
 - Pictures that face the camera **(G)**. Text in the world and UI panels in the world exist
 - Text in the world with joined letters, from right to left, and with several fonts, such as for Arabic. The engine's UI can do it already, with its own shaper
 - Terrain and wind-bent GPU grass: planned as an optional off-by-default plugin in [roadmap-terrain.md](roadmap-terrain.md). Water (oceans, lakes, spline rivers, underwater) is planned in [roadmap-water.md](roadmap-water.md), and pre-fractured destruction in [roadmap-destruction.md](roadmap-destruction.md)
@@ -260,18 +255,18 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Preparing shaders before they are first seen **(G)**
 - Loading textures and meshes when needed, and staying within the GPU's memory **(G for textures)**
 - Compute work next to drawing (async compute)
-- Recording draws on several threads, or a separate render thread **(G)** — planned in [roadmap-threading.md](roadmap-threading.md) as a compact double-buffered `STAGE_RENDER_EXTRACT` snapshot + configurable 2-stage Pipelined Render Thread (`0-lag` mode kept for OpenXR VR & Web)
+- Recording draws on several threads. Double-buffered `STAGE_RENDER_EXTRACT` & the configurable 2-stage Pipelined Render Thread (`0-lag` for VR/Web, `1-frame overlapped` for desktop/mobile) are done ([threading-history.md](threading-history.md))
 - Steady frame times on Android (frame pacing)
 - Hiding objects by distance **(G)**
 
-**2D games**
+**2D games** (planned in [roadmap-2d.md](roadmap-2d.md))
 - Sprites, animated sprites, tile maps, 2D cameras, parallax layers **(G)**
 - 2D lights and shadows **(G)**, with radiance cascades for bounced light
 - A mode without the 3D passes, also useful for apps
 
 **Safety and tools**
 - Rebuilding the renderer by itself after the GPU is lost. Rebuilding works, but nothing starts it in that case
-- Lines, boxes and shapes for debugging **(G)**, and names for passes in RenderDoc
+- Names for passes in RenderDoc (debug lines, boxes and shapes exist in `renderer/debug_lines.h`, `--debug-lines`)
 - Views for wireframe, normals, overdraw, lights per pixel **(G)**
 - A list of GPU memory per texture, mesh and buffer **(G)**
 - Screenshots in the game **(G)** (`renderer_picture_save()` exists for the picture tests, but the window has to be set up for it) and video recording frame by frame **(G)**

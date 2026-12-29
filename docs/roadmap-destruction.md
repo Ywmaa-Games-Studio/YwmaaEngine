@@ -32,7 +32,7 @@ Optional Destruction Plugin (`plugins/destruction/`, `-Ddestruction=false` defau
 
 ## Constraints
 
-- **Off by default & zero destruction code in `engine/`:** Default builds (`-Ddestruction=false`) compile zero destruction code, cookers, or assets. `plugins/destruction/` compiles strictly against public engine headers so it can move out-of-tree at any time. Opening a `.y_scene` without the plugin loaded preserves unknown component blocks safely ([roadmap-scenes.md](roadmap-scenes.md) Step 4).
+- **Off by default & zero destruction code in `engine/`:** Default builds (`-Ddestruction=false`) compile zero destruction code, cookers, or assets. `plugins/destruction/` compiles strictly against public engine headers so it can move out-of-tree at any time. Opening a `.y_scene` without the plugin loaded preserves unknown component blocks safely ([scenes-history.md](scenes-history.md)).
 - **Zero overhead for intact objects:** An undamaged building, crate, or pillar renders as one ordinary static mesh with one collider — zero connectivity traversal, zero per-chunk transforms, and zero extra draw calls until struck.
 - **Zero runtime CSG/Boolean hitches in v1:** All Voronoi, clustered, radial, splinter, and brick fracture trees and Jolt convex hulls are pre-cooked offline (`zig build assets`) with exact byte sizes recorded in `ASSET_MEMORY_FOOTPRINT` / `LEVEL_MEMORY_MANIFEST`. (Runtime single-plane slicing is post-v1.)
 - **Strict debris memory & physics budgets:** Dynamic chunk bodies draw from a fixed `YHEAP` / `POOL_ALLOCATOR` pool with zero steady-state allocations; per-tier active-body caps keep Mali-G610, Quest 3S VR, and WebGPU frame times bounded even under chain-reaction explosions.

@@ -1,9 +1,5 @@
 #include "gem_run.h"
 
-#include "core/yname.h"
-#include "math/ymath.h"
-#include "scene/scene_audio.h"
-
 GAME_COMPONENTS components;
 
 YPROPERTY_STRUCT(PLAYER, ((PLAYER){.speed = 5.0f, .jump_speed = 6.0f, .camera_distance = 6.0f}),
@@ -58,13 +54,8 @@ Vector3 place_get(const GAME* game, ENTITY_HANDLE entity) {
 }
 
 void sound_play(GAME* game, const char* name) {
-    const yname wanted = yname_create(name);
-    for (ENTITY_HANDLE entity = game->scene; entity_handle_is_valid(entity); entity = scene_tree_next(game->tree, game->scene, entity)) {
-        const NAME_COMP* found = yworld_get(game->tree->world, entity, game->tree->name);
-        if (!found || found->name != wanted) continue;
-        scene_audio_play(game->audio, entity);
-        return;
-    }
+    const ENTITY_HANDLE entity = yentity_find(game->tree, game->scene, name);
+    if (entity_handle_is_valid(entity)) scene_audio_play(game->audio, entity);
 }
 
 void level_move(GAME* game) {
@@ -73,7 +64,7 @@ void level_move(GAME* game) {
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {components.mover, tree->transform}});
     while (yquery_next(&query)) {
         MOVER* movers = yquery_column(&query, components.mover);
-        TRANSFORM_COMP* transforms = yquery_column(&query, tree->transform);
+        TRANSFORM_COMP* transforms = yquery_transforms_mut(&query, tree);
         for (u32 i = 0; i < query.count; ++i) {
             MOVER* mover = &movers[i];
             if (!mover->has_origin) mover->origin = transforms[i].position;
@@ -82,16 +73,14 @@ void level_move(GAME* game) {
             const f32 part = 0.5f - 0.5f * ycos((seconds / YMAX(mover->seconds, 0.1f) + mover->start) * Y_2PI);
             transforms[i].position = Vector3_add(mover->origin, Vector3_multiply_scalar(mover->way, part));
         }
-        yquery_tag_add(&query, tree->dirty);
     }
     query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {components.spinner, tree->transform}});
     while (yquery_next(&query)) {
         const SPINNER* spinners = yquery_column(&query, components.spinner);
-        TRANSFORM_COMP* transforms = yquery_column(&query, tree->transform);
+        TRANSFORM_COMP* transforms = yquery_transforms_mut(&query, tree);
         for (u32 i = 0; i < query.count; ++i) {
-            const Quaternion turn = Quaternion_from_axis_angle(Vector3_up(), deg_to_rad(spinners[i].speed * game->delta_time), true);
-            transforms[i].rotation = Quaternion_normalize(Quaternion_multiply(turn, transforms[i].rotation));
+            ytransform_rotate_y(&transforms[i], spinners[i].speed * game->delta_time);
+            transforms[i].rotation = Quaternion_normalize(transforms[i].rotation);
         }
-        yquery_tag_add(&query, tree->dirty);
     }
 }

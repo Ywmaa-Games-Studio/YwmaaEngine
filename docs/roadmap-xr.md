@@ -117,7 +117,7 @@ Before the first AR work on phones or the web, so that OpenXR's types don't spre
 - **Done when:** the VR course runs in the Quest's browser, at the start with its flag on, and the page works as before without a headset.
 
 ### 10. XR in the Editor
-- **Scope:** Play on the headset with one click (build, install, start, log), a preview with the simulated backend, warnings for scenes that are too heavy for a standalone headset, and ready scenes: "VR game" and "AR app". Settings for hands, passthrough and rates in `project.yproj`, which fill in the Android manifest.
+- **Scope:** Play on the headset with one click (build, install, start, log — see [Editor Step 22](roadmap-editor.md#22-one-click-android--quest-debug-deploy-adb)), a preview with the simulated backend, warnings for scenes that are too heavy for a standalone headset, and ready scenes: "VR game" and "AR app". Settings for hands, passthrough and rates in `project.yproj`, which fill in the Android manifest.
 - **Files:** `editor_lib/src/`, `build.zig`, `android/`.
 - **Done when:** from a new project to a running VR scene on the Quest without a terminal.
 

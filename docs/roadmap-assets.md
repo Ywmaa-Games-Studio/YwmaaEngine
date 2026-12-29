@@ -69,20 +69,20 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [asset_memory_analyzer.h](../engine/src/assets/asset_memory_analyzer.h) | Walks recursive `ASSET_ID` dependencies (including cooked model `.y_material` outputs), classifies lifetime tiers (`PERSISTENT`/`SHARED`/`LEVEL_EXCLUSIVE`), builds `LEVEL_MEMORY_MANIFEST`s, and checks budgets before loading |
 | [asset_pak_writer.h](../engine/src/assets/asset_pak_writer.h) | Deterministic `.ypak` packer used by `zig build assets -- --pack` and `ywmaa pack` / `ywmaa export` |
 | [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text |
-| [ytext.h](../engine/src/core/ytext.h) | The text format of `.import` and `.y_material` files, later of scenes, prefabs and projects |
+| [ytext.h](../engine/src/core/ytext.h) | The canonical text format shared by `.import`, `.y_material`, `.y_scene`, `.y_anim`, `.y_anim_graph`, and `project.yproj` |
 | [asset_import.h](../engine/src/assets/asset_import.h) | `.import` files: the IDs of a file and its parts. `zig build assets` writes the missing ones |
 | [asset_registry.h](../engine/src/assets/asset_registry.h) | Finds assets and parts by ID or path, and what uses them. Scans the folders on PCs, reads `asset_index.bin` on Android and the web |
 | [asset_system.h](../engine/src/systems/asset_system.h) | Everything loaded from a file, once for all who use it: handles, counting, loading on worker threads, and loading again when files change. Knows no kind of asset and not the renderer |
 | [asset_handle.h](../engine/src/assets/asset_handle.h) | `TEXTURE_HANDLE`, `MATERIAL_HANDLE`, `MODEL_HANDLE`, `SKY_HANDLE`, `SOUND_HANDLE`: what code keeps instead of pointers |
 | [model_system.h](../engine/src/systems/model_system.h), [skybox.h](../engine/src/resources/skybox.h), [audio_system.h](../engine/src/audio/audio_system.h) | Models, skies and sounds as assets. Models load without a renderer too |
 | [render_commands.h](../engine/src/renderer/render_commands.h) | Work for the GPU from the main thread that doesn't wait for the Render Thread, and what is freed once no picture uses it |
-| [yname.h](../engine/src/core/yname.h) | `yname`: a text as a `u64`, the same in every run. Nothing uses it yet |
+| [yname.h](../engine/src/core/yname.h) | `yname`: a text as a `u64`, the same in every run. Used across `YWORLD`, `NAME_COMP`, `AUDIO_SOURCE_COMP.bus`, `plugin_schedule`, animation, scripting, and `net_replication` |
 | `engine/src/systems/{texture,material,geometry,shader,animation}_system.{h,c}` | Textures and materials as assets, with old functions by name that pass on to them. Geometries, shaders and animations: what the GPU needs, without files |
 
 **What's missing for an Editor:**
 - Shaders and fonts are still found by name. A `.y_material` finds its shader by ID when it is loaded, but not one that is moved while the program runs.
 - Fonts aren't loaded again when they change.
-- Of `[settings]` and `[sub_asset_overrides]` in `.import` files, only those of the example below are applied. Loops of animations, for one, aren't.
+- Of `[settings]` and `[sub_asset_overrides]` in `.import` files, clip events (`anim:<name>.events`), named sockets (`skel:<name>.sockets`), and the model settings below are applied. Loops of animations, for one, aren't.
 - Without importers, a GPU that can't read the compressed textures shows none: nothing unpacks them.
 - `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
 - No DCC export path (glTF / USD) from scenes or assets.
@@ -253,7 +253,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 - **Editor Asset Browser thumbnail cache:** render previews of meshes, materials, and prefabs into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Patch / DLC `.ypak` overlays:** priority-stacked mounts already exist in `vfs_pak.h` (higher priority overrides base assets by path or `ASSET_ID`); patch distribution and editor UI remain.
 - **Progressive streaming:** mip-level texture streaming and mesh LOD streaming (pairs with [Renderer Roadmap](roadmap-renderer.md) Steps 6 and 10).
-- **Audio & video importers:** plug into `ASSET_IMPORTER_PLUGIN` once Audio and Video land in [Engine Roadmap](roadmap-engine.md).
+- **Video importers & audio transcoding:** plug into `ASSET_IMPORTER_PLUGIN` once Video lands in [Engine Roadmap](roadmap-engine.md). Runtime audio clip decoding (`.wav`, `.ogg`, `.flac`, `.mp3`) already exists in [yaudio_clip.h](../engine/src/audio/yaudio_clip.h).
 
 ## What other engines do
 

@@ -1,12 +1,7 @@
 #include "gem_run.h"
 
-#include "core/logger.h"
 #include "core/ymemory.h"
-#include "input/input.h"
 #include "io/filesystem.h"
-#include "math/ymath.h"
-#include "scene/scene_audio.h"
-#include "scene/scene_physics.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,9 +192,14 @@ static void fixed_update(GAME* game) {
 static void stop(GAME* game) {
     if (game->render_scene) input_mouse_lock(false);
     yfree(game->state);
+    game->state = 0;
+}
+
+static void unload(void) {
+    components = (GAME_COMPONENTS){0};
 }
 
 GAME_LIB_EXPORT b8 gem_run_create(GAME_LIB* out_library) {
-    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = components_register, .start = start, .update = update, .fixed_update = fixed_update, .stop = stop};
+    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = components_register, .unload = unload, .start = start, .update = update, .fixed_update = fixed_update, .stop = stop};
     return true;
 }

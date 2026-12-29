@@ -32,7 +32,7 @@ Optional Terrain Plugin (`plugins/terrain/`, `-Dterrain=false` default; enabled 
 
 ## Constraints
 
-- **Off by default & zero terrain code in `engine/`:** Default builds (`-Dterrain=false`) compile zero terrain code, shaders, or assets. `plugins/terrain/` compiles strictly against public engine headers so it can move out-of-tree into its own repository at any time. Opening a `.y_scene` without the plugin loaded preserves unknown terrain component blocks cleanly ([roadmap-scenes.md](roadmap-scenes.md) Step 4).
+- **Off by default & zero terrain code in `engine/`:** Default builds (`-Dterrain=false`) compile zero terrain code, shaders, or assets. `plugins/terrain/` compiles strictly against public engine headers so it can move out-of-tree into its own repository at any time. Opening a `.y_scene` without the plugin loaded preserves unknown terrain component blocks cleanly ([scenes-history.md](scenes-history.md)).
 - **No hardware tessellation dependency:** All displacement uses pure WGSL vertex-shader heightmap sampling + continuous GPU geomorphing (`naga` on Vulkan, native on WebGPU/Web). Works identically on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), WebGPU, Android (Mali-G610), Quest 3S VR multiview + foveation, and browsers.
 - **PC quality ↔ mobile/Quest/Web scalability from one asset:** Quality tiers adjust CDLOD distance/depth, 2-layer vs. 4-layer + triplanar shading, foliage density, and shadow-caster LOD without authoring separate terrains per platform.
 - **Zero steady-state per-frame heap allocations:** Tile pools, quadtree patch buffers, foliage instance buffers, and brush scratch live in fixed `YHEAP` / `POOL_ALLOCATOR` / `frame_allocator` arenas tracked by `ASSET_MEMORY_FOOTPRINT` / `LEVEL_MEMORY_MANIFEST`.

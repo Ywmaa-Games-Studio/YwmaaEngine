@@ -1,9 +1,5 @@
 #include "gem_run.h"
 
-#include "math/ymath.h"
-#include "scene/scene_animation.h"
-#include "scene/scene_physics.h"
-
 #define EYE_HEIGHT 1.4f
 #define RUN_PACE 3.6f         // how fast the ground goes by under the feet of the animation, in m/s
 #define EDGE_SECONDS 0.1f     // a jump still works that long after walking over an edge
@@ -84,25 +80,21 @@ void player_hit(GAME* game, ENTITY_HANDLE hazard) {
 
 void player_come_back(GAME* game) {
     GEM_RUN* run = game->state;
-    TRANSFORM_COMP* transform = yworld_get(game->tree->world, run->player, game->tree->transform);
     CHARACTER_CONTROLLER_COMP* character = yworld_get(game->tree->world, run->player, game->tree->character_controller);
-    if (!transform || !character) return;
-    transform->position = run->come_back;
+    if (!character || !yentity_position_set(game->tree, run->player, run->come_back)) return;
     character->velocity = (Vector3){0};
     run->safe_seconds = SAFE_SECONDS;
     run->pushed_seconds = 0.0f;
-    yworld_add(game->tree->world, run->player, game->tree->dirty, 0);
 }
 
 // Which animation fits to what the character does.
 static void figure_show(GAME* game, ENTITY_HANDLE figure) {
     GEM_RUN* run = game->state;
-    const SCENE_TREE* tree = game->tree;
+    SCENE_TREE* tree = game->tree;
     const CHARACTER_CONTROLLER_COMP* character = yworld_get(tree->world, run->player, tree->character_controller);
-    TRANSFORM_COMP* transform = yworld_get(tree->world, figure, tree->transform);
     MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, figure, tree->mesh_instance);
     ANIMATOR_COMP* animator = yworld_get(tree->world, figure, tree->animator);
-    if (!character || !transform || !mesh || !animator) return;
+    if (!character || !yentity_transform_get(tree, figure) || !mesh || !animator) return;
 
     const f32 speed = ysqrt(character->velocity.x * character->velocity.x + character->velocity.z * character->velocity.z);
     const b8 is_in_air = !character->is_on_ground && (run->has_jumped || character->air_time > 0.15f);
@@ -124,15 +116,14 @@ static void figure_show(GAME* game, ENTITY_HANDLE figure) {
 
     // It looks where it goes, but not while it is thrown away.
     if (speed > 0.4f && run->pushed_seconds <= 0.0f) run->figure_yaw += angle_between(run->figure_yaw, yatan2(character->velocity.x, character->velocity.z)) * YMIN(game->delta_time * 12.0f, 1.0f);
-    transform->rotation = turned_by(0.0f, run->figure_yaw);
+    yentity_rotation_set(tree, figure, turned_by(0.0f, run->figure_yaw));
     // It blinks while nothing can happen to it.
     mesh->is_hidden = run->screen == SCREEN_PLAY && ysin(run->safe_seconds * 30.0f) > 0.3f;
-    yworld_add(tree->world, figure, tree->dirty, 0);
 }
 
 void player_show(GAME* game) {
     GEM_RUN* run = game->state;
-    const SCENE_TREE* tree = game->tree;
+    SCENE_TREE* tree = game->tree;
     const PLAYER* found = yworld_get(tree->world, run->player, components.player);
     if (!found) return;
     const PLAYER player = *found;  // The pointer is wrong as soon as a component is added.
@@ -148,7 +139,7 @@ void player_show(GAME* game) {
         run->yaw += 0.25f * game->delta_time;
     }
 
-    TRANSFORM_COMP* camera = yworld_get(tree->world, player.camera, tree->transform);
+    TRANSFORM_COMP* camera = yentity_transform_mut(tree, player.camera);
     if (!camera) return;
     camera->rotation = turned_by(run->pitch, run->yaw);
     const Vector3 back = Vector3_transform((Vector3){{{0.0f, 0.0f, 1.0f}}}, Quaternion_to_Matrice4(camera->rotation));
@@ -161,5 +152,4 @@ void player_show(GAME* game) {
     run->camera_distance = YMIN(room, run->camera_distance + game->delta_time * 6.0f);
     // It is below the player in the scene, so it follows in the same frame.
     camera->position = Vector3_add((Vector3){{{0.0f, EYE_HEIGHT, 0.0f}}}, Vector3_multiply_scalar(back, run->camera_distance));
-    yworld_add(tree->world, player.camera, tree->dirty, 0);
 }

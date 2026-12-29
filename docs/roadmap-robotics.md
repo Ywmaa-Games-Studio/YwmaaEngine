@@ -66,7 +66,7 @@ Each step fits roughly one session.
 - **Done when:** Each sensor streams realistic timestamped readings with verified noise/bias statistics and debug-line point-cloud/frustum visualization.
 
 ### 4. Domain Randomization & 100-World Headless RL Environment API
-- **Scope:** Wrap parallel headless `YWORLD` + `YPHYSICS_WORLD` instances behind a clean batched Gym/Isaac-style C API (`yrobot_env_step`, `yrobot_env_reset`, observations/actions/rewards/dones) with per-episode domain randomization (friction, mass, inertia, motor strength, sensor noise, latency, visual lighting) and microsecond binary snapshot resets — wired directly to [roadmap-ai.md](roadmap-ai.md) Step 7 PPO trainer.
+- **Scope:** Wrap parallel headless `YWORLD` + `YPHYSICS_WORLD` instances (deterministic Jolt mode & binary snapshot resets are already done in [Physics Step 7](physics-history.md): `-Dphysics-deterministic=true`, 378k steps/s & 6,316 resets/s across 100 worlds) behind a clean batched Gym/Isaac-style C API (`yrobot_env_step`, `yrobot_env_reset`, observations/actions/rewards/dones) with per-episode domain randomization (friction, mass, inertia, motor strength, sensor noise, latency, visual lighting) and microsecond binary snapshot resets — wired directly to [roadmap-ai.md](roadmap-ai.md) Step 7 PPO trainer.
 - **Files:** `engine/src/robotics/yrobot_env.{h,c}`, `samples/robotics_rl/`.
 - **Done when:** A 100-world headless locomotion/balance task steps and resets cleanly in pure C/Vulkan with zero Python/CUDA bridge, reporting steps/sec and peak RAM.
 

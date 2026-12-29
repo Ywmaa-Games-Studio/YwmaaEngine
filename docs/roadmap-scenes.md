@@ -15,10 +15,11 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
   │     ├── ytext delta serializer (.y_scene)
   │     ├── Shared engine/core Undo/Redo journal (yundo.h)
   │     ├── Editor Inspector UI (engine + hot-reloaded game_lib types)
-  │     └── Future network delta replication
+  │     └── Network delta replication (net_replication.{h,c}, Networking Step 5)
   ├── RENDER_SCENE sync bridge (one-way push of dirty transforms/meshes/lights/cameras;
   │                             attach_gpu = false for headless simulations & servers)
-  └── Logic & pluggable Script slot (C/Zig game_lib systems first; future YScript / WASM / graphs)
+  └── Logic & Script slot (C/Zig game_lib via script_native + SCRIPT_COMP / SCRIPT_BACKEND;
+                           future WASM / YScript / visual graphs)
 ```
 
 ## Constraints
@@ -50,13 +51,14 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
 | [scene_physics.h](../engine/src/scene/scene_physics.h) | Makes `RigidBody`, `Collider`, `TriggerArea` and `CharacterController` come to life, beside a scene tree ([physics-history.md](physics-history.md)) |
 | [scene_audio.h](../engine/src/scene/scene_audio.h) | Makes `AudioSource` and `AudioListener` heard, beside a scene tree ([audio-history.md](audio-history.md)) |
-| [scene_animation.h](../engine/src/scene/scene_animation.h) | Moves the models of entities with an `Animator`, beside a scene tree ([animation-history.md](animation-history.md)) |
+| [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs `Animator`, `JointAttachment` and `TimelinePlayer` beside a scene tree ([animation-history.md](animation-history.md)) |
+| [script_components.h](../engine/src/scripting/script_components.h), [yscript_backend.h](../engine/src/scripting/yscript_backend.h), [script_native.h](../engine/src/scripting/script_native.h), [ywmaa.h](../engine/src/ywmaa.h) | `Script` component (`SCRIPT_COMP`), pluggable `SCRIPT_BACKEND` ABI, native C/Zig `game_lib` backend, and C umbrella header ([scripting-history.md](scripting-history.md)) |
 | [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Skies as assets: `.y_sky` files. The `Sky` component refers to one |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
 | [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged fixed-size storage with 32-bit generational `POOL_HANDLE`s and bitmask iteration |
 | [yheap.h](../engine/src/memory/yheap.h) | Independent named TLSF heaps (fixed/multi-bank/growable) plugging into containers via `allocator_yheap()` |
 | [job_system.h](../engine/src/systems/job_system.h) | Multi-threaded worker pool for parallel archetype chunk execution |
-| `y_script` branch (`engine/plugins/yscript/`) | Early plugin-based typed interpreter prototype (`.yscript` files with `Vector2/3/4` & `Array`); candidate backend for the reserved `Script` slot later |
+| `y_script` branch (`engine/plugins/yscript/`) | Early plugin-based typed interpreter prototype (`.yscript` files with `Vector2/3/4` & `Array`); planned to port onto `SCRIPT_BACKEND` in [roadmap-scripting.md](roadmap-scripting.md) Step 5 |
 
 ## Core Design
 
@@ -136,8 +138,8 @@ One group is one Ctrl+Z. It begins with `edit_started` and ends with `edit_commi
 
 ### Game Logic & Pluggable Scripting
 
-- **Primary (ships first):** C/Zig components and systems registered by the project's hot-reloadable `game_lib` (`.so`/`.dll`).
-- **Reserved extension point:** a `Script` component slot + `SCRIPT_BACKEND` plugin vtable so a scripting language can attach cleanly later without changing the scene format or ECS — candidates include **YScript** (prototype on the `y_script` branch, `engine/plugins/yscript/`), WebAssembly, or node-graph visual scripting.
+- **Implemented ([scripting-history.md](scripting-history.md), Steps 1–2):** `YSCRIPT_RUNTIME`, `SCRIPT_BACKEND` plugin vtable, handle-based `yhost_*` API, reflected `Script` component (`SCRIPT_COMP` + `SCRIPT_WORLD_RUNNER`), native C/Zig `game_lib` backend (`script_native.{h,c}`), `ywmaa.h` umbrella header, and Zig SDK (`@import("ywmaa")`).
+- **Planned next ([roadmap-scripting.md](roadmap-scripting.md)):** WebAssembly (WAMR / browser WebAssembly), capability-sandboxed mods, optional **YScript** (ported from the `y_script` branch), and bi-directional visual scripting.
 
 ## Steps
 

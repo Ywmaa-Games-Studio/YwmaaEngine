@@ -16,13 +16,20 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 - [Versioning & Releases](docs/versioning.md) — SemVer policy, ABI version table, project compatibility, and release checklist
 - [Changelog](CHANGELOG.md) — release history and notable changes
 - [Scripting](docs/scripting/README.md) — how to write a game's own code in C or Zig: a guide and a reference, also in the editor with F1
-- [Memory Roadmap](docs/roadmap-memory.md) — how the heap works, benchmarks and next steps
-- [Memory History](docs/memory-history.md) — finished steps and benchmark results
-- [Engine Roadmap](docs/roadmap-engine.md) — what is missing outside rendering (physics, audio, editor and more) and long-term directions
-- [Editor Roadmap](docs/roadmap-editor.md) — how the editor is planned, and next steps
-- [Editor History](docs/editor-history.md) — what the editor can do so far
-- [Renderer Roadmap](docs/roadmap-renderer.md) — architecture, how to build, test and benchmark, and next steps
-- [Renderer History](docs/renderer-history.md) — finished phases and benchmark results
+- [Scripting Roadmap](docs/roadmap-scripting.md) · [History](docs/scripting-history.md) — `SCRIPT_BACKEND` ABI, native C/Zig SDK, WebAssembly, YScript, Visual Scripting, and modding
+- [Assets Roadmap](docs/roadmap-assets.md) · [History](docs/assets-history.md) — VFS mounts, `ASSET_ID`, `ASSET_DOC` cooker, `.ypak`, and level memory manifests
+- [Scenes Roadmap](docs/roadmap-scenes.md) · [History](docs/scenes-history.md) — `YWORLD` Archetype ECS, scene trees, inheritance, reflection, and undo/redo
+- [Threading Roadmap](docs/roadmap-threading.md) · [History](docs/threading-history.md) — `job_system` v2, parallel scheduler DAG, pipelined Render Thread, and CPU topology
+- [Physics Roadmap](docs/roadmap-physics.md) · [History](docs/physics-history.md) — Jolt 3D physics, characters, deterministic snapshots, and planned Box2D 2D
+- [Audio Roadmap](docs/roadmap-audio.md) · [History](docs/audio-history.md) — `miniaudio`, `YAUDIO_GRAPH` DSP runtime, named buses, and 3D scene audio
+- [Animation Roadmap](docs/roadmap-animation.md) · [History](docs/animation-history.md) — curves, timelines, `ANIM_GRAPH`, root motion, attachments, and LOD
+- [Networking Roadmap](docs/roadmap-networking.md) · [History](docs/networking-history.md) — sockets, `ynet`, TLS/HTTP/WebSocket/WebRTC, replication, RPCs, and dedicated server
+- [Memory Roadmap](docs/roadmap-memory.md) · [History](docs/memory-history.md) — how the heap works, benchmarks and next steps
+- [Engine Roadmap](docs/roadmap-engine.md) — what is missing outside rendering and long-term directions
+- [Editor Roadmap](docs/roadmap-editor.md) · [History](docs/editor-history.md) — how the editor is planned, and what it can do so far
+- [Renderer Roadmap](docs/roadmap-renderer.md) · [History](docs/renderer-history.md) — architecture, how to build, test and benchmark, and next steps
+- [UI System](docs/UISystem.md) · [History](docs/ui-history.md) — `ywmaa_ui` layout, widgets, text, accessibility, and HTML/software backends
+- [Input](docs/Input.MD) · [Roadmap](docs/roadmap-input.md) — keyboard, mouse, touch, pen, gamepad, IME, and XR input
 
 # why AMRT as a name 
 
@@ -57,7 +64,11 @@ A small, complete game made in the editor is in [games/gem_run](games/gem_run/RE
 
 Choosing the UI libraries : ```zig build -Dui=ywmaa,imgui``` builds the engine's own UI (`ywmaa`, the default), Dear ImGui (`imgui`), both, or neither (`none`). Add ```-- --ui=imgui``` to `zig build run` to load only some of the built ones.
 
-Building without sound output : ```zig build -Daudio=none```
+Standalone CLI & export : `ywmaa run <project|.ypak|bundle>`, `ywmaa cook [project]`, `ywmaa pack <project>`, and `ywmaa export <project>`. Pre-compiled export templates are built with ```zig build export-template```.
+
+Headless dedicated server : ```zig build headless-server -Dui=none``` builds the multi-world server sample in `samples/headless_server/`.
+
+Optional build flags : ```-Daudio=none``` (no audio output), ```-Dphysics=none``` (no 3D physics), ```-Dphysics-deterministic=true|false``` (default `true`), ```-Dnet=false``` (no networking/crypto/TLS), ```-Dwebrtc=true``` (optional native `libdatachannel` WebRTC plugin), ```-Druntime-importers=false``` (cooked assets only), ```-Daccessibility=false``` (no AccessKit screen-reader integration).
 
 You can find the binaries in zig-out : ```zig-out/bin/ & zig-out/lib/```
 
@@ -177,7 +188,6 @@ To try it without a headset, Monado has a simulated one: ```SIMULATED_ENABLE=1 m
 
 ### Known limitations
 
- - Colors look lighter than on desktop: the engine doesn't render in linear color space yet, while headsets expect sRGB eye images.
  - The 2D UI (debug text) is drawn in each eye like a HUD, and mouse picking is disabled in VR.
  - The desktop window stays black while rendering in VR (no mirror view yet).
 

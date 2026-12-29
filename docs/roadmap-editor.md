@@ -71,7 +71,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Zero-compiler first-class (Godot-style download & run):** The standalone `ywmaa` binary doubles as Editor, Play Runner (`--run`), cooker (`cook`), and exporter (`export`) with an in-process `.ypak` packer, pure-C/Zig APK v2 signer, and pre-compiled Export Templates — zero `zig`, JDK, NDK, or Android SDK required for end users. System `zig` (or `.ywmaa/toolchain/`) is an optional upgrade for C/Zig `game_lib`, `.yscript` AOT, and custom static plugin linking.
 - **Crash-isolated Play by default:** Child-process Play ensures a segfault or assert in game code never loses unsaved scene edits.
 - **Prerequisites from sibling roadmaps:**
-  - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
+  - **Assets Steps 1–5** ([roadmap-assets.md](roadmap-assets.md), done): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints, `.ypak`, and `LEVEL_MEMORY_MANIFEST`.
   - **Scenes** ([roadmap-scenes.md](roadmap-scenes.md), done): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`, and shared `yundo`.
   - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), cameras that draw into textures (done: `renderer/camera_texture.h`), and debug lines (done: `renderer/debug_lines.h`).
 
@@ -195,7 +195,7 @@ Chosen by the owner on 2026-12-28, for later. The camera itself is done ([editor
 - [ ] **Kinds of drawing** for each view: unlit, wireframe, normals, only the light, and how much is drawn over each other. They need passes or shader variants in the renderer, so they are to be planned together with [roadmap-renderer.md](roadmap-renderer.md).
 
 ### 21. Export Template Manager (Auto-Download & Versioned Cache)
-- **Why it waits:** Needs `net_tls` + async `net_http` from [Networking Step 3](roadmap-networking.md#3-app-protocols-tls-net_tls-async-httphttps-net_http--websocket-net_ws) for real `https://` downloads without rolling custom TLS or shelling out to OS tools (so it also works on Windows and Step 16's Android editor). Local folder / `.zip` / `.tpz` installs already have `yzip_extract_to_dir()` and `apk_sha256()` in `engine/src/tools/apk_sign.{h,c}`.
+- **Prerequisites met:** `net_tls` + async `net_http` from [Networking Step 3](roadmap-networking.md) are **done** ([networking-history.md](networking-history.md)), enabling real `https://` downloads without rolling custom TLS or shelling out to OS tools (so it also works on Windows and Step 16's Android editor). Local folder / `.zip` / `.tpz` installs already have `yzip_extract_to_dir()` and `apk_sha256()` in `engine/src/tools/apk_sign.{h,c}`.
 - **Scope:**
   - **Versioned Editor Cache (`cache://export_templates/<version>/`):** Split a stable release/template version string (e.g. `YVERSION_RELEASE`, without the per-build unix timestamp currently in `YVERSION`) so templates are strictly matched to the editor version (Godot-style). `export_template_find()` checks the versioned Editor Cache first and warns/offers install on mismatch.
   - **Unified Download / Install Sources:** Accepts either a real `https://` URL (default release mirror + custom URL, with `sha256sums.txt` verification via `apk_sha256()`), a local `.tpz`/`.zip` archive (extracted via `yzip_extract_to_dir()`), or a local folder path treated as a download source — all staged atomically into `cache://export_templates/<version>/` with progress and cancel. Supports full bundle or per-target installs (`linux`, `windows`, `web`, `android`, `quest`).
@@ -235,7 +235,7 @@ Chosen by the owner on 2026-12-28, for later. The camera itself is done ([editor
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **GPU times of the Viewport in parts:** the performance overlay shows only the whole in the editor, because pictures for textures aren't measured by shadows, world and effects.
-- **Scripting Editor Integration** once a scripting backend (`YScript` / WASM / visual graph) lands in [roadmap-scenes.md](roadmap-scenes.md). Each one gets its pages in [docs/scripting](scripting/README.md).
+- **Scripting Editor Integration** as additional scripting backends (`YScript` / WASM / visual graph) land in [roadmap-scripting.md](roadmap-scripting.md) (Steps 1–2 done). Each one gets its pages in [docs/scripting](scripting/README.md).
 - **More for Help:** pages for shaders and materials, pages of plugins, and opening web addresses with a click.
 - **Plugin Manager Panel:** the list of step 11 for all plugins of the plugin system: browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).
 

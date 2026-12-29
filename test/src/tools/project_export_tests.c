@@ -16,6 +16,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #define EXPORT_TEST_DIR ".zig-cache/project_export_test"
 
 static b8 write_text(const char* path, const char* text) {
@@ -160,6 +165,234 @@ static u8 tier1_linux_android_export_and_pak_boot(void) {
     return true;
 }
 
+static u8 tier2_zig_export_without_template(void) {
+#define T2_DIR ".zig-cache/project_export_tier2_test"
+#define T2_PROJ T2_DIR "/proj"
+#define T2_EMPTY_TPL T2_DIR "/empty_templates"
+#define T2_ENGINE T2_DIR "/mock_engine"
+#define T2_NO_BUILD_ENGINE T2_DIR "/engine_no_build"
+    filesystem_list(T2_DIR, clean_dir, T2_DIR);
+
+    // 1. export_engine_source_find requires both engine/src/core/game_lib.h and build.zig.
+    expect_to_be_true(write_text(T2_ENGINE "/engine/src/core/game_lib.h", "// header\n"));
+    expect_to_be_true(write_text(T2_ENGINE "/build.zig", "// build\n"));
+    expect_to_be_true(write_text(T2_NO_BUILD_ENGINE "/engine/src/core/game_lib.h", "// header\n"));
+    char found_root[VFS_PATH_MAX] = {0};
+    expect_to_be_true(export_engine_source_find(0, T2_ENGINE, 0, found_root));
+    expect_to_be_true(strcmp(found_root, T2_ENGINE) == 0);
+    expect_to_be_false(export_engine_source_find(0, T2_NO_BUILD_ENGINE, 0, found_root));
+
+    PROJECT proj;
+    expect_to_be_true(filesystem_create_parent_folders(T2_PROJ "/x"));
+    expect_to_be_true(project_create(T2_PROJ, "Export Demo", &proj));
+
+    // Seed an empty template dir so ambient templates are never picked up.
+    expect_to_be_true(filesystem_create_parent_folders(T2_EMPTY_TPL "/x"));
+
+    // 2. Missing template with no_zig = true fails cleanly.
+    PROJECT_EXPORT_PRESET preset;
+    project_export_preset_defaults(&preset);
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_no_zig");
+    EXPORT_RUN_RESULT res;
+    const EXPORT_RUN_CONFIG no_zig_cfg = {
+        .project_in_memory = &proj,
+        .target = EXPORT_TARGET_LINUX,
+        .preset_override = &preset,
+        .templates_dir = T2_EMPTY_TPL,
+        .engine_root_override = T2_ENGINE,
+        .no_zig = true,
+    };
+    expect_to_be_false(export_project_run(&no_zig_cfg, &res));
+    expect_to_be_true(!res.ok && res.error[0] != 0);
+
+    // 3. Missing template with preset.aot_on_export = EXPORT_AOT_OFF fails cleanly.
+    project_export_preset_defaults(&preset);
+    preset.aot_on_export = EXPORT_AOT_OFF;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_aot_off");
+    const EXPORT_RUN_CONFIG aot_off_cfg = {
+        .project_in_memory = &proj,
+        .target = EXPORT_TARGET_LINUX,
+        .preset_override = &preset,
+        .templates_dir = T2_EMPTY_TPL,
+        .engine_root_override = T2_ENGINE,
+    };
+    expect_to_be_false(export_project_run(&aot_off_cfg, &res));
+    expect_to_be_true(!res.ok && res.error[0] != 0);
+
+#ifndef _WIN32
+    char cwd[VFS_PATH_MAX];
+    expect_to_be_true(getcwd(cwd, sizeof(cwd)) != 0);
+
+    // Prepare valid seed web zip and seed android apk inside T2_ENGINE.
+    expect_to_be_true(write_text(T2_DIR "/web_seed/index.html", "<html><head><title>Template</title></head></html>"));
+    const YZIP_INPUT_FILE web_files[] = {{T2_DIR "/web_seed/index.html", "index.html", 0}};
+    char err[256] = {0};
+    expect_to_be_true(yzip_write_stored(T2_ENGINE "/seed_web.zip", web_files, 1, err, sizeof(err)));
+
+    u8 axml[256];
+    const u32 axml_size = build_min_axml(axml);
+    expect_to_be_true(filesystem_create_parent_folders(T2_DIR "/axml/AndroidManifest.xml"));
+    expect_to_be_true(filesystem_write_file(T2_DIR "/axml/AndroidManifest.xml", axml, axml_size));
+    const YZIP_INPUT_FILE tpl_files[] = {{T2_DIR "/axml/AndroidManifest.xml", "AndroidManifest.xml", 4}};
+    expect_to_be_true(yzip_write_stored(T2_ENGINE "/seed_android.apk", tpl_files, 1, err, sizeof(err)));
+
+    // Write executable mock zig scripts using absolute paths because run_sync chdirs into engine_root.
+    const char* mock_zig_rel = T2_DIR "/mock_zig.sh";
+    const char* fail_zig_rel = T2_DIR "/fail_zig.sh";
+    const char* mock_zig_script =
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> ./mock_zig_args.txt\n"
+        "is_tpl=0\n"
+        "has_imp=0\n"
+        "is_openxr=0\n"
+        "tgt=linux\n"
+        "for a in \"$@\"; do\n"
+        "  case \"$a\" in\n"
+        "    export-template) is_tpl=1 ;;\n"
+        "    -Druntime-importers=true) has_imp=1 ;;\n"
+        "    -Dopenxr=true) is_openxr=1 ;;\n"
+        "    -Dtarget=x86_64-windows) tgt=windows ;;\n"
+        "    -Dtarget=wasm32-emscripten) tgt=web ;;\n"
+        "    -Dtarget=aarch64-linux-android) tgt=android ;;\n"
+        "  esac\n"
+        "done\n"
+        "if [ \"$is_tpl\" -ne 1 ]; then exit 2; fi\n"
+        "if [ \"$tgt\" = android ] && [ \"$is_openxr\" -eq 1 ]; then tgt=quest; fi\n"
+        "var=\"$tgt\"\n"
+        "if [ \"$has_imp\" -eq 1 ]; then var=\"$tgt-importers\"; fi\n"
+        "dir=\"./zig-out/templates/$var\"\n"
+        "mkdir -p \"$dir\"\n"
+        "case \"$tgt\" in\n"
+        "  linux) mkdir -p \"$dir/lib\"; printf 'MOCK_ELF' > \"$dir/ywmaa-template-linux\"; printf 'MOCK_LIB' > \"$dir/lib/libengine.so\" ;;\n"
+        "  windows) printf 'MOCK_PE' > \"$dir/ywmaa-template-windows.exe\"; printf 'MOCK_DLL' > \"$dir/engine.dll\" ;;\n"
+        "  web) cp ./seed_web.zip \"$dir/ywmaa-template-web.zip\" ;;\n"
+        "  android) cp ./seed_android.apk \"$dir/ywmaa-template-android.apk\" ;;\n"
+        "  quest) cp ./seed_android.apk \"$dir/ywmaa-template-quest.apk\" ;;\n"
+        "esac\n"
+        "exit 0\n";
+    expect_to_be_true(write_text(mock_zig_rel, mock_zig_script));
+    expect_to_be_true(chmod(mock_zig_rel, 0755) == 0);
+    expect_to_be_true(write_text(fail_zig_rel, "#!/bin/sh\nexit 1\n"));
+    expect_to_be_true(chmod(fail_zig_rel, 0755) == 0);
+
+    char mock_zig_abs[VFS_PATH_MAX], fail_zig_abs[VFS_PATH_MAX], engine_abs[VFS_PATH_MAX];
+    expect_to_be_true(snprintf(mock_zig_abs, sizeof(mock_zig_abs), "%s/%s", cwd, mock_zig_rel) < (i32)sizeof(mock_zig_abs));
+    expect_to_be_true(snprintf(fail_zig_abs, sizeof(fail_zig_abs), "%s/%s", cwd, fail_zig_rel) < (i32)sizeof(fail_zig_abs));
+    expect_to_be_true(snprintf(engine_abs, sizeof(engine_abs), "%s/%s", cwd, T2_ENGINE) < (i32)sizeof(engine_abs));
+
+    // 4. Missing template with zig present but engine root missing build.zig fails cleanly.
+    project_export_preset_defaults(&preset);
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_no_build");
+    const EXPORT_RUN_CONFIG no_build_cfg = {
+        .project_in_memory = &proj,
+        .target = EXPORT_TARGET_LINUX,
+        .preset_override = &preset,
+        .templates_dir = T2_EMPTY_TPL,
+        .engine_root_override = T2_NO_BUILD_ENGINE,
+        .zig_override = mock_zig_abs,
+    };
+    expect_to_be_false(export_project_run(&no_build_cfg, &res));
+    expect_to_be_true(!res.ok && res.error[0] != 0);
+
+    // 5a. Linux (cooked_only = true)
+    filesystem_remove(T2_ENGINE "/mock_zig_args.txt");
+    project_export_preset_defaults(&preset);
+    preset.cooked_only = true;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_linux");
+    EXPORT_RUN_CONFIG cfg = {
+        .project_in_memory = &proj,
+        .target = EXPORT_TARGET_LINUX,
+        .preset_override = &preset,
+        .templates_dir = T2_EMPTY_TPL,
+        .engine_root_override = engine_abs,
+        .zig_override = mock_zig_abs,
+    };
+    expect_to_be_true(export_project_run(&cfg, &res));
+    expect_to_be_true(res.ok && res.used_zig);
+    u64 args_size = 0;
+    char* args_txt = filesystem_read_file(T2_ENGINE "/mock_zig_args.txt", &args_size);
+    expect_to_be_true(args_txt && strstr(args_txt, "export-template") && strstr(args_txt, "-Druntime-importers=false"));
+    if (args_txt) yfree(args_txt);
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_linux/export_demo"));
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_linux/lib/libengine.so"));
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_linux/game.ypak"));
+    PROJECT from_pak;
+    expect_to_be_true(project_load_from_pak(T2_DIR "/out_linux/game.ypak", &from_pak));
+    expect_to_be_true(strcmp(from_pak.name, "Export Demo") == 0);
+
+    // 5b. Windows (cooked_only = false)
+    filesystem_remove(T2_ENGINE "/mock_zig_args.txt");
+    project_export_preset_defaults(&preset);
+    preset.cooked_only = false;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_windows");
+    cfg.target = EXPORT_TARGET_WINDOWS;
+    expect_to_be_true(export_project_run(&cfg, &res));
+    expect_to_be_true(res.ok && res.used_zig);
+    args_txt = filesystem_read_file(T2_ENGINE "/mock_zig_args.txt", &args_size);
+    expect_to_be_true(args_txt && strstr(args_txt, "export-template") && strstr(args_txt, "-Dtarget=x86_64-windows") && strstr(args_txt, "-Druntime-importers=true"));
+    if (args_txt) yfree(args_txt);
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_windows/export_demo.exe"));
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_windows/engine.dll"));
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_windows/game.ypak"));
+
+    // 5c. Web (cooked_only = true)
+    filesystem_remove(T2_ENGINE "/mock_zig_args.txt");
+    project_export_preset_defaults(&preset);
+    preset.cooked_only = true;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_web");
+    cfg.target = EXPORT_TARGET_WEB;
+    expect_to_be_true(export_project_run(&cfg, &res));
+    expect_to_be_true(res.ok && res.used_zig);
+    args_txt = filesystem_read_file(T2_ENGINE "/mock_zig_args.txt", &args_size);
+    expect_to_be_true(args_txt && strstr(args_txt, "export-template") && strstr(args_txt, "-Dtarget=wasm32-emscripten") && strstr(args_txt, "-Dtemplate=true") && strstr(args_txt, "-Druntime-importers=false"));
+    if (args_txt) yfree(args_txt);
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_web/index.html"));
+    expect_to_be_true(filesystem_exists(T2_DIR "/out_web/game.ypak"));
+
+    // 5d. Android (cooked_only = true)
+    filesystem_remove(T2_ENGINE "/mock_zig_args.txt");
+    project_export_preset_defaults(&preset);
+    preset.cooked_only = true;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_android.apk");
+    snprintf(preset.package_name, sizeof(preset.package_name), "com.example.t2android");
+    snprintf(preset.app_label, sizeof(preset.app_label), "T2 Android");
+    cfg.target = EXPORT_TARGET_ANDROID;
+    expect_to_be_true(export_project_run(&cfg, &res));
+    expect_to_be_true(res.ok && res.used_zig);
+    args_txt = filesystem_read_file(T2_ENGINE "/mock_zig_args.txt", &args_size);
+    expect_to_be_true(args_txt && strstr(args_txt, "export-template") && strstr(args_txt, "-Dtarget=aarch64-linux-android") && strstr(args_txt, "-Druntime-importers=false") && !strstr(args_txt, "-Dopenxr=true"));
+    if (args_txt) yfree(args_txt);
+    APK_VERIFY_RESULT vr = {0};
+    expect_to_be_true(apk_v2_verify_file(T2_DIR "/out_android.apk", &vr) && vr.ok);
+
+    // 5e. Quest (cooked_only = true)
+    filesystem_remove(T2_ENGINE "/mock_zig_args.txt");
+    project_export_preset_defaults(&preset);
+    preset.cooked_only = true;
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_quest.apk");
+    snprintf(preset.package_name, sizeof(preset.package_name), "com.example.t2quest");
+    snprintf(preset.app_label, sizeof(preset.app_label), "T2 Quest");
+    cfg.target = EXPORT_TARGET_QUEST;
+    expect_to_be_true(export_project_run(&cfg, &res));
+    expect_to_be_true(res.ok && res.used_zig);
+    args_txt = filesystem_read_file(T2_ENGINE "/mock_zig_args.txt", &args_size);
+    expect_to_be_true(args_txt && strstr(args_txt, "export-template") && strstr(args_txt, "-Dtarget=aarch64-linux-android") && strstr(args_txt, "-Dopenxr=true") && strstr(args_txt, "-Druntime-importers=false"));
+    if (args_txt) yfree(args_txt);
+    vr = (APK_VERIFY_RESULT){0};
+    expect_to_be_true(apk_v2_verify_file(T2_DIR "/out_quest.apk", &vr) && vr.ok);
+
+    // 6. Failing zig returns false with an error message.
+    project_export_preset_defaults(&preset);
+    snprintf(preset.output_path, sizeof(preset.output_path), "../out_fail");
+    cfg.target = EXPORT_TARGET_LINUX;
+    cfg.zig_override = fail_zig_abs;
+    expect_to_be_false(export_project_run(&cfg, &res));
+    expect_to_be_true(!res.ok && res.error[0] != 0);
+#endif
+    return true;
+}
+
 void project_export_register_tests(void) {
     test_manager_register_test(tier1_linux_android_export_and_pak_boot, "project_export: Tier 1 Linux bundle, signed APK, embedded project.yproj, and pak-only GAME_RUN arena");
+    test_manager_register_test(tier2_zig_export_without_template, "project_export: Tier 2 builds missing export template with zig independently");
 }

@@ -21,6 +21,7 @@
 #include <direct.h>
 #include <process.h>
 #else
+#include <errno.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -54,14 +55,26 @@ static b8 path_dirname(const char* path, char out[VFS_PATH_MAX]) {
     return true;
 }
 
-static b8 find_engine_root(const char* start_path, char out_root[VFS_PATH_MAX]) {
+static b8 find_engine_root_ex(const char* start_path, b8 require_build_zig, char out_root[VFS_PATH_MAX]) {
     if (!start_path || !start_path[0]) return false;
     char cur[VFS_PATH_MAX];
-    if (snprintf(cur, sizeof(cur), "%s", start_path) >= (i32)sizeof(cur)) return false;
+    if (strcmp(start_path, ".") == 0) {
+#ifdef _WIN32
+        if (!_getcwd(cur, sizeof(cur))) snprintf(cur, sizeof(cur), ".");
+#else
+        if (!getcwd(cur, sizeof(cur))) snprintf(cur, sizeof(cur), ".");
+#endif
+    } else {
+        if (snprintf(cur, sizeof(cur), "%s", start_path) >= (i32)sizeof(cur)) return false;
+    }
     for (char* c = cur; *c; ++c) if (*c == '\\') *c = '/';
     for (u32 depth = 0; depth < 8 && cur[0]; ++depth) {
         char probe[VFS_PATH_MAX];
-        if (snprintf(probe, sizeof(probe), "%s/engine/src/core/game_lib.h", cur) < (i32)sizeof(probe) && filesystem_exists(probe)) {
+        char build_probe[VFS_PATH_MAX];
+        const b8 has_hdr = snprintf(probe, sizeof(probe), "%s/engine/src/core/game_lib.h", cur) < (i32)sizeof(probe) && filesystem_exists(probe);
+        const b8 has_build = !require_build_zig ||
+                             (snprintf(build_probe, sizeof(build_probe), "%s/build.zig", cur) < (i32)sizeof(build_probe) && filesystem_exists(build_probe));
+        if (has_hdr && has_build) {
             memcpy(out_root, cur, sizeof(cur));
             return true;
         }
@@ -76,6 +89,10 @@ static b8 find_engine_root(const char* start_path, char out_root[VFS_PATH_MAX]) 
     }
     out_root[0] = 0;
     return false;
+}
+
+static b8 find_engine_root(const char* start_path, char out_root[VFS_PATH_MAX]) {
+    return find_engine_root_ex(start_path, false, out_root);
 }
 
 void export_slug_from_name(const char* name, char out_slug[64]) {
@@ -140,7 +157,9 @@ b8 export_template_find(
     if (!out_path) return false;
     out_path[0] = 0;
 
-    if (probe_template_dir(templates_override, target, cooked_only, out_path)) return true;
+    if (templates_override && templates_override[0]) {
+        return probe_template_dir(templates_override, target, cooked_only, out_path);
+    }
 
     const char* env_dir = getenv("YWMAA_TEMPLATES_DIR");
     if (probe_template_dir(env_dir, target, cooked_only, out_path)) return true;
@@ -311,48 +330,160 @@ static b8 copy_dir_libs(const char* src_dir, const char* dst_dir, const char* ex
     return ctx.ok;
 }
 
-static b8 run_zig_build_sync(const char* zig_path, const char* project_dir, E_EXPORT_TARGET target, const char* engine_root) {
-    const char* target_triple = 0;
-    if (target == EXPORT_TARGET_LINUX) target_triple = "x86_64-linux";
-    else if (target == EXPORT_TARGET_WINDOWS) target_triple = "x86_64-windows";
-    else if (target == EXPORT_TARGET_ANDROID || target == EXPORT_TARGET_QUEST) target_triple = "aarch64-linux-android";
-    else return false;
-
-    char engine_arg[VFS_PATH_MAX + 16];
-    const char* argv[8];
-    u32 ac = 0;
-    argv[ac++] = zig_path;
-    argv[ac++] = "build";
-    argv[ac++] = "-Doptimize=ReleaseFast";
-    char targ_arg[64];
-    snprintf(targ_arg, sizeof(targ_arg), "-Dtarget=%s", target_triple);
-    argv[ac++] = targ_arg;
-    if (engine_root && engine_root[0]) {
-        snprintf(engine_arg, sizeof(engine_arg), "-Dengine=%s", engine_root);
-        argv[ac++] = engine_arg;
-    }
-    argv[ac] = 0;
-
-    PRINT_INFO("[export] Tier 2: running %s build -Doptimize=ReleaseFast %s in %s", zig_path, targ_arg, project_dir);
+static b8 run_sync(const char* const* argv, const char* folder) {
 #ifdef _WIN32
     char old_cwd[VFS_PATH_MAX];
     if (!_getcwd(old_cwd, sizeof(old_cwd))) old_cwd[0] = 0;
-    if (_chdir(project_dir) != 0) return false;
-    const int rc = _spawnv(_P_WAIT, zig_path, argv);
+    if (_chdir(folder) != 0) return false;
+    const intptr_t rc = _spawnv(_P_WAIT, argv[0], argv);
     if (old_cwd[0]) _chdir(old_cwd);
     return rc == 0;
 #else
     const pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        if (chdir(project_dir) != 0) _exit(127);
-        execv(zig_path, (char* const*)argv);
+        if (chdir(folder) != 0) _exit(127);
+        execv(argv[0], (char* const*)argv);
         _exit(127);
     }
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {}
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 #endif
+}
+
+// The engine source checkout (with build.zig and engine/src/core/game_lib.h).
+b8 export_engine_source_find(
+    const PROJECT* project,
+    const char* engine_root_override,
+    const char* program_path,
+    char out_root[VFS_PATH_MAX]) {
+    if (!out_root) return false;
+    out_root[0] = 0;
+
+    if (engine_root_override && engine_root_override[0]) {
+        return find_engine_root_ex(engine_root_override, true, out_root);
+    }
+
+    const char* env_dir = getenv("YWMAA_ENGINE_DIR");
+    if (env_dir && env_dir[0] && find_engine_root_ex(env_dir, true, out_root)) return true;
+
+    if (program_path && program_path[0] && find_engine_root_ex(program_path, true, out_root)) return true;
+
+    if (project) {
+        char path[VFS_PATH_MAX];
+        if (project_path(project, ".ywmaa/engine.txt", path) && filesystem_exists(path)) {
+            u64 size = 0;
+            char* text = filesystem_read_file(path, &size);
+            if (text) {
+                char line[VFS_PATH_MAX];
+                const u64 length = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
+                memcpy(line, text, length);
+                line[length] = 0;
+                yfree(text);
+                line[strcspn(line, "\r\n")] = 0;
+                if (line[0] && find_engine_root_ex(line, true, out_root)) return true;
+            }
+        }
+        if (project->folder[0] && find_engine_root_ex(project->folder, true, out_root)) return true;
+    }
+
+    return find_engine_root_ex(".", true, out_root);
+}
+
+// The engine's folder: next to/above the program, above the working folder, or the one in the project's .ywmaa/engine.txt.
+static b8 engine_root_find(const PROJECT* project, const char* program_path, char out_root[VFS_PATH_MAX]) {
+    if (export_engine_source_find(project, 0, program_path, out_root)) return true;
+    if ((program_path && find_engine_root(program_path, out_root)) || find_engine_root(".", out_root)) return true;
+    char path[VFS_PATH_MAX];
+    if (!project || !project_path(project, ".ywmaa/engine.txt", path) || !filesystem_exists(path)) return false;
+    u64 size = 0;
+    char* text = filesystem_read_file(path, &size);
+    if (!text) return false;
+    char line[VFS_PATH_MAX];
+    const u64 length = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
+    memcpy(line, text, length);
+    line[length] = 0;
+    yfree(text);
+    line[strcspn(line, "\r\n")] = 0;
+    return line[0] && find_engine_root(line, out_root);
+}
+
+// Tier 2: builds a missing Export Template with `zig build export-template` in the engine's folder.
+static b8 template_build_with_zig(const char* zig_path, const char* engine_root, E_EXPORT_TARGET target, b8 cooked_only) {
+    const char* argv[10];
+    u32 ac = 0;
+    argv[ac++] = zig_path;
+    argv[ac++] = "build";
+    argv[ac++] = "export-template";
+    argv[ac++] = "-Doptimize=ReleaseFast";
+    argv[ac++] = cooked_only ? "-Druntime-importers=false" : "-Druntime-importers=true";
+    switch (target) {
+        case EXPORT_TARGET_LINUX:
+#if !defined(__linux__) || defined(__ANDROID__)
+            argv[ac++] = "-Dtarget=x86_64-linux-gnu";
+#endif
+            break;
+        case EXPORT_TARGET_WINDOWS:
+#ifndef _WIN32
+            argv[ac++] = "-Dtarget=x86_64-windows";
+#endif
+            break;
+        case EXPORT_TARGET_WEB:
+            argv[ac++] = "-Dtarget=wasm32-emscripten";
+            argv[ac++] = "-Dtemplate=true";
+            break;
+        case EXPORT_TARGET_ANDROID: argv[ac++] = "-Dtarget=aarch64-linux-android"; break;
+        case EXPORT_TARGET_QUEST:
+            argv[ac++] = "-Dtarget=aarch64-linux-android";
+            argv[ac++] = "-Dopenxr=true";
+            break;
+        default: return false;
+    }
+    argv[ac] = 0;
+    PRINT_INFO("[export] Tier 2: no %s export template, building it: %s build export-template in %s", export_target_name(target), zig_path, engine_root);
+    return run_sync(argv, engine_root);
+}
+
+static b8 run_zig_build_sync(const char* zig_path, const char* project_dir, E_EXPORT_TARGET target, const char* engine_root) {
+    const char* target_triple = 0;
+    if (target == EXPORT_TARGET_LINUX) {
+#if !defined(__linux__) || defined(__ANDROID__)
+        target_triple = "x86_64-linux-gnu";
+#endif
+    } else if (target == EXPORT_TARGET_WINDOWS) {
+        target_triple = "x86_64-windows";
+    } else if (target == EXPORT_TARGET_ANDROID || target == EXPORT_TARGET_QUEST) {
+        target_triple = "aarch64-linux-android";
+    } else {
+        return false;
+    }
+
+    char engine_arg[VFS_PATH_MAX + 16];
+    char targ_arg[64] = {0};
+    const char* argv[8];
+    u32 ac = 0;
+    argv[ac++] = zig_path;
+    argv[ac++] = "build";
+    argv[ac++] = "-Doptimize=ReleaseFast";
+    if (target_triple) {
+        snprintf(targ_arg, sizeof(targ_arg), "-Dtarget=%s", target_triple);
+        argv[ac++] = targ_arg;
+    }
+    if (engine_root && engine_root[0]) {
+        snprintf(engine_arg, sizeof(engine_arg), "-Dengine=%s", engine_root);
+        argv[ac++] = engine_arg;
+    }
+    argv[ac] = 0;
+
+    if (target_triple) {
+        PRINT_INFO("[export] Tier 2: running %s build -Doptimize=ReleaseFast %s in %s", zig_path, targ_arg, project_dir);
+    } else {
+        PRINT_INFO("[export] Tier 2: running %s build -Doptimize=ReleaseFast in %s", zig_path, project_dir);
+    }
+    return run_sync(argv, project_dir);
 }
 
 static b8 binary_matches_target_arch(const char* path, E_EXPORT_TARGET target) {
@@ -543,13 +674,45 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
     }
 
     // Check template availability before spending time cooking (unless pack_only).
-    if (!config->pack_only) {
-        if (!export_template_find(target, preset.cooked_only, config->templates_dir, config->program_path, out_result->template_path)) {
-            set_msg(out_result->error, sizeof(out_result->error),
-                    "Export template for '%s' not found. Build it with `zig build export-template` or place it in templates/%s/.",
-                    export_target_name(target), export_target_name(target));
+    // A missing template is built with zig when it is there (Tier 2): the two are independent.
+    if (!config->pack_only &&
+        !export_template_find(target, preset.cooked_only, config->templates_dir, config->program_path, out_result->template_path)) {
+        const b8 may_use_zig = !config->no_zig && preset.aot_on_export != EXPORT_AOT_OFF;
+        char zig_path[VFS_PATH_MAX], engine_root[VFS_PATH_MAX];
+        const b8 has_zig = may_use_zig && export_zig_find(&project, config->zig_override, zig_path);
+        const b8 has_engine = has_zig && export_engine_source_find(&project, config->engine_root_override, config->program_path, engine_root);
+        b8 built = false;
+        if (has_engine) {
+            progress_report(config, 0.05f, "Building export template with zig...");
+            if (template_build_with_zig(zig_path, engine_root, target, preset.cooked_only)) {
+                char built_dir[VFS_PATH_MAX];
+                snprintf(built_dir, sizeof(built_dir), "%s/zig-out/templates", engine_root);
+                built = export_template_find(target, preset.cooked_only, built_dir, config->program_path, out_result->template_path);
+            }
+        }
+        if (!built) {
+            if (!may_use_zig) {
+                set_msg(out_result->error, sizeof(out_result->error),
+                        "Export template for '%s' not found, and zig is disabled (%s). Enable zig or place the template in templates/%s/.",
+                        export_target_name(target),
+                        config->no_zig ? "--no-zig" : "AOT Off",
+                        export_target_name(target));
+            } else if (has_engine) {
+                set_msg(out_result->error, sizeof(out_result->error),
+                        "Export template for '%s' not found, and building it with zig failed (`zig build export-template` in %s). The log says why.",
+                        export_target_name(target), engine_root);
+            } else if (has_zig) {
+                set_msg(out_result->error, sizeof(out_result->error),
+                        "Export template for '%s' not found, and zig can't build it: the engine source (build.zig) wasn't found. Write it into .ywmaa/engine.txt or place the template in templates/%s/.",
+                        export_target_name(target), export_target_name(target));
+            } else {
+                set_msg(out_result->error, sizeof(out_result->error),
+                        "Export template for '%s' not found. Install zig to build it, run `zig build export-template`, or place it in templates/%s/.",
+                        export_target_name(target), export_target_name(target));
+            }
             return false;
         }
+        out_result->used_zig = true;
     }
 
     // Stage 1: Cook & pack game.ypak.
@@ -619,7 +782,10 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
         const b8 has_build_zig = project_path(&project, "build.zig", build_zig) && filesystem_exists(build_zig);
         const b8 wants_zig = !config->no_zig && preset.aot_on_export != EXPORT_AOT_OFF && has_build_zig;
         if (wants_zig && export_zig_find(&project, config->zig_override, zig_path)) {
-            if (!find_engine_root(config->program_path, engine_root)) find_engine_root(".", engine_root);
+            if (!export_engine_source_find(&project, config->engine_root_override, config->program_path, engine_root) &&
+                !engine_root_find(&project, config->program_path, engine_root)) {
+                engine_root[0] = 0;
+            }
             if (run_zig_build_sync(zig_path, project.folder, target, engine_root[0] ? engine_root : 0)) {
                 out_result->used_zig = true;
             } else {

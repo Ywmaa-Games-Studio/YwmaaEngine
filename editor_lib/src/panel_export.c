@@ -56,12 +56,15 @@ static u32 export_worker_fn(void* user) {
 
 static void status_refresh(EDITOR* editor) {
     PANEL_EXPORT_STATE* state = &editor->export_panel;
+    const PROJECT* proj = editor->has_project ? &editor->project : 0;
     state->status_scanned = true;
     for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) {
-        const b8 cooked_only = editor->has_project ? editor->project.exports[t].cooked_only : true;
+        const b8 cooked_only = proj ? proj->exports[t].cooked_only : true;
         state->template_found[t] = export_template_find((E_EXPORT_TARGET)t, cooked_only, 0, editor->play.program, state->template_paths[t]);
     }
-    state->zig_found = export_zig_find(editor->has_project ? &editor->project : 0, 0, state->zig_path);
+    state->zig_found = export_zig_find(proj, 0, state->zig_path);
+    char engine_root[VFS_PATH_MAX];
+    state->engine_source_found = export_engine_source_find(proj, 0, editor->play.program, engine_root);
 }
 
 static void analyze_manifest(EDITOR* editor) {
@@ -152,6 +155,8 @@ void panel_export_update(EDITOR* editor) {
     state->is_exporting = false;
     state->export_done = false;
     state->has_result = true;
+    // The export may have built a template with zig.
+    state->status_scanned = false;
     if (state->last_result.ok) {
         state->manifest = state->last_result.manifest;
         state->preflight = state->last_result.preflight;
@@ -231,6 +236,10 @@ void panel_export_build(EDITOR* editor) {
     PROJECT_EXPORT_PRESET* preset = &editor->project.exports[target];
     const b8 is_android = (target == EXPORT_TARGET_ANDROID || target == EXPORT_TARGET_QUEST);
     const b8 has_template = state->template_found[target];
+    // Independent of each other: a missing template is built with zig when it is there.
+    const b8 zig_disabled = (preset->aot_on_export == EXPORT_AOT_OFF);
+    const b8 zig_builds_template = !has_template && state->zig_found && state->engine_source_found && !zig_disabled;
+    const b8 can_export = has_template || zig_builds_template;
 
     // 2. Template & Tier status card.
     card_begin("export_status");
@@ -247,9 +256,21 @@ void panel_export_build(EDITOR* editor) {
         char line[VFS_PATH_MAX + 32];
         snprintf(line, sizeof(line), UI_ICON_ARCHIVE " %s template ready: %s", s_target_labels[target], state->template_paths[target]);
         ui_paragraph(line);
+    } else if (zig_builds_template) {
+        char line[256];
+        snprintf(line, sizeof(line), UI_ICON_ARCHIVE " No %s export template yet: it is built with zig on export.", s_target_labels[target]);
+        ui_paragraph(line);
+    } else if (state->zig_found && state->engine_source_found && zig_disabled) {
+        char line[256];
+        snprintf(line, sizeof(line), UI_ICON_ALERT_TRIANGLE " Missing %s export template (Zig is disabled by 'Off (Tier 1)').", export_target_name(target));
+        ui_paragraph(line)->style.text_color = sizes->accent;
+    } else if (state->zig_found && !state->engine_source_found && !zig_disabled) {
+        char line[256];
+        snprintf(line, sizeof(line), UI_ICON_ALERT_TRIANGLE " Missing %s export template (engine build.zig not found for zig).", export_target_name(target));
+        ui_paragraph(line)->style.text_color = sizes->accent;
     } else {
         char line[256];
-        snprintf(line, sizeof(line), UI_ICON_ALERT_TRIANGLE " Missing %s export template. Build it with `zig build export-template`.", export_target_name(target));
+        snprintf(line, sizeof(line), UI_ICON_ALERT_TRIANGLE " Missing %s export template. Install zig to build it on export, or run `zig build export-template`.", export_target_name(target));
         ui_paragraph(line)->style.text_color = sizes->accent;
     }
     if (state->zig_found) {
@@ -277,7 +298,10 @@ void panel_export_build(EDITOR* editor) {
     ui_accessible_name("Output path");
 
     field_label("Cooked only", "Ship only cooked binary models and compressed textures in game.ypak");
-    if (ui_checkbox_key("exp_cooked", "Omit raw source files", &preset->cooked_only)) edited = true;
+    if (ui_checkbox_key("exp_cooked", "Omit raw source files", &preset->cooked_only)) {
+        edited = true;
+        state->status_scanned = false;
+    }
 
     field_label("Compress .ypak", "Apply LZ4 block compression when it shrinks entries");
     if (ui_checkbox_key("exp_compress", "LZ4 compression", &preset->compress_pak)) edited = true;
@@ -372,14 +396,20 @@ void panel_export_build(EDITOR* editor) {
     char export_lbl[64];
     snprintf(export_lbl, sizeof(export_lbl), UI_ICON_ARCHIVE " Export %s", s_target_labels[target]);
     if (ui_button_key("exp_run", export_lbl) && !state->is_exporting) {
-        if (!has_template) {
-            ui_toast(UI_TOAST_WARNING, "Export template not found. Build it with `zig build export-template`.", 8.0f);
+        if (!can_export) {
+            const char* msg = "Export template not found. Install zig to build it on export, or run `zig build export-template`.";
+            if (state->zig_found && state->engine_source_found && zig_disabled) {
+                msg = "Export template not found and Zig is disabled ('Off (Tier 1)').";
+            } else if (state->zig_found && !state->engine_source_found && !zig_disabled) {
+                msg = "Export template not found and engine build.zig was not found for zig.";
+            }
+            ui_toast(UI_TOAST_WARNING, msg, 8.0f);
         } else {
             export_start(editor, false);
         }
     }
     UI_BOX* run_btn = ui_last_box();
-    if (run_btn && has_template && !state->is_exporting) {
+    if (run_btn && can_export && !state->is_exporting) {
         run_btn->style.background = sizes->accent;
         run_btn->style.text_color = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
     }

@@ -21,6 +21,8 @@ typedef struct EXPORT_RUN_CONFIG {
     const PROJECT_EXPORT_PRESET* preset_override;
     /** @brief Optional override directory for pre-compiled Export Templates. */
     const char* templates_dir;
+    /** @brief Optional explicit engine source root containing `build.zig`, overrides auto-detection. */
+    const char* engine_root_override;
     /** @brief Path to running `ywmaa` executable (helps locate adjacent templates/ and assets/). */
     const char* program_path;
     /** @brief Optional explicit path to `zig` binary (Tier 2). */
@@ -63,6 +65,13 @@ YAPI b8 export_template_find(
 
 /** @brief Locates engine baseline assets folder (containing `shaders/`). */
 YAPI b8 export_engine_assets_find(const char* program_path, char out_folder[VFS_PATH_MAX]);
+
+/** @brief Locates engine source checkout (containing `build.zig` and `engine/src/core/game_lib.h`) for Tier 2 `zig build export-template`. */
+YAPI b8 export_engine_source_find(
+    const PROJECT* project,
+    const char* engine_root_override,
+    const char* program_path,
+    char out_root[VFS_PATH_MAX]);
 
 /** @brief Detects Tier 2 `zig` binary (override, `.ywmaa/local.cfg`, `.ywmaa/toolchain/`, `PATH`). */
 YAPI b8 export_zig_find(const PROJECT* project, const char* zig_override, char out_zig[VFS_PATH_MAX]);

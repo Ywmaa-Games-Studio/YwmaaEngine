@@ -17,6 +17,7 @@ typedef struct PANEL_EXPORT_STATE {
     b8 template_found[EXPORT_TARGET_COUNT];
     char template_paths[EXPORT_TARGET_COUNT][VFS_PATH_MAX];
     b8 zig_found;
+    b8 engine_source_found;
     char zig_path[VFS_PATH_MAX];
     b8 has_manifest;
     E_EXPORT_TARGET manifest_target;

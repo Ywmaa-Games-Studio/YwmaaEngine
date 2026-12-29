@@ -53,8 +53,8 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 | Mode | Use case | Behavior |
 |---|---|---|
-| **Fast Fixed-Step (default)** | Standard games, VR, single-player | Maximum throughput, same-platform reproducible, smooth render interpolation |
-| **Deterministic + Snapshot** | GGPO rollback, RTS lockstep, RL/robotics resets | `JPH_CROSS_PLATFORM_DETERMINISTIC` + binary `yphysics_world_snapshot_save` / `restore` into a pre-allocated ring/arena |
+| **Fast (opt-out)** | `-Dphysics-deterministic=false` | Enables FMA/fast-math in Jolt (measured ~12% faster single-threaded on 512 boxes; ~0% difference multi-threaded / 100 worlds) |
+| **Deterministic + Snapshot (default)** | `-Dphysics-deterministic=true` (GGPO rollback, RTS lockstep, RL/robotics resets) | `JPH_CROSS_PLATFORM_DETERMINISTIC` + `-ffp-contract=off` + zero-alloc binary `yphysics_world_snapshot_save` / `restore` / `hash` and `YPHYS_SNAPSHOT_RING` |
 
 ### Collision Layers, Masks & Events
 
@@ -72,7 +72,7 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`), 2 (all shapes, layers, forces, queries, debug lines), 3 (bodies, colliders and areas in scenes, fixed steps, events) and 4 (characters) are done, see [physics-history.md](physics-history.md).
+Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`), 2 (all shapes, layers, forces, queries, debug lines), 3 (bodies, colliders and areas in scenes, fixed steps, events), 4 (characters), and 7 (`-Dphysics-deterministic`, binary snapshot/restore/hash, `YPHYS_SNAPSHOT_RING`, and 100-world headless benchmark) are done, see [physics-history.md](physics-history.md).
 
 **For whoever does step 5:**
 
@@ -105,12 +105,6 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 - **Watch out:** Respect asset scale and axis normalization (`Y-up` meters) when baking shapes; gracefully cook from raw vertices when `-Druntime-importers=true` loads an uncooked model dynamically.
 - **Done when:** Sponza's collision mesh cooks into `.ywmaa/cache/`, reports exact bytes in its manifest, and loads instantaneously at runtime with zero BVH build time.
 
-### 7. Deterministic Mode, Binary Snapshot/Restore & Headless Benchmark
-- **Scope:** Enable `JPH_CROSS_PLATFORM_DETERMINISTIC` per-world mode and binary `yphysics_world_snapshot_save` / `restore` (pre-allocated buffer/ring). Test cross-tick rollback determinism (step N → snapshot → step K → restore → re-step K → bit-exact match) and benchmark 100 parallel headless worlds resetting rapidly (RL/robotics workload).
-- **Files:** `physics_jolt/jolt_snapshot.cpp`, `test/physics/benchmark.c`, tests in `test/src/physics/`.
-- **Watch out:** `JPH_CROSS_PLATFORM_DETERMINISTIC` is a compile flag of Jolt, so it can't be chosen per world: measure what it costs, then either always turn it on or make it a build option. Include `TempAllocator` isolation and deterministic body/contact ordering in snapshot verification; measure snapshot size and save/restore microseconds.
-- **Done when:** Rollback tests match bit-for-bit across restore/resimulate (and hook into [Networking steps 7 and 8](roadmap-networking.md)), and the 100-world headless benchmark reports step/reset throughput and peak memory.
-
 ### 8. 2D Physics (`YPHYSICS2D_WORLD` + Box2D v3)
 - **Scope:** Add the pure-C `YPHYSICS2D_PLUGIN` / `YPHYSICS2D_WORLD` seam and integrate **Box2D v3** (pure C11, MIT, SIMD, deterministic) behind `-Dphysics2d=box2d|none`, wired to `ymemory` and `job_system`. Expose 2D shapes (circle, capsule, segment, polygon), bodies, joints, raycasts/overlaps, trigger events, and reflected 2D `YWORLD` components.
 - **Files:** `engine/src/physics2d/{yphysics2d,physics2d_components}.{h,c}`, `physics_box2d/`, `build.zig`, tests in `test/src/physics2d/`.
@@ -141,5 +135,5 @@ Each step fits roughly one session. Steps 1 (C interface, Jolt as the library `p
 - **`fixed_update` and `game->fixed_schedule` are separate** (owner, 2026-12-27), like `update` and `game->schedule`: one is simple, the other uses all cores.
 - **Pure C plugin seam + Jolt Physics (3D)** (owner, 2026-12-25): `YPHYSICS_PLUGIN` / `YPHYSICS_WORLD` isolating Jolt behind `extern "C"`, wired to `ymemory`/`YHEAP` and `job_system`, with `-Dphysics=none` opt-out.
 - **Separate 2D Physics with Box2D v3** (owner, 2026-12-25): `YPHYSICS2D_WORLD` backed by pure C11 Box2D v3 (`-Dphysics2d=box2d|none`) instead of faking 2D in 3D.
-- **Two per-world determinism modes** (owner, 2026-12-25): fast fixed-step with render interpolation by default, plus cross-platform deterministic + binary snapshot/restore mode for GGPO rollback, RTS lockstep, and RL/robotics resets.
+- **Determinism compile option defaulting to `true` (2026-12-29):** Because `JPH_CROSS_PLATFORM_DETERMINISTIC` is a Jolt compile-time flag and measured +12.1% on single-threaded 512-box stepping (~0% multi-threaded and on 100 parallel worlds), it ships as `-Dphysics-deterministic=true|false` defaulting to `true`, queried at runtime via `yphysics_is_deterministic()`. Binary snapshots/restores and `YPHYS_SNAPSHOT_RING` are always available in `physics_jolt` (`YPHYSICS_PLUGIN_VERSION = 5`).
 - **Core v1 → Post-v1 split** (owner, 2026-12-25): primitives/convex/mesh/compound, rigid bodies, triggers, ray/shape casts, layers, character controller, and basic joints/ragdolls in v1; vehicles, soft bodies/cloth, and robotics articulated actuators/sensors post-v1.

@@ -149,3 +149,46 @@ About 3 µs for each, so switching parts off saves little. Large crowds are bett
 - **By script with screenshots:** the course and the guide's steps in the editor on X11, and the course in a VR simulator with the controllers' sticks.
 - **Everything else:** 650 unit tests and all other suites with both UIs, ThreadSanitizer, pictures the same in Release and Debug, stress runs, also of the course, and builds for Windows, web, Android and Quest, without physics and without UI.
 - **Not run** on Windows, the web, the phone and the Quest. So how long characters take on the phone and the Quest isn't known yet.
+
+## Step 7: Deterministic mode, binary snapshot/restore, and headless benchmark (2026-12-29)
+
+- **Build option:** `-Dphysics-deterministic=true|false` (default **`true`**) enables `-DJPH_CROSS_PLATFORM_DETERMINISTIC -ffp-contract=off` uniformly across Jolt, `physics_jolt`, all test suites, `physics-benchmark`, and TSan's `libjolt_tsan.a`. `yphysics_is_deterministic()` reports the active backend flag at runtime.
+- **Pure-C snapshot ABI (`engine/src/physics/yphysics{,_types}.h`, `yphysics.c`):** Bumped `YPHYSICS_PLUGIN_VERSION` to `5U` and appended `is_deterministic`, `world_snapshot_save`, `world_snapshot_restore`, and `world_snapshot_hash` to `YPHYSICS_PLUGIN` (with clean `-Dphysics=none` stubs). Added pre-allocated `YPHYS_SNAPSHOT_RING` helpers (`yphysics_snapshot_ring_{create,destroy,save,restore,find}`) for zero-allocation rollback rings (invalidating a slot on failed save).
+- **Zero-alloc Jolt backend (`physics_jolt/src/jolt_snapshot.cpp`):**
+  - Replaced Jolt's `StateRecorderImpl` (`std::stringstream`) with `BufferStateRecorder` (write/measure/read against caller memory, reporting exact byte size even on overflow) and `HashStateRecorder` (streaming 64-bit FNV-1a).
+  - Explicit little-endian wire layout (56-byte header, topology tables, Jolt `PhysicsSystem::SaveState`, live characters with `shape_height`/`shape_radius`, explicit 97-byte `YPHYS_CHARACTER_STATE`, `CharacterVirtual::SaveState`, and explicit 60-byte `YPHYS_CONTACT` records) — zero raw padded C struct copies.
+  - Strict pre-validation before touching Jolt state: checks header magic/version/`JPH_VERSION_ID`, overflow-safe section bounds, exact live body/character counts, strictly ascending topology indices, matching generations/`BodyID`s, and character record framing so corrupt or mismatched snapshots return `false` cleanly without hitting Debug `JPH_ASSERT`.
+  - Restores character capsule shapes (`character_shape_restore`) **before** `PhysicsSystem::RestoreState`, because `SetInnerBodyShape` (`BodyInterface::SetShape`) updates the inner body's center-of-mass offset and calls `InvalidateContactCacheForBody`, which otherwise clobbered the restored state.
+  - Added `YTempAllocator::GetAllocated()` (`jolt_runtime.h`) and `ContactList::Restore()` (`jolt_contacts.cpp`) to assert `scratch.GetAllocated() == 0` after every restore and restore last-step contacts bit-for-bit.
+- **Benchmark (`zig build physics-benchmark`, [test/physics/benchmark.c](../test/physics/benchmark.c)):** Measures 512-box stack throughput (MT and ST), snapshot save/restore/hash latency & size across 16/128/512 dynamic boxes, and 100 parallel headless RL/robotics worlds (16 boxes + 1 character each, 50 episodes × 60 steps = 300,000 world-steps + 5,000 full snapshot restores on 8 workers).
+
+**Measured — `JPH_CROSS_PLATFORM_DETERMINISTIC` + `-ffp-contract=off` interleaved A/B** (Linux x86_64, ReleaseFast, 16 CPUs / 8 frame workers, 3 alternating OFF/ON pairs; concurrent host `load average: 15.86`, best/minimum reported):
+
+| Metric | Determinism OFF | Determinism ON | Delta |
+|---|---:|---:|---:|
+| 512 boxes MT median | 0.1989 ms/step | 0.1988 ms/step | -0.05% |
+| 512 boxes ST median | 0.6277 ms/step | 0.7038 ms/step | +12.1% |
+| 100 worlds (300k steps, 5k resets) | 794.80 ms (377,453 steps/s) | 791.70 ms (378,931 steps/s) | -0.39% |
+| 16 boxes save / restore / hash | 6.22 / 5.17 / 8.52 µs | 5.83 / 5.24 / 8.24 µs | noise |
+| 128 boxes save / restore / hash | 31.01 / 23.40 / 49.66 µs | 31.08 / 25.53 / 50.08 µs | noise |
+| 512 boxes save / restore / hash | 119.54 / 87.58 / 189.34 µs | 109.27 / 96.24 / 190.32 µs | noise |
+
+Because single-threaded 512-box overhead measured `+12.1%` (> 10%), `-Dphysics-deterministic` was exposed as a build option defaulting to **`true`** so determinism works out of the box while allowing opt-out if needed.
+
+**Measured — Snapshot size & 100-world headless RL benchmark** (Determinism ON, ReleaseFast, 8 workers):
+
+| Workload | Snapshot size | Bytes / body | Result |
+|---|---:|---:|---|
+| 16 dynamic boxes + floor | 5,510 B | 324.1 B/body | 0 overflows |
+| 128 dynamic boxes + floor | 43,142 B | 334.4 B/body | 0 overflows |
+| 512 dynamic boxes + floor | 172,166 B | 335.6 B/body | 0 overflows |
+| 100 parallel worlds (16 boxes + 1 char each) | 5,951 B/world (581.2 KiB total) | — | 378,931 world-steps/s (2.64 µs/step), 6,316 resets/s (158.34 µs/reset), peak `MEMORY_TAG_PHYSICS` 70.36 MiB, 0 overflows, 0 leaks, 100/100 hashes equal (`0x7ac6e7474f9ca1ab`) |
+
+**Found on the way:**
+- Restoring character capsule shapes after `PhysicsSystem::RestoreState` silently altered the restored inner body and wiped its contact cache; restoring shapes first fixed bit-exact crouch/stand rollback.
+- `JPH_VERSION_ID` expands using unqualified `uint64` inside `jolt_snapshot.cpp`; added `using JPH::uint64;`.
+
+**Checked:**
+- **Tests:** 6 new snapshot tests in [test/src/physics/yphysics_snapshot_tests.c](../test/src/physics/yphysics_snapshot_tests.c) (size query + corrupt/mismatched validation without Debug `JPH_ASSERT`, complex multi-shape/sensor/platform rollback, character crouch/platform rollback, ring wrap-around & multi-branch replay with zero persistent allocs, 1T vs 4W bit-exact match, 100 parallel worlds restoring and stepping identically). Updated `threading_determinism_tests.c` to assert `yphysics_is_deterministic()` and fold `yphysics_world_snapshot_hash` into the physics checksum.
+- **Suites:** `test-physics` (36/36 in ReleaseSafe, Debug, no-threads, Debug no-threads; 2/2 in `none` + ELF symbol check), `test-scene-physics` (25/25 × 4 + 2/2 `none`), `test-determinism` (3/3 × 4), `test-tsan` (0 data races across all suites incl. `physics_test_tsan`, `determinism_test_tsan`, `scene_physics_test_tsan`), and `zig build test -Dui=ywmaa,imgui` (**781 passed, 0 failed, 1 skipped**).
+- **Cross-builds:** `-Dphysics=none`, `-Dui=none`, Windows (`x86_64-windows-gnu`), Android (`aarch64-linux-android`, ReleaseFast), Quest (`-Dopenxr=true`, ReleaseFast), and Web (`wasm32-emscripten` `libengine.a` + `libphysics_jolt.a` compiled & `emcc`-linked cleanly with `python3` in PATH).

@@ -94,6 +94,7 @@
 #include "animation/yanim_graph_tests.h"
 #include "physics/yphysics_tests.h"
 #include "physics/yphysics_character_tests.h"
+#include "physics/yphysics_snapshot_tests.h"
 #include "resources/image_png_tests.h"
 #include "resources/text_model_tests.h"
 #include "resources/material_tests.h"
@@ -126,6 +127,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(asset_id_register_tests);
     test_manager_group(job_system_register_tests);
     test_manager_group(yphysics_register_tests);
+    test_manager_group(yphysics_snapshot_register_tests);
     test_manager_group(plugin_schedule_register_tests);
     test_manager_group(game_run_register_tests);
     test_manager_group(threading_determinism_register_tests);

@@ -464,6 +464,16 @@ static b8 character_body_get(void* memory, YPHYS_CHARACTER_HANDLE character, YPH
     return true;
 }
 
+void character_shape_restore(World* world, CharacterSlot& slot, f32 height, f32 radius) {
+    if (height == slot.shape_height && radius == slot.shape_radius) return;
+    const JPH::RefConst<JPH::Shape> shape = shape_make(height, radius);
+    const Filters filters(world, slot);
+    slot.jolt->SetShape(shape, FLT_MAX, filters.broad_phase, filters.layer, filters.body, filters.shape, world->scratch);
+    slot.jolt->SetInnerBodyShape(shape);
+    slot.shape_height = height;
+    slot.shape_radius = radius;
+}
+
 void characters_register(YPHYSICS_PLUGIN* plugin) {
     plugin->character_create = character_create;
     plugin->character_destroy = character_destroy;

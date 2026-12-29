@@ -2,6 +2,7 @@
 
 #include "../src/physics/yphysics_tests.h"
 #include "../src/physics/yphysics_character_tests.h"
+#include "../src/physics/yphysics_snapshot_tests.h"
 #include "../src/test_manager.h"
 
 #include <core/logger.h>
@@ -29,6 +30,7 @@ int main(void) {
     if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0})) return 1;
     yphysics_register_tests();
     yphysics_character_register_tests();
+    yphysics_snapshot_register_tests();
 
     u32 failed = s_test_count > MAX_TESTS;
     for (u32 i = 0; i < s_test_count && i < MAX_TESTS; ++i) {

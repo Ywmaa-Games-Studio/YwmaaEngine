@@ -32,6 +32,7 @@ public:
     void Free(void* inAddress, JPH::uint inSize) override;
 
     u64 GetSize() const { return mArena.total_size; }
+    u64 GetAllocated() const { return mArena.allocated; }
     u64 GetPeak() const { return mPeak; }
     u32 GetOverflowCount() const { return mOverflowCount; }
 

@@ -152,15 +152,55 @@ void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yp
 void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context) {
     (void)world; (void)shape; (void)position; (void)rotation; (void)box; (void)line; (void)context;
 }
+b8 yphysics_is_deterministic(void) { return false; }
+b8 yphysics_world_snapshot_save(YPHYSICS_WORLD world, void* out_buffer, u64 buffer_capacity, u64* out_size) {
+    (void)world; (void)out_buffer; (void)buffer_capacity;
+    if (out_size) *out_size = 0;
+    return false;
+}
+b8 yphysics_world_snapshot_restore(YPHYSICS_WORLD world, const void* buffer, u64 size) {
+    (void)world; (void)buffer; (void)size;
+    return false;
+}
+b8 yphysics_world_snapshot_hash(YPHYSICS_WORLD world, u64* out_hash) {
+    (void)world;
+    if (out_hash) *out_hash = 0;
+    return false;
+}
+b8 yphysics_snapshot_ring_create(u32 slot_count, u64 slot_capacity, YPHYS_SNAPSHOT_RING* out_ring) {
+    (void)slot_count; (void)slot_capacity;
+    if (out_ring) *out_ring = (YPHYS_SNAPSHOT_RING){0};
+    return false;
+}
+void yphysics_snapshot_ring_destroy(YPHYS_SNAPSHOT_RING* ring) {
+    if (ring) *ring = (YPHYS_SNAPSHOT_RING){0};
+}
+b8 yphysics_snapshot_ring_save(YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick, u64* out_size) {
+    (void)ring; (void)world; (void)tick;
+    if (out_size) *out_size = 0;
+    return false;
+}
+b8 yphysics_snapshot_ring_restore(const YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick) {
+    (void)ring; (void)world; (void)tick;
+    return false;
+}
+b8 yphysics_snapshot_ring_find(const YPHYS_SNAPSHOT_RING* ring, u64 tick, const void** out_data, u64* out_size) {
+    (void)ring; (void)tick;
+    if (out_data) *out_data = 0;
+    if (out_size) *out_size = 0;
+    return false;
+}
 
 #else
 
 #include "core/logger.h"
 #include "core/plugin_loader.h"
+#include "core/ymemory.h"
 #include "math/ymath.h"
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdint.h>
 
 #define DEFAULT_PLUGIN "physics_jolt"
 
@@ -510,6 +550,111 @@ void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yp
 void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context) {
     WORLD_SLOT* slot = slot_find(world);
     if (slot && line) slot->plugin->shape_lines_get(slot->world, shape, position, rotation, box, line, context);
+}
+
+b8 yphysics_is_deterministic(void) {
+    const YPHYSICS_PLUGIN* plugin = default_plugin_get();
+    return plugin && plugin->is_deterministic;
+}
+
+b8 yphysics_world_snapshot_save(YPHYSICS_WORLD world, void* out_buffer, u64 buffer_capacity, u64* out_size) {
+    if (!out_size) return false;
+    *out_size = 0;
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !slot->plugin->world_snapshot_save) return false;
+    return slot->plugin->world_snapshot_save(slot->world, out_buffer, buffer_capacity, out_size);
+}
+
+b8 yphysics_world_snapshot_restore(YPHYSICS_WORLD world, const void* buffer, u64 size) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !buffer || size == 0 || !slot->plugin->world_snapshot_restore) return false;
+    return slot->plugin->world_snapshot_restore(slot->world, buffer, size);
+}
+
+b8 yphysics_world_snapshot_hash(YPHYSICS_WORLD world, u64* out_hash) {
+    if (!out_hash) return false;
+    *out_hash = 0;
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !slot->plugin->world_snapshot_hash) return false;
+    return slot->plugin->world_snapshot_hash(slot->world, out_hash);
+}
+
+b8 yphysics_snapshot_ring_create(u32 slot_count, u64 slot_capacity, YPHYS_SNAPSHOT_RING* out_ring) {
+    if (!out_ring) return false;
+    *out_ring = (YPHYS_SNAPSHOT_RING){0};
+    if (slot_count == 0 || slot_capacity == 0 || slot_capacity > UINT64_MAX / (u64)slot_count) return false;
+    const u64 data_bytes = (u64)slot_count * slot_capacity;
+    const u64 sizes_bytes = (u64)slot_count * sizeof(u64);
+    const u64 ticks_bytes = (u64)slot_count * sizeof(u64);
+    const u64 valid_bytes = (u64)slot_count * sizeof(b8);
+
+    u8* data = yallocate_aligned(data_bytes, 16, MEMORY_TAG_PHYSICS);
+    u64* sizes = data ? yallocate(sizes_bytes, MEMORY_TAG_PHYSICS) : 0;
+    u64* ticks = sizes ? yallocate(ticks_bytes, MEMORY_TAG_PHYSICS) : 0;
+    b8* valid = ticks ? yallocate(valid_bytes, MEMORY_TAG_PHYSICS) : 0;
+    if (!valid) {
+        if (ticks) yfree(ticks);
+        if (sizes) yfree(sizes);
+        if (data) yfree(data);
+        return false;
+    }
+    yzero_memory(sizes, sizes_bytes);
+    yzero_memory(ticks, ticks_bytes);
+    yzero_memory(valid, valid_bytes);
+
+    out_ring->data = data;
+    out_ring->sizes = sizes;
+    out_ring->ticks = ticks;
+    out_ring->valid = valid;
+    out_ring->slot_count = slot_count;
+    out_ring->slot_capacity = slot_capacity;
+    return true;
+}
+
+void yphysics_snapshot_ring_destroy(YPHYS_SNAPSHOT_RING* ring) {
+    if (!ring) return;
+    if (ring->data) yfree(ring->data);
+    if (ring->sizes) yfree(ring->sizes);
+    if (ring->ticks) yfree(ring->ticks);
+    if (ring->valid) yfree(ring->valid);
+    *ring = (YPHYS_SNAPSHOT_RING){0};
+}
+
+b8 yphysics_snapshot_ring_save(YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick, u64* out_size) {
+    if (out_size) *out_size = 0;
+    if (!ring || !ring->data || !ring->sizes || !ring->ticks || !ring->valid || ring->slot_count == 0 || ring->slot_capacity == 0) return false;
+    const u32 idx = (u32)(tick % ring->slot_count);
+    u8* slot_ptr = ring->data + (u64)idx * ring->slot_capacity;
+    u64 written = 0;
+    const b8 ok = yphysics_world_snapshot_save(world, slot_ptr, ring->slot_capacity, &written);
+    if (out_size) *out_size = written;
+    if (!ok) {
+        ring->valid[idx] = false;
+        ring->sizes[idx] = 0;
+        return false;
+    }
+    ring->sizes[idx] = written;
+    ring->ticks[idx] = tick;
+    ring->valid[idx] = true;
+    return true;
+}
+
+b8 yphysics_snapshot_ring_find(const YPHYS_SNAPSHOT_RING* ring, u64 tick, const void** out_data, u64* out_size) {
+    if (out_data) *out_data = 0;
+    if (out_size) *out_size = 0;
+    if (!ring || !ring->data || !ring->sizes || !ring->ticks || !ring->valid || ring->slot_count == 0) return false;
+    const u32 idx = (u32)(tick % ring->slot_count);
+    if (!ring->valid[idx] || ring->ticks[idx] != tick) return false;
+    if (out_data) *out_data = ring->data + (u64)idx * ring->slot_capacity;
+    if (out_size) *out_size = ring->sizes[idx];
+    return true;
+}
+
+b8 yphysics_snapshot_ring_restore(const YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick) {
+    const void* data = 0;
+    u64 size = 0;
+    if (!yphysics_snapshot_ring_find(ring, tick, &data, &size)) return false;
+    return yphysics_world_snapshot_restore(world, data, size);
 }
 
 #endif

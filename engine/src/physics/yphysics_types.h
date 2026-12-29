@@ -6,7 +6,7 @@
 #include "math/math_types.h"
 
 // Changes when YPHYSICS_PLUGIN or a struct it uses does, so that an old library isn't used by mistake.
-#define YPHYSICS_PLUGIN_VERSION 4U
+#define YPHYSICS_PLUGIN_VERSION 5U
 
 // Handles: once the object is gone, its handle stays invalid, also if the index is used again.
 // All zero is never valid.
@@ -194,6 +194,15 @@ typedef struct YPHYS_CHARACTER_STATE {
     Vector3 ground_velocity;
 } YPHYS_CHARACTER_STATE;
 
+typedef struct YPHYS_SNAPSHOT_RING {
+    u8* data;
+    u64* sizes;
+    u64* ticks;
+    b8* valid;
+    u32 slot_count;
+    u64 slot_capacity;
+} YPHYS_SNAPSHOT_RING;
+
 typedef enum E_YPHYS_LINE_KIND {
     YPHYS_LINE_KIND_STATIC,
     YPHYS_LINE_KIND_KINEMATIC,
@@ -296,4 +305,9 @@ typedef struct YPHYSICS_PLUGIN {
     // box: only what is near it, 0 for all.
     void (*lines_get)(void* world, const Extents3D* box, PFN_yphysics_line line, void* context);
     void (*shape_lines_get)(void* world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context);
+
+    b8 is_deterministic;
+    b8 (*world_snapshot_save)(void* world, void* out_buffer, u64 buffer_capacity, u64* out_size);
+    b8 (*world_snapshot_restore)(void* world, const void* buffer, u64 size);
+    b8 (*world_snapshot_hash)(void* world, u64* out_hash);
 } YPHYSICS_PLUGIN;

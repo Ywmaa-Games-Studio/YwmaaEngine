@@ -684,10 +684,14 @@ static b8 run_determinism_config(b8 single_threaded, u8 frame_workers, u8 io_wor
 
     u64 ph = fnv1a_init();
 #ifndef YPHYSICS_NONE
+    expect_to_be_true(yphysics_is_deterministic());
     for (u32 i = 0U; ok && i < DET_PHYSICS_BOXES; ++i) {
         ok = ok && yphysics_body_state_get(ctx.phys_world, ctx.phys_bodies[i], &out_sums->final_bodies[i]);
         ph = fnv1a_bytes(ph, &out_sums->final_bodies[i], sizeof(YPHYS_BODY_STATE));
     }
+    u64 snap_hash = 0;
+    ok = ok && yphysics_world_snapshot_hash(ctx.phys_world, &snap_hash);
+    ph = fnv1a_bytes(ph, &snap_hash, sizeof(snap_hash));
     yphysics_world_destroy(ctx.phys_world);
 #endif
 

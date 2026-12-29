@@ -106,6 +106,7 @@ pub fn build(b: *std.Build) !void {
 
     // 3D physics (docs/roadmap-physics.md).
     const physics_option = b.option(enum { jolt, none }, "physics", "3D physics: jolt, or none to leave it out [default: jolt]") orelse .jolt;
+    const physics_deterministic = b.option(bool, "physics-deterministic", "Cross-platform deterministic Jolt physics (disables FMA/fp-contract) [default: true]") orelse true;
 
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
@@ -571,7 +572,7 @@ pub fn build(b: *std.Build) !void {
     //END ************ EDITOR ************//
 
     // Loaded when the first physics world is created. On web it is a library that is linked into the program.
-    const physics_plugin: ?*std.Build.Step.Compile = if (physics_option == .jolt) try addPhysicsJolt(b, io, target, optimize, libengine, if (android_apk) |apk| apk.ndk.sysroot_path else null) else null;
+    const physics_plugin: ?*std.Build.Step.Compile = if (physics_option == .jolt) try addPhysicsJolt(b, io, target, optimize, libengine, if (android_apk) |apk| apk.ndk.sysroot_path else null, physics_deterministic) else null;
     if (is_web and physics_plugin != null) libengine.root_module.addIncludePath(b.path("physics_jolt/src"));
 
     // Optional native WebRTC DataChannel plugin (libdatachannel), only built when -Dwebrtc=true.
@@ -1427,9 +1428,10 @@ pub fn build(b: *std.Build) !void {
             &.{ "+net_transport_webrtc_is_available", "-rtcCreate", "-juice_", "-usrsctp_", "-net_webrtc_create", "-_ZN3rtc" },
         );
         addSceneTests(b, test_step, target);
-        const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
-        try addDeterminismTests(b, test_step, target, jolt_test_lib);
-        try addTsanTests(b, io, target);
+        const jolt_test_lib = try addPhysicsTests(b, io, test_step, target, physics_deterministic);
+        try addPhysicsBenchmark(b, io, target, physics_deterministic);
+        try addDeterminismTests(b, test_step, target, jolt_test_lib, physics_deterministic);
+        try addTsanTests(b, io, target, physics_deterministic);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -2640,7 +2642,7 @@ fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
 }
 
 /// Jolt Physics as the plugin physics_jolt, the only C++ of the engine besides Dear ImGui.
-fn addPhysicsJolt(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Step.Compile, ndk_sysroot: ?[]const u8) !*std.Build.Step.Compile {
+fn addPhysicsJolt(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Step.Compile, ndk_sysroot: ?[]const u8, deterministic: bool) !*std.Build.Step.Compile {
     const is_web = target.result.os.tag == .emscripten;
     const is_debug = optimize == .debug;
     const plugin = b.addLibrary(.{
@@ -2680,7 +2682,7 @@ fn addPhysicsJolt(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, o
         module.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, sysroot, target) });
         try flags.append(b.allocator, "-nostdinc++");
     }
-    try joltFlags(b, &flags, is_debug);
+    try joltFlags(b, &flags, is_debug, deterministic);
     try addJoltSources(b, io, module, flags.items);
 
     try flags.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror" });
@@ -2695,8 +2697,9 @@ fn addPhysicsJolt(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, o
 }
 
 /// Has to be the same for Jolt and what uses its headers.
-fn joltFlags(b: *std.Build, flags: *std.ArrayList([]const u8), checks: bool) !void {
+fn joltFlags(b: *std.Build, flags: *std.ArrayList([]const u8), checks: bool, deterministic: bool) !void {
     try flags.appendSlice(b.allocator, &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden" });
+    if (deterministic) try flags.appendSlice(b.allocator, &.{ "-DJPH_CROSS_PLATFORM_DETERMINISTIC", "-ffp-contract=off" });
     // They would run after the engine's heap is gone, if a world still exists when the program ends.
     try flags.append(b.allocator, "-fno-c++-static-destructors");
     try flags.append(b.allocator, if (checks) "-DJPH_ENABLE_ASSERTS" else "-DNDEBUG");
@@ -2739,6 +2742,7 @@ const jolt_plugin_sources = [_][]const u8{
     "physics_jolt/src/jolt_contacts.cpp",
     "physics_jolt/src/jolt_lines.cpp",
     "physics_jolt/src/jolt_character.cpp",
+    "physics_jolt/src/jolt_snapshot.cpp",
     "physics_jolt/src/physics_jolt_plugin_main.cpp",
 };
 
@@ -2751,7 +2755,7 @@ fn addJoltPluginSources(b: *std.Build, module: *std.Build.Module, flags: []const
 }
 
 /// Physics without the engine: `zig build test-physics` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and none).
-fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !?*std.Build.Step.Compile {
+fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, deterministic: bool) !?*std.Build.Step.Compile {
     const physics_step = b.step("test-physics", "Run only the physics tests without the engine, which are part of test");
     test_step.dependOn(physics_step);
     const scene_physics_step = b.step("test-scene-physics", "Run only the tests of the physics of scenes, which are part of test-physics");
@@ -2763,30 +2767,84 @@ fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target
         .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseSafe, .link_libc = true, .link_libcpp = true, .sanitize_c = .off }),
     });
     var jolt_flags: std.ArrayList([]const u8) = .empty;
-    try joltFlags(b, &jolt_flags, true);
+    try joltFlags(b, &jolt_flags, true, deterministic);
     try addJoltSources(b, io, jolt.root_module, jolt_flags.items);
     for ([_]bool{ false, true }) |no_threads| {
         for ([_]bool{ false, true }) |debug_memory| {
             const name = b.fmt("physics_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
-            physics_step.dependOn(&b.addRunArtifact(try addPhysicsProgram(b, name, target, jolt, no_threads, debug_memory)).step);
-            scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, b.fmt("scene_{s}", .{name}), &scene_physics_c_tests, target, jolt, no_threads, debug_memory)).step);
+            physics_step.dependOn(&b.addRunArtifact(try addPhysicsProgram(b, name, target, jolt, no_threads, debug_memory, deterministic)).step);
+            scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, b.fmt("scene_{s}", .{name}), &scene_physics_c_tests, target, jolt, no_threads, debug_memory, deterministic)).step);
         }
     }
-    const none = try addPhysicsProgram(b, "physics_test_none", target, null, false, true);
+    const none = try addPhysicsProgram(b, "physics_test_none", target, null, false, true, deterministic);
     physics_step.dependOn(&b.addRunArtifact(none).step);
-    scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, "scene_physics_test_none", &scene_physics_c_tests, target, null, false, true)).step);
+    scene_physics_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, "scene_physics_test_none", &scene_physics_c_tests, target, null, false, true, deterministic)).step);
     if (target.result.ofmt == .elf) addSymbolCheck(b, physics_step, none, &.{ "+yphysics_world_create", "-physics_jolt_", "-_ZN3JPH" });
     return jolt;
 }
 
+/// Standalone ReleaseFast physics & 100-world snapshot/reset benchmark: `zig build physics-benchmark`.
+fn addPhysicsBenchmark(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, deterministic: bool) !void {
+    const bench_step = b.step("physics-benchmark", "Run the ReleaseFast physics determinism, snapshot, and 100-world reset benchmark");
+    const jolt = b.addLibrary(.{
+        .linkage = .static,
+        .name = "jolt_benchmark",
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true, .sanitize_c = .off }),
+    });
+    var jolt_flags: std.ArrayList([]const u8) = .empty;
+    try joltFlags(b, &jolt_flags, false, deterministic);
+    try addJoltSources(b, io, jolt.root_module, jolt_flags.items);
+
+    const exe = b.addExecutable(.{
+        .name = "physics_benchmark",
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .link_libcpp = true, .sanitize_c = .off }),
+    });
+    const module = exe.root_module;
+    module.addIncludePath(b.path("engine/src"));
+    module.addIncludePath(b.path("physics_jolt/src"));
+    var cpp_flags: std.ArrayList([]const u8) = .empty;
+    try joltFlags(b, &cpp_flags, false, deterministic);
+    try cpp_flags.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", "-DYMEMORY_DEBUG=0" });
+    addJoltPluginSources(b, module, cpp_flags.items);
+    module.linkLibrary(jolt);
+
+    const c_flags: []const []const u8 = &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-DYMEMORY_DEBUG=0" };
+    for ([_][]const u8{
+        "test/physics/benchmark.c",
+        "test/jobs/platform.c",
+        "engine/src/physics/yphysics.c",
+        "engine/src/core/plugin_loader.c",
+        "engine/src/core/ystring.c",
+        "engine/src/core/clock.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/small_blocks.c",
+        "engine/src/systems/job_system.c",
+    }) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = c_flags });
+    }
+
+    const run = b.addRunArtifact(exe);
+    bench_step.dependOn(&run.step);
+}
+
 /// Multi-subsystem 1T vs N-thread determinism, CPU topology, and combined zero-spin idle tests: `zig build test-determinism`.
-fn addDeterminismTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile) !void {
+fn addDeterminismTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, deterministic: bool) !void {
     const det_step = b.step("test-determinism", "Run CPU topology, 1-vs-N determinism & combined idle tests (threaded + no-threads, ReleaseSafe + Debug)");
     test_step.dependOn(det_step);
     for ([_]bool{ false, true }) |no_threads| {
         for ([_]bool{ false, true }) |debug_memory| {
             const name = b.fmt("determinism_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
-            det_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, name, &determinism_c_tests, target, jolt, no_threads, debug_memory)).step);
+            det_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, name, &determinism_c_tests, target, jolt, no_threads, debug_memory, deterministic)).step);
         }
     }
 }
@@ -2860,7 +2918,7 @@ fn determinismCSources(no_threads: bool) []const []const u8 {
 }
 
 /// Worlds, scenes, jobs and physics without the engine, for the tests in `tests`.
-fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
+fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool, deterministic: bool) !*std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = if (debug_memory) .Debug else .ReleaseSafe, .link_libc = true, .link_libcpp = if (jolt != null) true else null }),
@@ -2874,7 +2932,7 @@ fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const
     if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
     if (jolt) |library| {
         var flags: std.ArrayList([]const u8) = .empty;
-        try joltFlags(b, &flags, true);
+        try joltFlags(b, &flags, true, deterministic);
         try flags.appendSlice(b.allocator, shared.items);
         module.addIncludePath(b.path("physics_jolt/src"));
         addJoltPluginSources(b, module, flags.items);
@@ -2899,6 +2957,7 @@ fn addTsanRunBinary(
     extra_c_flags: []const []const u8,
     cpp_sources: []const []const u8,
     extra_archives: []const std.Build.LazyPath,
+    jolt_deterministic: bool,
 ) void {
     const compile = b.addSystemCommand(&.{ b.graph.zig_exe, if (use_cpp) "c++" else "cc" });
     compile.addArgs(&.{ "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
@@ -2918,6 +2977,7 @@ fn addTsanRunBinary(
                 "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DJPH_ENABLE_ASSERTS", "-Wall", "-Werror",
                 "-Iengine/src", "-Iphysics_jolt/src", "-Iphysics_jolt/thirdparty/jolt",
             });
+            if (jolt_deterministic) cpp_obj_cmd.addArgs(&.{ "-DJPH_CROSS_PLATFORM_DETERMINISTIC", "-ffp-contract=off" });
             cpp_obj_cmd.addFileInput(b.path(src));
             cpp_obj_cmd.addArg(src);
             cpp_obj_cmd.addArg("-o");
@@ -2940,7 +3000,7 @@ fn addTsanRunBinary(
 }
 
 /// ThreadSanitizer CI suite: `zig build test-tsan` across all multithreaded standalone suites + TSan-instrumented Jolt.
-fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !void {
+fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, deterministic: bool) !void {
     const tsan_step = b.step("test-tsan", "Run ThreadSanitizer (-fsanitize=thread) across all multithreaded standalone suites");
     const os_tag = target.result.os.tag;
     if (!target.query.isNative() or (os_tag != .linux and os_tag != .macos)) {
@@ -2968,7 +3028,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "job_test_tsan", false, &job_tsan_srcs, &.{}, &.{}, &.{});
+    addTsanRunBinary(b, tsan_step, "job_test_tsan", false, &job_tsan_srcs, &.{}, &.{}, &.{}, false);
 
     const anim_tsan_srcs = [_][]const u8{
         "test/animation/main.c",
@@ -3007,7 +3067,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/core/ystring.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "animation_test_tsan", false, &anim_tsan_srcs, &.{"-DYANIM_STANDALONE"}, &.{}, &.{});
+    addTsanRunBinary(b, tsan_step, "animation_test_tsan", false, &anim_tsan_srcs, &.{"-DYANIM_STANDALONE"}, &.{}, &.{}, false);
 
     const extract_tsan_srcs = [_][]const u8{
         "test/render_extract/main.c",
@@ -3031,7 +3091,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/core/ystring.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "render_extract_test_tsan", false, &extract_tsan_srcs, &.{}, &.{}, &.{});
+    addTsanRunBinary(b, tsan_step, "render_extract_test_tsan", false, &extract_tsan_srcs, &.{}, &.{}, &.{}, false);
 
     const schedule_tsan_srcs = [_][]const u8{
         "test/schedule/main.c",
@@ -3055,7 +3115,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "schedule_test_tsan", false, &schedule_tsan_srcs, &.{}, &.{}, &.{});
+    addTsanRunBinary(b, tsan_step, "schedule_test_tsan", false, &schedule_tsan_srcs, &.{}, &.{}, &.{}, false);
 
     const audio_tsan_srcs = [_][]const u8{
         "test/jobs/platform.c",
@@ -3088,7 +3148,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, &.{});
+    addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, &.{}, false);
 
     const monocypher_tsan_cmd = b.addSystemCommand(&.{
         b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-w", "-fvisibility=hidden",
@@ -3168,6 +3228,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         &.{ "-DMBEDTLS_USER_CONFIG_FILE=\"ywmaa_mbedtls_config.h\"", "-Iengine/thirdparty/mbedtls", "-Iengine/thirdparty/mbedtls/include", "-Iengine/thirdparty/mbedtls/library" },
         &.{},
         &.{ monocypher_tsan_obj, mbedtls_tsan_archive },
+        false,
     );
 
     // scene_test_tsan compiles reload_library.c twice statically so dlopen never mixes runtimes.
@@ -3262,6 +3323,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
             "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden", "-fno-c++-static-destructors",
             "-DJPH_ENABLE_ASSERTS", "-Iphysics_jolt/thirdparty/jolt",
         });
+        if (deterministic) obj_cmd.addArgs(&.{ "-DJPH_CROSS_PLATFORM_DETERMINISTIC", "-ffp-contract=off" });
         obj_cmd.addFileInput(b.path(src));
         obj_cmd.addArg(src);
         obj_cmd.addArg("-o");
@@ -3274,6 +3336,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "test/jobs/platform.c",
         "test/src/physics/yphysics_tests.c",
         "test/src/physics/yphysics_character_tests.c",
+        "test/src/physics/yphysics_snapshot_tests.c",
         "engine/src/physics/yphysics.c",
         "engine/src/core/plugin_loader.c",
         "engine/src/core/ystring.c",
@@ -3291,12 +3354,12 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !vo
         "engine/src/systems/job_system.c",
         "engine/src/memory/small_blocks.c",
     };
-    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
-    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
-    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive});
+    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
+    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
 }
 
-fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
+fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool, deterministic: bool) !*std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = if (debug_memory) .Debug else .ReleaseSafe, .link_libc = true, .link_libcpp = if (jolt != null) true else null }),
@@ -3309,7 +3372,7 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
     if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
     if (jolt) |library| {
         var flags: std.ArrayList([]const u8) = .empty;
-        try joltFlags(b, &flags, true);
+        try joltFlags(b, &flags, true, deterministic);
         try flags.appendSlice(b.allocator, shared.items);
         module.addIncludePath(b.path("physics_jolt/src"));
         addJoltPluginSources(b, module, flags.items);
@@ -3323,6 +3386,7 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
         "test/jobs/platform.c",
         "test/src/physics/yphysics_tests.c",
         "test/src/physics/yphysics_character_tests.c",
+        "test/src/physics/yphysics_snapshot_tests.c",
         "engine/src/physics/yphysics.c",
         "engine/src/core/plugin_loader.c",
         "engine/src/core/ystring.c",

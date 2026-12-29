@@ -111,3 +111,22 @@ YAPI b8 yphysics_character_body_get(YPHYSICS_WORLD world, YPHYS_CHARACTER_HANDLE
 YAPI void yphysics_world_lines_get(YPHYSICS_WORLD world, const Extents3D* box, PFN_yphysics_line line, void* context);
 // The same for a shape that no body needs to have. Its lines are those of a static body.
 YAPI void yphysics_shape_lines_get(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape, Vector3 position, Quaternion rotation, const Extents3D* box, PFN_yphysics_line line, void* context);
+
+// True if the active physics backend was compiled with cross-platform determinism enabled.
+YAPI b8 yphysics_is_deterministic(void);
+
+// Binary snapshot of the world's simulation state (bodies, contacts, constraints, gravity, characters, and last-step contacts).
+// If out_buffer is 0, queries the exact required byte size into *out_size and returns true.
+// If out_buffer is non-zero, always writes exact required byte size into *out_size; returns false without overflowing if buffer_capacity < *out_size.
+YAPI b8 yphysics_world_snapshot_save(YPHYSICS_WORLD world, void* out_buffer, u64 buffer_capacity, u64* out_size);
+// Restores full world simulation state. Rejects invalid, truncated, or mismatched snapshots cleanly without mutating the world.
+YAPI b8 yphysics_world_snapshot_restore(YPHYSICS_WORLD world, const void* buffer, u64 size);
+// Computes a deterministic 64-bit FNV-1a hash of the world's snapshot state with zero caller buffer.
+YAPI b8 yphysics_world_snapshot_hash(YPHYSICS_WORLD world, u64* out_hash);
+
+// Pre-allocated snapshot ring buffer (zero steady-state allocations during save/restore/find).
+YAPI b8 yphysics_snapshot_ring_create(u32 slot_count, u64 slot_capacity, YPHYS_SNAPSHOT_RING* out_ring);
+YAPI void yphysics_snapshot_ring_destroy(YPHYS_SNAPSHOT_RING* ring);
+YAPI b8 yphysics_snapshot_ring_save(YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick, u64* out_size);
+YAPI b8 yphysics_snapshot_ring_restore(const YPHYS_SNAPSHOT_RING* ring, YPHYSICS_WORLD world, u64 tick);
+YAPI b8 yphysics_snapshot_ring_find(const YPHYS_SNAPSHOT_RING* ring, u64 tick, const void** out_data, u64* out_size);

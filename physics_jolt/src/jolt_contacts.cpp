@@ -73,6 +73,13 @@ void ContactList::Finish() {
     mContacts.erase(std::unique(mContacts.begin(), mContacts.end(), is_same_pair), mContacts.end());
 }
 
+void ContactList::Restore(const YPHYS_CONTACT* contacts, u32 count) {
+    mContacts.resize(count);
+    for (u32 i = 0; i < count; ++i) mContacts[i] = contacts[i];
+    mMore.clear();
+    mCount.store(0, std::memory_order_relaxed);
+}
+
 static u32 contacts_get(void* memory, const YPHYS_CONTACT** out_contacts) {
     const World* world = static_cast<World*>(memory);
     const JPH::Array<YPHYS_CONTACT>& contacts = world->contacts.GetContacts();

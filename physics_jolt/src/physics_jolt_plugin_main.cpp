@@ -429,5 +429,6 @@ b8 physics_jolt_create(void* out_interface) {
     contacts_register(plugin);
     lines_register(plugin);
     characters_register(plugin);
+    snapshot_register(plugin);
     return true;
 }

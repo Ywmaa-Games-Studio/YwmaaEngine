@@ -114,6 +114,7 @@ public:
     // Around a step. Finish leaves one contact per pair, in order.
     void Begin();
     void Finish();
+    void Restore(const YPHYS_CONTACT* contacts, u32 count);
     const JPH::Array<YPHYS_CONTACT>& GetContacts() const { return mContacts; }
 
 private:
@@ -202,3 +203,5 @@ void queries_register(YPHYSICS_PLUGIN* plugin);
 void contacts_register(YPHYSICS_PLUGIN* plugin);
 void lines_register(YPHYSICS_PLUGIN* plugin);
 void characters_register(YPHYSICS_PLUGIN* plugin);
+void character_shape_restore(World* world, CharacterSlot& slot, f32 height, f32 radius);
+void snapshot_register(YPHYSICS_PLUGIN* plugin);

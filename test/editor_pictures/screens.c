@@ -653,7 +653,7 @@ void screens_start(const u8* text_font, u64 text_font_size, const u8* icon_font,
             text_write(at("/project/assets/models/crate.obj"), crate_text) && text_write(at("/project/assets/models/crate.obj.import"), crate_import) &&
             text_write(at("/project/assets/models/crate.mtl"), "newmtl Wood\nKd 1 0 0\nnewmtl Iron\nKd 0.5 0.5 0.5\n") && text_write(at("/project/assets/materials/red.y_material"), red_text) &&
             text_write(at("/project/assets/models/walk.gltf"), walk_text) && text_write(at("/project/assets/models/walk.gltf.import"), walk_import) &&
-            text_write(at("/project/project.yproj"), "!version = 1\nid = \"31111111-0000-4000-8000-000000000009\"\nname = \"Example\"\n\n[ext_resource]\n"
+            text_write(at("/project/project.yproj"), "!version = 1\nid = \"31111111-0000-4000-8000-000000000009\"\nname = \"Example\"\nengine_version = \"0.1.0\"\n\n[ext_resource]\n"
                                                         "1 = { id = \"31111111-0000-4000-8000-000000000001\", path = \"" MAIN "\" }\n\n[app]\nentry_scene = @ext(1)\nrenderer = \"VULKAN\"\n");
     ok = ok && vfs_mount("user", at("/user"), false) && vfs_mount("cache", at("/cache"), false);
     ok = ok && system_start(event_system_init, 0) && system_start(resource_system_init, &(RESOURCE_SYSTEM_CONFIG){.max_loader_count = 16, .asset_base_path = at("/project/assets")}) &&

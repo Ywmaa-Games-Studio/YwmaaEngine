@@ -8,6 +8,7 @@
 
 #include "defines.h"
 #include "core/game_lib.h"
+#include "core/version.h"
 #include "core/logger.h"
 #include "core/plugin_schedule.h"
 #include "core/yname.h"

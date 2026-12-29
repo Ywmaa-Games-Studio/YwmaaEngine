@@ -15,29 +15,11 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const android = @import("android");
+const zon = @import("build.zig.zon");
 
-fn generate_version_string(allocator: std.mem.Allocator, major: i32, minor: i32) ![]u8 {
-    const seconds: i64 = switch (builtin.os.tag) {
-        .linux => blk: {
-            var ts: std.os.linux.timespec = undefined;
-            const rc = std.os.linux.clock_gettime(.REALTIME, &ts);
-            if (rc != 0) break :blk 0;
-            break :blk @intCast(ts.sec);
-        },
-        .macos => blk: {
-            var ts: std.c.timespec = undefined;
-            _ = std.c.clock_gettime(.REALTIME, &ts);
-            break :blk @intCast(ts.sec);
-        },
-        .windows => blk: {
-            const ft = std.os.windows.ntdll.RtlGetSystemTimePrecise();
-            // Convert from Windows epoch (1601) to Unix epoch (1970)
-            // and from 100ns intervals to seconds
-            break :blk @divTrunc(ft - 116444736000000000, 10000000);
-        },
-        else => 0,
-    };
-    return std.fmt.allocPrint(allocator, "{d}.{d} {d}", .{ major, minor, seconds });
+fn addEngineVersion(module: *std.Build.Module, version_dir: std.Build.LazyPath) void {
+    module.addIncludePath(version_dir);
+    module.addCMacro("YVERSION_HAS_BUILD_HEADER", "1");
 }
 
 pub fn build(b: *std.Build) !void {
@@ -121,22 +103,26 @@ pub fn build(b: *std.Build) !void {
     const webrtc_enabled = b.option(bool, "webrtc", "Native WebRTC DataChannel plugin (libdatachannel): true or false [default: false]") orelse false;
     const webrtc_native = net_enabled and webrtc_enabled and !is_web;
 
-    const major = 0;
-    const minor = 1;
+    // Single source of truth: read semantic version from build.zig.zon.
+    const version_str: []const u8 = zon.version;
+    const semver = std.SemanticVersion.parse(version_str) catch @panic("Invalid semver in build.zig.zon");
+    const pre_str: []const u8 = semver.pre orelse "";
 
-    const version_str = generate_version_string(b.allocator, major, minor) catch unreachable;
-
-    // Write to version.h
+    // Generate yversion_build.h (included by engine/src/core/version.h when YVERSION_HAS_BUILD_HEADER=1).
     const wf = b.addWriteFiles();
-    _ = wf.add("version.h", try std.fmt.allocPrint(b.allocator,
+    _ = wf.add("yversion_build.h", try std.fmt.allocPrint(b.allocator,
         \\#pragma once
         \\
+        \\#define YVERSION_MAJOR {d}
+        \\#define YVERSION_MINOR {d}
+        \\#define YVERSION_PATCH {d}
+        \\#define YVERSION_PRERELEASE "{s}"
         \\#define YVERSION "{s}"
         \\
-    , .{version_str}));
+    , .{ semver.major, semver.minor, semver.patch, pre_str, version_str }));
 
     // Print it in the build output
-    std.log.info("Generated version: {s}", .{version_str});
+    std.log.info("Engine version: {s}", .{version_str});
 
     // If building with Android, initialize the tools / build
     const asset_tool = addAssetTool(b);
@@ -343,7 +329,7 @@ pub fn build(b: *std.Build) !void {
             .link_libc = true,
         }),
     });
-    libengine.root_module.addIncludePath(wf.getDirectory());
+    addEngineVersion(libengine.root_module, wf.getDirectory());
     libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
     libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/openxr/include" });
     if (target.result.os.tag == .linux) {
@@ -546,6 +532,7 @@ pub fn build(b: *std.Build) !void {
     });
     if (!(is_web and is_template)) {
         const module = if (editor_lib) |library| library.root_module else libengine.root_module;
+        addEngineVersion(module, wf.getDirectory());
         module.addIncludePath(b.path("editor_lib/src"));
         module.addIncludePath(b.path("engine/src"));
         if (ui_ywmaa) module.addIncludePath(b.path("ywmaa_ui/src"));
@@ -653,6 +640,7 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
     } else {
         // we are using stuff from the engine
+        addEngineVersion(webgpu_plugin.root_module, wf.getDirectory());
         webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
         webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
@@ -772,6 +760,7 @@ pub fn build(b: *std.Build) !void {
             }),
         });
         // we are using stuff from the engine
+        addEngineVersion(vulkan_plugin.root_module, wf.getDirectory());
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/src" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/openxr/include" });
@@ -857,6 +846,7 @@ pub fn build(b: *std.Build) !void {
                 }),
             });
             tpl_lib.root_module.addOptions("build_options", build_options);
+            addEngineVersion(tpl_lib.root_module, wf.getDirectory());
             tpl_lib.root_module.addIncludePath(b.path("engine/src"));
             tpl_lib.root_module.addIncludePath(b.path("template/src"));
             if (ui_ywmaa) tpl_lib.root_module.addIncludePath(b.path("ywmaa_ui/src"));
@@ -928,7 +918,7 @@ pub fn build(b: *std.Build) !void {
                             .link_libc = true,
                         }),
                     });
-                    headless.root_module.addIncludePath(wf.getDirectory());
+                    addEngineVersion(headless.root_module, wf.getDirectory());
                     headless.root_module.addIncludePath(b.path("engine/src"));
                     headless.root_module.addCSourceFile(.{ .file = b.path("samples/headless_server/main.c"), .flags = testbed_flags.items });
                     headless.root_module.linkLibrary(libengine);
@@ -964,6 +954,7 @@ pub fn build(b: *std.Build) !void {
                         .optimize = optimize,
                     }),
                 });
+                addEngineVersion(editor.root_module, wf.getDirectory());
                 for ([_][]const u8{ "engine/src", "editor/src", "editor_lib/src", "ywmaa_ui/src" }) |path| editor.root_module.addIncludePath(b.path(path));
                 try addCSources(b, io, editor.root_module, "editor/src", testbed_flags.items);
                 editor.root_module.linkLibrary(editor_lib.?);
@@ -1005,6 +996,7 @@ pub fn build(b: *std.Build) !void {
                     }),
                 });
                 tpl_exe.root_module.addOptions("build_options", build_options);
+                addEngineVersion(tpl_exe.root_module, wf.getDirectory());
                 tpl_exe.root_module.addIncludePath(b.path("engine/src"));
                 tpl_exe.root_module.addIncludePath(b.path("template/src"));
                 if (ui_ywmaa) tpl_exe.root_module.addIncludePath(b.path("ywmaa_ui/src"));
@@ -1324,7 +1316,7 @@ pub fn build(b: *std.Build) !void {
                 .link_libc = true,
             }),
         });
-        unit_tests.root_module.addIncludePath(wf.getDirectory());
+        addEngineVersion(unit_tests.root_module, wf.getDirectory());
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "test/src" });
         // The components of the testbed, which the project's scenes use.
@@ -1439,7 +1431,7 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         try addNetTests(b, io, test_step, target, webrtc_plugin);
-        addScriptingTests(b, test_step, target);
+        addScriptingTests(b, test_step, target, wf.getDirectory());
         // Without networking, no OS socket calls, DNS, crypto, TLS, or WebRTC implementation symbols are left in the engine.
         // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
         if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -1496,7 +1488,7 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
             try addUiPaintTest(b, io, test_ui_step, target, ui_test_font);
             try addUiPicturesTest(b, io, language_tool, test_ui_step, target);
-            addEditorPicturesTest(b, test_step, target, optimize, &.{ editor_lib, libengine, ywmaa_ui_plugin, imgui_ui_plugin }, testbed_flags.items);
+            addEditorPicturesTest(b, test_step, target, optimize, &.{ editor_lib, libengine, ywmaa_ui_plugin, imgui_ui_plugin }, testbed_flags.items, wf.getDirectory());
             if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
                 try addUiPaintTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), ui_test_font);
             }
@@ -1865,7 +1857,7 @@ fn addUiPicturesTest(b: *std.Build, io: std.Io, language_tool: *std.Build.Step.C
 }
 
 /// The editor's panes: `zig build editor-pictures`, painted as the UI's screens. Unlike those, with the whole engine.
-fn addEditorPicturesTest(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, libraries: []const ?*std.Build.Step.Compile, flags: []const []const u8) void {
+fn addEditorPicturesTest(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, libraries: []const ?*std.Build.Step.Compile, flags: []const []const u8, version_dir: std.Build.LazyPath) void {
     const pictures = b.addExecutable(.{
         .name = "editor_pictures",
         .root_module = b.createModule(.{
@@ -1875,6 +1867,7 @@ fn addEditorPicturesTest(b: *std.Build, test_step: *std.Build.Step, target: std.
             .link_libc = true,
         }),
     });
+    addEngineVersion(pictures.root_module, version_dir);
     for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "editor_lib/src", "testbed_lib/src" }) |path| pictures.root_module.addIncludePath(b.path(path));
     for ([_][]const u8{ "test/editor_pictures/screens.c", "test/ui_pictures/painter.c", "testbed_lib/src/game_level_builder.c" }) |path| pictures.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
@@ -2644,21 +2637,22 @@ fn addWebRtcPlugin(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, 
 }
 
 /// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
-fn addScriptingTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+fn addScriptingTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, version_dir: std.Build.LazyPath) void {
     const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug)");
     test_step.dependOn(scripting_step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir)).step);
 }
 
-fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, version_dir: std.Build.LazyPath) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
     });
     const module = program.root_module;
+    addEngineVersion(module, version_dir);
     module.addIncludePath(b.path("engine/src"));
     module.addIncludePath(b.path("test/src"));
     var flags_list: std.ArrayList([]const u8) = .empty;
@@ -2676,6 +2670,7 @@ fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
         "engine/src/scripting/yhost_api.c",
         "engine/src/scripting/script_components.c",
         "engine/src/scripting/script_native.c",
+        "engine/src/core/version.c",
         "engine/src/input/input_action.c",
     }) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
@@ -3800,12 +3795,10 @@ fn findNdkLibUnwind(b: *std.Build, io: std.Io, ndk_sysroot_path: []const u8, tar
     return error.NdkLibUnwindNotFound;
 }
 
-/// Lists every file under `dir_path` (relative to it, '/' separated), with `version` as the first line.
+/// Lists every file under `dir_path` (relative to it, '/' separated), with `<version>+<blake3>` as the first line.
 /// Skips names that end in one of `excluded_suffixes`, and the names aapt2 leaves out of APKs by default (hidden files, '_' directories, '~' backups).
 fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, version: []const u8, excluded_suffixes: []const []const u8) ![]const u8 {
-    var manifest = std.array_list.Managed(u8).init(b.allocator);
-    try manifest.appendSlice(version);
-    try manifest.append('\n');
+    var paths = std.array_list.Managed([]const u8).init(b.allocator);
 
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
@@ -3813,11 +3806,9 @@ fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, versio
     defer walker.deinit();
 
     // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
-
     b.dependOnDirectoryContents(.{ .cwd_relative = dir_path });
 
     walk: while (try walker.next(io)) |entry| {
-
         if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ dir_path, entry.path }) });
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.basename, ".") or std.mem.endsWith(u8, entry.basename, "~")) continue;
@@ -3828,12 +3819,39 @@ fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, versio
             if (component.ptr != entry.basename.ptr and (component[0] == '_' or component[0] == '.')) continue :walk;
         }
 
-        // Edited assets need a new version line too, otherwise the app keeps its previously extracted copies.
-        b.dependOnFileContents(.{ .cwd_relative = b.pathJoin(&.{ dir_path, entry.path }) });
+        const rel = try b.allocator.dupe(u8, entry.path);
+        std.mem.replaceScalar(u8, rel, '\\', '/');
+        try paths.append(rel);
+    }
 
-        const start = manifest.items.len;
-        try manifest.appendSlice(entry.path);
-        std.mem.replaceScalar(u8, manifest.items[start..], '\\', '/');
+    std.mem.sort([]const u8, paths.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, c: []const u8) bool {
+            return std.mem.lessThan(u8, a, c);
+        }
+    }.lessThan);
+
+    // Deterministic content hash so edited assets trigger Android re-extraction without using build timestamps.
+    var hasher = std.crypto.hash.Blake3.init(.{});
+    hasher.update(version);
+    hasher.update("\n");
+    for (paths.items) |rel| {
+        const full_path = b.pathJoin(&.{ dir_path, rel });
+        // Edited assets need a new version line too, otherwise the app keeps its previously extracted copies.
+        b.dependOnFileContents(.{ .cwd_relative = full_path });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, b.allocator, .unlimited);
+        defer b.allocator.free(bytes);
+        hasher.update(rel);
+        hasher.update("\x00");
+        hasher.update(bytes);
+        hasher.update("\x00");
+    }
+    var digest: [std.crypto.hash.Blake3.digest_length]u8 = undefined;
+    hasher.final(&digest);
+
+    var manifest = std.array_list.Managed(u8).init(b.allocator);
+    try manifest.appendSlice(b.fmt("{s}+{x}\n", .{ version, digest[0..16] }));
+    for (paths.items) |rel| {
+        try manifest.appendSlice(rel);
         try manifest.append('\n');
     }
     return manifest.items;

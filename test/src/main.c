@@ -13,6 +13,7 @@
 #include "core/plugin_schedule_tests.h"
 #include "core/project_tests.h"
 #include "core/threading_determinism_tests.h"
+#include "core/version_tests.h"
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
@@ -149,6 +150,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(asset_cooker_register_tests);
     test_manager_group(asset_system_register_tests);
     test_manager_group(project_register_tests);
+    test_manager_group(version_register_tests);
 
     test_manager_group(yaudio_register_tests);
     test_manager_group(scene_animation_register_tests);

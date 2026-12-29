@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 
 extern fn engine_main(backend: RendererBackend) i32;
+extern fn yengine_version_string() [*:0]const u8;
 extern fn template_run_prepare(pak_path: [*:0]const u8, exe_dir: [*:0]const u8, scene_override: [*:0]const u8) i32;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn performance_overlay_set_by_name(name: [*:0]const u8) bool;
@@ -94,7 +95,10 @@ pub fn main(init: std.process.Init) !u8 {
     var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator);
     _ = it.skip();
     while (it.next()) |arg| {
-        if (std.mem.startsWith(u8, arg, "--pak=")) {
+        if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+            std.debug.print("Ywmaa Engine {s}\n", .{std.mem.span(yengine_version_string())});
+            return 0;
+        } else if (std.mem.startsWith(u8, arg, "--pak=")) {
             const p = arg["--pak=".len..];
             const cwd = try std.process.currentPathAlloc(io, allocator);
             pak_path = try allocator.dupeSentinel(u8, try std.fs.path.resolve(allocator, &.{ cwd, p }), 0);

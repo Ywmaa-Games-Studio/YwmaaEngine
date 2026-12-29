@@ -4,6 +4,7 @@
 #include "editor_internal.h"
 
 #include <assets/asset_registry.h>
+#include <core/version.h>
 #include <core/ystring.h>
 #include <data_structures/darray.h>
 #include <systems/resource_system.h>
@@ -11,6 +12,7 @@
 #include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
+#include <stdio.h>
 #include <string.h>
 
 //START Scenes
@@ -135,6 +137,30 @@ void editor_project_pane_build(EDITOR* editor) {
     ui_text_input("##library", project->game_lib, sizeof(project->game_lib));
     ui_accessible_name("Game library");
     if (!editor->is_embedded) library_build(editor, is_narrow);
+
+    name_build("Engine version", "The Ywmaa Engine version recorded in project.yproj");
+    UI_BOX* ver_row = ui_row_begin("engine_ver_row");
+    ver_row->size[UI_AXIS_X] = UI_GROW(1);
+    ver_row->layout.cross_align = UI_ALIGN_CENTER;
+    const char* current_ver = yengine_version_string();
+    const char* proj_ver = project->engine_version[0] ? project->engine_version : "Not set";
+    ui_label(proj_ver);
+    if (!strings_equal(project->engine_version, current_ver)) {
+        const E_YVERSION_COMPAT compat = project_engine_version_check(project);
+        char btn_lbl[64];
+        snprintf(btn_lbl, sizeof(btn_lbl), compat == YVERSION_COMPAT_OLDER_ENGINE ? "Upgrade to v%s" : "Update to v%s", current_ver);
+        if (ui_button(btn_lbl)) {
+            if (project_migrate_to_current_engine(project)) {
+                editor->project_saved = *project;
+                char toast[128];
+                snprintf(toast, sizeof(toast), "Project engine version updated to v%s.", current_ver);
+                ui_toast(UI_TOAST_INFO, toast, 5.0f);
+            } else {
+                ui_toast(UI_TOAST_ERROR, "Failed to update project.yproj.", 6.0f);
+            }
+        }
+    }
+    ui_row_end();
 
     name_build("Folder", 0);
     ui_text_selectable(ui_paragraph(project->folder));

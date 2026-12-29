@@ -1,6 +1,7 @@
 #include "tools/project_export.h"
 
 #include "core/logger.h"
+#include "core/version.h"
 #include "core/ymemory.h"
 #include "core/ytext.h"
 #include "data_structures/darray.h"
@@ -473,6 +474,34 @@ static void patch_html_title(const char* index_path, const char* title) {
     yfree(html);
 }
 
+static void patch_html_generator(const char* index_path, const char* engine_ver) {
+    if (!engine_ver || !engine_ver[0] || !filesystem_exists(index_path)) return;
+    u64 size = 0;
+    char* html = filesystem_read_file(index_path, &size);
+    if (!html) return;
+    static const char marker[] = "<meta name=\"generator\" content=\"Ywmaa Engine\">";
+    const char* found = strstr(html, marker);
+    if (found) {
+        char replacement[128];
+        const i32 rlen = snprintf(replacement, sizeof(replacement), "<meta name=\"generator\" content=\"Ywmaa Engine %s\">", engine_ver);
+        if (rlen > 0 && rlen < (i32)sizeof(replacement)) {
+            const u64 pre = (u64)(found - html);
+            const u64 mlen = sizeof(marker) - 1;
+            const u64 post = size - (pre + mlen);
+            char* next = yallocate_aligned(pre + (u64)rlen + post + 1, 1, MEMORY_TAG_STRING);
+            if (next) {
+                memcpy(next, html, pre);
+                memcpy(next + pre, replacement, (u64)rlen);
+                memcpy(next + pre + (u64)rlen, found + mlen, post);
+                next[pre + (u64)rlen + post] = 0;
+                filesystem_write_file(index_path, next, pre + (u64)rlen + post);
+                yfree(next);
+            }
+        }
+    }
+    yfree(html);
+}
+
 static void remove_tree_cb(const char* name, b8 is_folder, void* user) {
     char path[VFS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", (const char*)user, name);
@@ -670,6 +699,7 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
         snprintf(html_path, sizeof(html_path), "%s/index.html", work_dir);
         snprintf(pak_out, sizeof(pak_out), "%s/game.ypak", work_dir);
         patch_html_title(html_path, preset.app_label[0] ? preset.app_label : project.name);
+        patch_html_generator(html_path, yengine_version_string());
         if (!copy_file_exact(out_result->pak_path, pak_out, false)) {
             set_msg(out_result->error, sizeof(out_result->error), "Failed to copy game.ypak into web bundle.");
             return false;
@@ -756,8 +786,9 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
     }
 
     progress_report(config, 1.0f, "Export complete.");
-    PRINT_INFO("[export] Exported '%s' (%s) -> '%s' (game_lib=%s, zig=%s).",
+    PRINT_INFO("[export] Exported '%s' (%s) -> '%s' (engine=v%s, game_lib=%s, zig=%s).",
                project.name, export_target_name(target), out_result->output_path,
+               yengine_version_string(),
                out_result->game_lib_packaged ? "yes" : "no",
                out_result->used_zig ? "yes" : "no");
     if (out_result->warning[0]) PRINT_WARNING("[export] %s", out_result->warning);

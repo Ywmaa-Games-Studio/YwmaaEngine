@@ -4,6 +4,8 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <core/event.h>
+#include <core/version.h>
 #include <core/ymemory.h>
 #include <core/yname.h>
 #include <core/ystring.h>
@@ -16,6 +18,9 @@
 #include <platform/platform_process.h>
 #include <scene/scene_file.h>
 #include <scene/scene_inherit.h>
+#include <systems/asset_system.h>
+#include <systems/job_system.h>
+#include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <ui/ui_widgets.h>
 
@@ -870,6 +875,76 @@ static u8 scenes_have_tabs(void) {
     return true;
 }
 
+static void* version_test_system_start(b8 (*init)(u64*, void*, void*), void* config) {
+    u64 size = 0;
+    init(&size, 0, config);
+    void* state = yallocate_aligned(size ? size : 1, 64, MEMORY_TAG_ENGINE);
+    yzero_memory(state, size);
+    return init(&size, state, config) ? state : 0;
+}
+
+static u8 editor_version_title_and_modals(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+
+    char expected[256];
+    editor->has_project = false;
+    editor_title_update(editor);
+    snprintf(expected, sizeof(expected), "Ywmaa Editor v%s", yengine_version_string());
+    expect_to_be_true(strcmp(editor->title, expected) == 0);
+
+    editor->has_project = true;
+    snprintf(editor->project.name, sizeof(editor->project.name), "Demo");
+    editor_title_update(editor);
+    snprintf(expected, sizeof(expected), "v%s", yengine_version_string());
+    expect_to_be_true(strstr(editor->title, expected) != 0 && strstr(editor->title, "Demo") != 0);
+
+    // Start the minimal asset/resource/job/event systems needed by editor_project_open.
+    void* states[4] = {0};
+    states[0] = version_test_system_start(event_system_init, 0);
+    states[1] = version_test_system_start(resource_system_init, &(RESOURCE_SYSTEM_CONFIG){.max_loader_count = 16, .asset_base_path = FOLDER "/assets"});
+    states[2] = version_test_system_start(job_system_init, &(JOB_SYSTEM_CONFIG){.frame_worker_count = 1, .io_worker_count = 1});
+    states[3] = version_test_system_start(asset_system_init, 0);
+    b8 ok = states[0] && states[1] && states[2] && states[3];
+
+    if (ok) {
+        const char* old_proj = FOLDER "/project.yproj";
+        ok = text_write(old_proj,
+                        "!version = 1\n"
+                        "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+                        "name = \"OldProj\"\n"
+                        "engine_version = \"0.0.1\"\n");
+        ok = ok && editor_project_open(editor, FOLDER);
+        ok = ok && editor->version_modal.is_open && editor->version_modal.compat == YVERSION_COMPAT_OLDER_ENGINE;
+        ok = ok && strcmp(editor->version_modal.project_version, "0.0.1") == 0;
+        ok = ok && project_migrate_to_current_engine(&editor->project);
+        editor->project_saved = editor->project;
+        ok = ok && strcmp(editor->project.engine_version, yengine_version_string()) == 0;
+
+        const char* future_proj =
+            "!version = 1\n"
+            "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+            "name = \"NewProj\"\n"
+            "engine_version = \"99.0.0\"\n";
+        ok = ok && text_write(old_proj, future_proj);
+        ok = ok && editor_project_open(editor, FOLDER);
+        ok = ok && editor->version_modal.is_open && editor->version_modal.compat == YVERSION_COMPAT_NEWER_ENGINE;
+        ok = ok && strcmp(editor->version_modal.project_version, "99.0.0") == 0;
+        ok = ok && is_text(old_proj, future_proj);
+    }
+
+    job_system_drain();
+    end(&test);
+    if (states[3]) { asset_system_shutdown(states[3]); yfree(states[3]); }
+    if (states[2]) { job_system_shutdown(states[2]); yfree(states[2]); }
+    if (states[1]) { resource_system_shutdown(states[1]); yfree(states[1]); }
+    if (states[0]) { event_system_shutdown(states[0]); yfree(states[0]); }
+    vfs_unmount("cache");
+    expect_to_be_true(ok);
+    return true;
+}
+
 void editor_file_register_tests(void) {
     test_manager_register_test(scenes_are_saved, "Editor: scenes are opened and saved, without a change the file stays, and a failed save loses nothing");
     test_manager_register_test(changes_are_asked_about, "Editor: unsaved changes and changed files are asked about");
@@ -885,5 +960,6 @@ void editor_file_register_tests(void) {
     test_manager_register_test(games_are_stopped, "Play: games are asked to stop, started again, and ended if they don't answer");
 #endif
     test_manager_register_test(files_are_watched, "Files are seen to change");
+    test_manager_register_test(editor_version_title_and_modals, "Editor: window title shows engine version and mismatch modal triggers cleanly");
 }
 #endif  // YUI_YWMAA

@@ -215,9 +215,62 @@ static u8 project_export_presets_roundtrip(void) {
     return true;
 }
 
+static u8 project_engine_version_and_migration(void) {
+    PROJECT project, loaded;
+    filesystem_remove(FOLDER "/project.yproj");
+    expect_to_be_true(project_create(FOLDER, "Versioned Game", &project));
+    expect_to_be_true(strcmp(project.engine_version, yengine_version_string()) == 0);
+    expect_should_be(YVERSION_COMPAT_EXACT, project_engine_version_check(&project));
+
+    expect_to_be_true(project_load(FOLDER, &loaded));
+    expect_to_be_true(strcmp(loaded.engine_version, yengine_version_string()) == 0);
+
+    // Older breaking version with an unknown custom field preserved on migration.
+    expect_to_be_true(file_write(
+        "!version = 1\n"
+        "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+        "name = \"Old Game\"\n"
+        "engine_version = \"0.0.1\"\n"
+        "custom_note = \"keep me\"\n"));
+    expect_to_be_true(project_load(FOLDER, &loaded));
+    expect_to_be_true(strcmp(loaded.engine_version, "0.0.1") == 0);
+    expect_should_be(YVERSION_COMPAT_OLDER_ENGINE, project_engine_version_check(&loaded));
+    expect_to_be_true(project_migrate_to_current_engine(&loaded));
+    expect_to_be_true(strcmp(loaded.engine_version, yengine_version_string()) == 0);
+    expect_should_be(YVERSION_COMPAT_EXACT, project_engine_version_check(&loaded));
+
+    u64 size = 0;
+    char* text = filesystem_read_file(FOLDER "/project.yproj", &size);
+    expect_to_be_true(text && strstr(text, "custom_note = \"keep me\"") != 0);
+    char expected_line[96];
+    snprintf(expected_line, sizeof(expected_line), "engine_version = \"%s\"", yengine_version_string());
+    expect_to_be_true(strstr(text, expected_line) != 0);
+    yfree(text);
+
+    // Newer engine version is reported as newer.
+    expect_to_be_true(file_write(
+        "!version = 1\n"
+        "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+        "name = \"Future Game\"\n"
+        "engine_version = \"99.0.0\"\n"));
+    expect_to_be_true(project_load(FOLDER, &loaded));
+    expect_should_be(YVERSION_COMPAT_NEWER_ENGINE, project_engine_version_check(&loaded));
+
+    // Legacy project without engine_version reports unknown.
+    expect_to_be_true(file_write(
+        "!version = 1\n"
+        "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+        "name = \"Legacy Game\"\n"));
+    expect_to_be_true(project_load(FOLDER, &loaded));
+    expect_to_be_true(loaded.engine_version[0] == 0);
+    expect_should_be(YVERSION_COMPAT_UNKNOWN, project_engine_version_check(&loaded));
+    return true;
+}
+
 void project_register_tests(void) {
     test_manager_register_test(project_keeps_its_file, "A project is saved as it was, with what else is in its file");
     test_manager_register_test(project_notices_mistakes, "Projects with mistakes aren't opened or replaced");
     test_manager_register_test(project_new_is_whole, "A new project has a scene and can be opened");
     test_manager_register_test(project_export_presets_roundtrip, "Export presets serialize canonically in project.yproj");
+    test_manager_register_test(project_engine_version_and_migration, "Project engine_version is recorded, checked, and migrated cleanly");
 }

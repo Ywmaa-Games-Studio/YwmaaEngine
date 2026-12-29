@@ -8,6 +8,7 @@
 #include "platform_xr.h"
 
 #include "core/logger.h"
+#include "core/version.h"
 #include "core/event.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
@@ -285,7 +286,7 @@ static b8 create_instance(const char* application_name) {
     string_ncopy(create_info.applicationInfo.applicationName, application_name ? application_name : "Ywmaa Engine", XR_MAX_APPLICATION_NAME_SIZE - 1);
     create_info.applicationInfo.applicationVersion = 1;
     string_ncopy(create_info.applicationInfo.engineName, "Ywmaa Engine", XR_MAX_ENGINE_NAME_SIZE - 1);
-    create_info.applicationInfo.engineVersion = 1;
+    create_info.applicationInfo.engineVersion = yengine_version().packed;
     // 1.0 is the most widely supported, nothing newer is needed.
     create_info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     create_info.enabledExtensionCount = enabled_count;

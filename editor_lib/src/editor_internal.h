@@ -132,6 +132,12 @@ struct EDITOR {
     PANEL_HELP_STATE help;
     PANEL_EXPORT_STATE export_panel;
     EDITOR_GIZMO gizmo;
+    b8 about_open;
+    struct {
+        b8 is_open;
+        E_YVERSION_COMPAT compat;
+        char project_version[YVERSION_STRING_MAX];
+    } version_modal;
 };
 
 void editor_project_pane_build(EDITOR* editor);

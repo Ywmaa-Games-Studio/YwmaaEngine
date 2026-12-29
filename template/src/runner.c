@@ -9,6 +9,7 @@
 #include <core/logger.h>
 #include <core/plugin_loader.h>
 #include <core/project.h>
+#include <core/version.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
 #include <entry.h>
@@ -178,7 +179,7 @@ static b8 init(APPLICATION* application) {
         template_library_unload();
         return false;
     }
-    PRINT_INFO("Running '%s' (%s) from '%s'.", g_tpl.project.name, scene, g_tpl.pak_path);
+    PRINT_INFO("Running '%s' (%s) from '%s' (Ywmaa Engine v%s).", g_tpl.project.name, scene, g_tpl.pak_path, yengine_version_string());
     return true;
 }
 

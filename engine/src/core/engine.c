@@ -2,7 +2,7 @@
 #include "engine.h"
 #include "application_types.h"
 
-#include "version.h"
+#include "core/version.h"
 
 #include "platform/cpu_topology.h"
 #include "platform/platform.h"
@@ -297,7 +297,7 @@ b8 engine_post_boot(void) {
     }
 
     // Report engine version
-    PRINT_INFO("Ywmaa Engine v. %s", YVERSION);
+    PRINT_INFO("Ywmaa Engine v%s", yengine_version_string());
 
     // Initialize the game.
     engine_state->game_instance->stage = APPLICATION_STAGE_INITIALIZING;

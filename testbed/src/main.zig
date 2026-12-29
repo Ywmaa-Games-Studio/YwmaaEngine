@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 
 pub extern fn engine_main(backend: RendererBackend) i32;
+extern fn yengine_version_string() [*:0]const u8;
 // Asks the engine to render in VR through OpenXR (Vulkan only), see engine/src/platform/xr/platform_xr.h
 extern fn platform_xr_request() void;
 extern fn engine_stress_rebuild_set(count: u32) void;
@@ -271,7 +272,10 @@ pub fn main(init: std.process.Init) !void {
     _ = it.skip(); // skip argv[0]
 
     while (it.next()) |arg| {
-        if (std.mem.startsWith(u8, arg, "--renderer=")) {
+        if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+            std.debug.print("Ywmaa Engine {s}\n", .{std.mem.span(yengine_version_string())});
+            return;
+        } else if (std.mem.startsWith(u8, arg, "--renderer=")) {
             const value = arg["--renderer=".len..];
             backend = std.meta.stringToEnum(RendererBackend, value) orelse {
                 std.debug.print("Unknown renderer: '{s}'. Using Vulkan.\n", .{value});

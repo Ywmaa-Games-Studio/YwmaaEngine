@@ -13,6 +13,8 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 ## Documentation
 
 - [Features](docs/Features.MD) — complete feature overview by subsystem
+- [Versioning & Releases](docs/versioning.md) — SemVer policy, ABI version table, project compatibility, and release checklist
+- [Changelog](CHANGELOG.md) — release history and notable changes
 - [Scripting](docs/scripting/README.md) — how to write a game's own code in C or Zig: a guide and a reference, also in the editor with F1
 - [Memory Roadmap](docs/roadmap-memory.md) — how the heap works, benchmarks and next steps
 - [Memory History](docs/memory-history.md) — finished steps and benchmark results

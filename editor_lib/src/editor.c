@@ -6,17 +6,22 @@
 #include <assets/asset_registry.h>
 #include <core/engine.h>
 #include <core/event.h>
+#include <core/game_lib.h>
 #include <core/logger.h>
+#include <core/version.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
+#include <core/ytext.h>
 #include <input/input.h>
 #include <data_structures/darray.h>
 #include <io/filesystem.h>
 #include <platform/platform.h>
 #include <platform/platform_shell.h>
 #include <renderer/render_scene.h>
+#include <renderer/renderer_frontend.h>
 #include <scene/scene_file.h>
 #include <scene/scene_switch.h>
+#include <scripting/yscript_backend.h>
 #include <systems/job_system.h>
 #include <systems/performance_overlay.h>
 #include <systems/resource_system.h>
@@ -207,6 +212,7 @@ static void layout_save(EDITOR* editor) {
 // Compared by value: what is behind the end of a text can differ.
 static b8 project_is_same(const PROJECT* a, const PROJECT* b) {
     if (!(asset_id_equal(a->entry_scene, b->entry_scene) && a->initial_size_mib == b->initial_size_mib && a->physics_steps_per_second == b->physics_steps_per_second && strcmp(a->name, b->name) == 0 &&
+          strcmp(a->engine_version, b->engine_version) == 0 &&
           strcmp(a->renderer, b->renderer) == 0 && strcmp(a->game_lib, b->game_lib) == 0 && strcmp(a->entry_scene_path, b->entry_scene_path) == 0)) return false;
     for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) {
         const PROJECT_EXPORT_PRESET* pa = &a->exports[t];
@@ -223,9 +229,11 @@ static b8 project_is_same(const PROJECT* a, const PROJECT* b) {
 
 void editor_title_update(EDITOR* editor) {
     if (editor->is_embedded) return;
-    char title[sizeof(editor->title)] = "Ywmaa Editor";
+    char title[sizeof(editor->title)];
     if (editor->has_project) {
-        snprintf(title, sizeof(title), "%.200s%s - %s - Ywmaa Editor", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "", editor->project.name);
+        snprintf(title, sizeof(title), "%.200s%s - %s - Ywmaa Editor v%s", editor_scene_name(editor), editor_is_unsaved(editor) ? "*" : "", editor->project.name, yengine_version_string());
+    } else {
+        snprintf(title, sizeof(title), "Ywmaa Editor v%s", yengine_version_string());
     }
     if (strings_equal(title, editor->title)) return;
     memcpy(editor->title, title, sizeof(title));
@@ -284,7 +292,20 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor->project = editor->project_saved = project;
     editor->has_project = true;
     editor->message[0] = 0;
-    if (!editor->is_embedded) string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
+    editor->version_modal.is_open = false;
+    if (!editor->is_embedded) {
+        string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
+        const E_YVERSION_COMPAT compat = project_engine_version_check(&project);
+        if (compat == YVERSION_COMPAT_OLDER_ENGINE || compat == YVERSION_COMPAT_NEWER_ENGINE) {
+            editor->version_modal.is_open = true;
+            editor->version_modal.compat = compat;
+            snprintf(editor->version_modal.project_version, sizeof(editor->version_modal.project_version), "%s", project.engine_version);
+        } else if (compat == YVERSION_COMPAT_COMPATIBLE) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "Project targets engine v%s (compatible with v%s).", project.engine_version, yengine_version_string());
+            ui_toast(UI_TOAST_INFO, msg, 6.0f);
+        }
+    }
     editor_scenes_find(editor);
     editor_materials_clear(editor);
     panel_asset_browser_reset(&editor->asset_browser);
@@ -789,9 +810,110 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_ex("First Steps", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_BOOK_OPEN})) panel_help_open(editor, "first-steps");
         if (ui_menu_item("Scripting")) panel_help_open(editor, "README");
         if (ui_menu_item("Components, Functions and Types")) panel_help_open(editor, "reference/README");
+        ui_separator(0);
+        if (ui_menu_item_ex("About Ywmaa Engine", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_INFO})) editor->about_open = true;
         ui_submenu_end();
     }
     ui_menu_bar_end();
+}
+
+static void about_modal_build(EDITOR* editor) {
+    if (!editor->about_open) return;
+    b8 is_open = true;
+    if (!ui_modal_begin_key("##about_engine", "About Ywmaa Engine", &is_open)) {
+        if (!is_open) editor->about_open = false;
+        return;
+    }
+    const YENGINE_VERSION ver = yengine_version();
+#ifdef _DEBUG
+    const char* build_kind = "Debug";
+#else
+    const char* build_kind = "Release";
+#endif
+    const char* renderer_name = renderer_plugin_name_get(renderer_get_backend_api());
+    if (!renderer_name || !renderer_name[0]) renderer_name = "none";
+
+    char line[256];
+    ui_label("Ywmaa Engine")->style.font_size = editor_sizes()->font_size_heading * 1.25f;
+    snprintf(line, sizeof(line), "Version %s (%s)", ver.string, build_kind);
+    ui_label(line);
+    snprintf(line, sizeof(line), "Renderer: %s", renderer_name);
+    editor_muted(ui_label(line));
+    snprintf(line, sizeof(line), "Game Library API v%u | Script API v%u | File Format v%u",
+             (u32)GAME_LIB_API_VERSION, (u32)YSCRIPT_API_VERSION, (u32)YTEXT_VERSION);
+    editor_muted(ui_paragraph(line));
+    if (editor->has_project) {
+        snprintf(line, sizeof(line), "Project: %s (targets %s)",
+                 editor->project.name,
+                 editor->project.engine_version[0] ? editor->project.engine_version : "not set");
+        editor_muted(ui_paragraph(line));
+    }
+
+    editor_choices_begin();
+    const b8 copies = ui_button("Copy Version Info");
+    const b8 closes = ui_button("Close");
+    ui_row_end();
+    if (copies) {
+        char info[384];
+        snprintf(info, sizeof(info), "Ywmaa Engine v%s (%s)\nRenderer: %s\nGame Library API: v%u\nScript API: v%u\nFile Format: v%u",
+                 ver.string, build_kind, renderer_name,
+                 (u32)GAME_LIB_API_VERSION, (u32)YSCRIPT_API_VERSION, (u32)YTEXT_VERSION);
+        platform_clipboard_set_text(info, (u32)strlen(info));
+        ui_toast(UI_TOAST_INFO, "Version info copied to clipboard.", 4.0f);
+    }
+    if ((closes || copies) && is_open) ui_popup_close();
+    ui_modal_end();
+    if (closes || copies || !is_open) editor->about_open = false;
+}
+
+static void version_modal_build(EDITOR* editor) {
+    if (!editor->version_modal.is_open || !editor->has_project) return;
+    const b8 is_older = editor->version_modal.compat == YVERSION_COMPAT_OLDER_ENGINE;
+    const char* title = is_older ? "Project from an Older Engine" : "Project from a Newer Engine";
+    b8 is_open = true;
+    if (!ui_modal_begin_key("##engine_version", title, &is_open)) {
+        if (!is_open) editor->version_modal.is_open = false;
+        return;
+    }
+    const char* current = yengine_version_string();
+    const char* proj_ver = editor->version_modal.project_version;
+    char msg[384];
+    b8 keeps = false;
+    b8 upgrades = false;
+    if (is_older) {
+        snprintf(msg, sizeof(msg),
+                 "This project targets Ywmaa Engine v%s, but you are running v%s. Upgrading will update engine_version in project.yproj.",
+                 proj_ver, current);
+        ui_paragraph(msg);
+        char keep_lbl[64], upgrade_lbl[64];
+        snprintf(keep_lbl, sizeof(keep_lbl), "Keep v%s", proj_ver);
+        snprintf(upgrade_lbl, sizeof(upgrade_lbl), "Upgrade to v%s", current);
+        editor_choices_begin();
+        keeps = ui_button(keep_lbl);
+        upgrades = ui_button(upgrade_lbl);
+        ui_row_end();
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "This project was created with Ywmaa Engine v%s, which is newer than the running v%s. Saving may drop settings added in newer versions.",
+                 proj_ver, current);
+        ui_paragraph(msg);
+        editor_choices_begin();
+        keeps = ui_button("Continue Anyway");
+        ui_row_end();
+    }
+    if ((keeps || upgrades) && is_open) ui_popup_close();
+    ui_modal_end();
+    if (upgrades) {
+        if (project_migrate_to_current_engine(&editor->project)) {
+            editor->project_saved = editor->project;
+            char toast[128];
+            snprintf(toast, sizeof(toast), "Project upgraded to engine v%s.", current);
+            ui_toast(UI_TOAST_INFO, toast, 5.0f);
+        } else {
+            ui_toast(UI_TOAST_ERROR, "Failed to update project.yproj.", 6.0f);
+        }
+    }
+    if (keeps || upgrades || !is_open) editor->version_modal.is_open = false;
 }
 
 static void start_screen_build(EDITOR* editor) {
@@ -799,6 +921,9 @@ static void start_screen_build(EDITOR* editor) {
     screen->size[UI_AXIS_X] = screen->size[UI_AXIS_Y] = UI_GROW(1);
     screen->layout.main_align = screen->layout.cross_align = UI_ALIGN_CENTER;
     ui_label("Ywmaa Editor")->style.font_size = editor_sizes()->font_size_heading * 1.75f;
+    char ver[80];
+    snprintf(ver, sizeof(ver), "Version %s", yengine_version_string());
+    editor_muted(ui_label(ver));
     if (editor->message[0]) ui_label(editor->message);
     if (editor->is_embedded) {
         ui_label("Start the game with --project=<folder>.");
@@ -819,7 +944,7 @@ b8 editor_is_typing(void) {
 
 static void shortcuts_update(EDITOR* editor) {
     // A question or a file dialog has all keys.
-    if (editor->dialog || editor->new_project.is_open || editor->text_editor_menu.is_open || editor->copy_question.is_asking || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser)) {
+    if (editor->dialog || editor->new_project.is_open || editor->text_editor_menu.is_open || editor->copy_question.is_asking || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser) || editor->about_open || editor->version_modal.is_open) {
         editor->shortcut = (E_KEYS)0;
         return;
     }
@@ -929,7 +1054,9 @@ static void parts_build(EDITOR* editor) {
     editor_inspector_popups_build(editor);
     if (editor->has_project) panel_asset_browser_dialogs_build(editor);
     if (editor->has_project) editor_copy_question_build(editor);
+    about_modal_build(editor);
     if (!editor->is_embedded) {
+        version_modal_build(editor);
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);
         editor_game_lib_update(editor);

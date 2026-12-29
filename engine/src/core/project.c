@@ -141,6 +141,18 @@ static b8 project_parse_ytext(YTEXT* text, PROJECT* project) {
         return false;
     }
     value_read(project->name, sizeof(project->name), root, "name", "Unnamed");
+    value_read(project->engine_version, sizeof(project->engine_version), root, "engine_version", "");
+    const E_YVERSION_COMPAT ver_compat = yengine_version_check_project(project->engine_version);
+    if (ver_compat == YVERSION_COMPAT_NEWER_ENGINE) {
+        PRINT_WARNING("Project '%s' was created with newer Ywmaa Engine v%s (running v%s). Some features or settings may not load properly.",
+                      project->name, project->engine_version, yengine_version_string());
+    } else if (ver_compat == YVERSION_COMPAT_OLDER_ENGINE) {
+        PRINT_WARNING("Project '%s' targets older Ywmaa Engine v%s (running v%s). Consider migrating the project.",
+                      project->name, project->engine_version, yengine_version_string());
+    } else if (ver_compat == YVERSION_COMPAT_COMPATIBLE) {
+        PRINT_INFO("Project '%s' targets Ywmaa Engine v%s (compatible with running v%s).",
+                   project->name, project->engine_version, yengine_version_string());
+    }
 
     const YTEXT_TABLE* app = section_values(text, "app");
     value_read(project->renderer, sizeof(project->renderer), app, "renderer", "VULKAN");
@@ -294,6 +306,11 @@ b8 project_save(const PROJECT* project) {
     }
     ytext_set_id(text, ytext_root(text), "id", project->id);
     ytext_set_string(text, ytext_root(text), "name", project->name);
+    if (project->engine_version[0]) {
+        ytext_set_string(text, ytext_root(text), "engine_version", project->engine_version);
+    } else {
+        ytext_remove(ytext_root(text), "engine_version");
+    }
 
     ytext_set_string(text, &ytext_section_ensure(text, "app")->values, "renderer", project->renderer);
     if (asset_id_is_valid(project->entry_scene) || project->entry_scene_path[0]) {
@@ -396,6 +413,7 @@ b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
         name = slash && slash[1] ? slash + 1 : project.folder;
     }
     project.id = asset_id_generate();
+    snprintf(project.engine_version, sizeof(project.engine_version), "%s", yengine_version_string());
     char path[VFS_PATH_MAX];
     b8 result = asset_id_is_valid(project.id) && text_copy(project.name, sizeof(project.name), name);
     result = result && project_path(&project, "assets/" NEW_SCENE_PATH, path) && project_scene_create(path, &project.entry_scene);
@@ -414,3 +432,25 @@ b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
     return true;
 }
 //END New projects
+
+E_YVERSION_COMPAT project_engine_version_check(const PROJECT* project) {
+    return project ? yengine_version_check_project(project->engine_version) : YVERSION_COMPAT_UNKNOWN;
+}
+
+b8 project_migrate_to_current_engine(PROJECT* project) {
+    if (!project || !project->path[0]) return false;
+    char previous[YVERSION_STRING_MAX];
+    snprintf(previous, sizeof(previous), "%s", project->engine_version);
+    const char* current = yengine_version_string();
+    snprintf(project->engine_version, sizeof(project->engine_version), "%s", current);
+    if (!project_save(project)) {
+        snprintf(project->engine_version, sizeof(project->engine_version), "%s", previous);
+        return false;
+    }
+    if (previous[0]) {
+        PRINT_INFO("Migrated project '%s' from engine v%s to v%s.", project->name, previous, current);
+    } else {
+        PRINT_INFO("Recorded engine v%s in project '%s'.", current, project->name);
+    }
+    return true;
+}

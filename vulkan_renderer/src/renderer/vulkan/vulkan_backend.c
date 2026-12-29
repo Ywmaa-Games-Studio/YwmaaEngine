@@ -19,6 +19,7 @@
 #include "vulkan_upload.h"
 
 #include "core/logger.h"
+#include "core/version.h"
 #include "core/ystring.h"
 #include "core/ymemory.h"
 #include "core/event.h"
@@ -300,7 +301,8 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     app_info.pApplicationName = config->application_name;
     app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     app_info.pEngineName = "Ywmaa Engine";
-    app_info.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    const YENGINE_VERSION eng_ver = yengine_version();
+    app_info.engineVersion = VK_MAKE_API_VERSION(0, eng_ver.major, eng_ver.minor, eng_ver.patch);
 
     VkInstanceCreateInfo create_info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     create_info.pApplicationInfo = &app_info;

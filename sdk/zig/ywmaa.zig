@@ -26,6 +26,22 @@ pub const AssetId = c.ASSET_ID;
 pub const YName = c.yname;
 pub const GameLib = c.GAME_LIB;
 pub const PropFlags = c.YPROPERTY_FLAGS;
+pub const EngineVersion = c.YENGINE_VERSION;
+pub const SemVer = c.YSEMVER;
+pub const VersionCompat = c.E_YVERSION_COMPAT;
+
+pub const version_major: u32 = c.YVERSION_MAJOR;
+pub const version_minor: u32 = c.YVERSION_MINOR;
+pub const version_patch: u32 = c.YVERSION_PATCH;
+pub const version_string: [:0]const u8 = c.YVERSION;
+
+pub fn engineVersion() EngineVersion {
+    return c.yengine_version();
+}
+
+pub fn engineVersionString() [:0]const u8 {
+    return std.mem.span(c.yengine_version_string());
+}
 
 pub const invalid_entity: Entity = .{ .index = 0, .generation = 0 };
 pub const invalid_component: ComponentId = c.COMPONENT_ID_INVALID;

@@ -4,6 +4,7 @@
 
 #include <core/game_run.h>
 #include <core/project.h>
+#include <core/version.h>
 #include <core/ymemory.h>
 #include <core/yname.h>
 #include <io/filesystem.h>
@@ -102,6 +103,7 @@ static u8 tier1_linux_android_export_and_pak_boot(void) {
     PROJECT from_pak;
     expect_to_be_true(project_load_from_pak(EXPORT_TEST_DIR "/out_linux/game.ypak", &from_pak));
     expect_to_be_true(strcmp(from_pak.name, "Export Demo") == 0);
+    expect_to_be_true(strcmp(from_pak.engine_version, yengine_version_string()) == 0);
     expect_to_be_true(asset_id_equal(from_pak.id, proj.id));
 
     VFS_PAK* pak = 0;
@@ -130,6 +132,31 @@ static u8 tier1_linux_android_export_and_pak_boot(void) {
     expect_to_be_true(res.ok && !res.used_zig);
     APK_VERIFY_RESULT vr = {0};
     expect_to_be_true(apk_v2_verify_file(EXPORT_TEST_DIR "/out_game.apk", &vr) && vr.ok);
+
+    // Tier 1 Web export patches <meta name="generator" ...> with engine version.
+    expect_to_be_true(write_text(EXPORT_TEST_DIR "/web_tpl/index.html",
+                                 "<!DOCTYPE html><html><head><meta name=\"generator\" content=\"Ywmaa Engine\"><title>YwmaaGame</title></head><body></body></html>"));
+    const YZIP_INPUT_FILE web_tpl_files[] = {{EXPORT_TEST_DIR "/web_tpl/index.html", "index.html", 0}};
+    expect_to_be_true(filesystem_create_parent_folders(TPL_DIR "/web/x"));
+    expect_to_be_true(yzip_write_stored(TPL_DIR "/web/ywmaa-template-web.zip", web_tpl_files, 1, err, sizeof(err)));
+    PROJECT_EXPORT_PRESET web_preset;
+    project_export_preset_defaults(&web_preset);
+    snprintf(web_preset.output_path, sizeof(web_preset.output_path), "%s", "../out_web");
+    const EXPORT_RUN_CONFIG wcfg = {
+        .project_in_memory = &proj,
+        .target = EXPORT_TARGET_WEB,
+        .preset_override = &web_preset,
+        .templates_dir = TPL_DIR,
+        .no_zig = true,
+    };
+    expect_to_be_true(export_project_run(&wcfg, &res));
+    expect_to_be_true(res.ok && !res.used_zig);
+    u64 html_size = 0;
+    char* html = filesystem_read_file(EXPORT_TEST_DIR "/out_web/index.html", &html_size);
+    char expected_meta[128];
+    snprintf(expected_meta, sizeof(expected_meta), "<meta name=\"generator\" content=\"Ywmaa Engine %s\">", yengine_version_string());
+    expect_to_be_true(html && strstr(html, expected_meta) != 0 && strstr(html, "<title>Export Demo</title>") != 0);
+    if (html) yfree(html);
     return true;
 }
 

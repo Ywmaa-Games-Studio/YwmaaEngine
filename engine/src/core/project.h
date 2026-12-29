@@ -2,6 +2,7 @@
 
 #include "assets/asset_cooked.h"
 #include "core/uuid.h"
+#include "core/version.h"
 #include "defines.h"
 #include "io/vfs.h"
 #include "math/math_types.h"
@@ -19,6 +20,7 @@
  *     !version = 1
  *     id = "4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c"
  *     name = "My game"
+ *     engine_version = "0.1.0"
  *
  *     [ext_resource]
  *     1 = { id = "9b2a4c10-7e31-4f8a-9c12-3d4e5f607182", path = "res://scenes/main.y_scene" }
@@ -94,6 +96,8 @@ typedef struct PROJECT {
 
     ASSET_ID id;
     char name[PROJECT_NAME_MAX];
+    /** @brief SemVer string of the Ywmaa Engine version this project targets (empty for legacy/unrecorded projects). */
+    char engine_version[YVERSION_STRING_MAX];
     /** @brief The scene the game starts with. ASSET_ID_NONE: none. The path is where it was when the file was written. */
     ASSET_ID entry_scene;
     char entry_scene_path[VFS_PATH_MAX];
@@ -128,6 +132,12 @@ YAPI b8 project_load_from_pak(const char* pak_path, PROJECT* out_project);
 
 /** @brief Writes a project's values. Everything else in the file stays, also what was changed there since it was loaded. */
 YAPI b8 project_save(const PROJECT* project);
+
+/** @brief Compares project->engine_version against the running engine version. */
+YAPI E_YVERSION_COMPAT project_engine_version_check(const PROJECT* project);
+
+/** @brief Migrates project->engine_version to the running engine version and saves project.yproj. */
+YAPI b8 project_migrate_to_current_engine(PROJECT* project);
 
 YAPI const char* export_target_name(E_EXPORT_TARGET target);
 YAPI b8 export_target_from_name(const char* name, E_EXPORT_TARGET* out_target);

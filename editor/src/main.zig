@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 extern fn engine_main(backend: RendererBackend) i32;
+extern fn yengine_version_string() [*:0]const u8;
 extern fn asset_cook_project(path: [*:0]const u8, target: [*:0]const u8) i32;
 extern fn asset_pack_project(path: [*:0]const u8, target: [*:0]const u8, out_path: [*:0]const u8, scenes: [*]const [*:0]const u8, scene_count: u32, include_sources: bool, compress: bool) i32;
 extern fn project_export_cli(
@@ -59,6 +60,7 @@ const usage =
     \\  --benchmark=<frames>         draws this many frames and quits
     \\  --no-vsync
     \\  --performance=hidden|fps|detailed  shows how fast it runs. F3 changes it
+    \\  --version, -V                prints the engine version and exits
     \\
     \\For testing, as in the testbed:
     \\  --vulkan-legacy  --no-mdi  --stress-rebuild=<times>  --stress-swap=<times>
@@ -122,6 +124,9 @@ pub fn main(init: std.process.Init) !u8 {
             } else {
                 return fail(arg);
             }
+        } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+            std.debug.print("Ywmaa Engine {s}\n", .{std.mem.span(yengine_version_string())});
+            return 0;
         } else if (std.mem.eql(u8, arg, "--help")) {
             std.debug.print("{s}", .{usage});
             return 0;

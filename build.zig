@@ -1409,6 +1409,7 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         try addNetTests(b, io, test_step, target, webrtc_plugin);
+        addScriptingTests(b, test_step, target);
         // Without networking, no OS socket calls, DNS, crypto, TLS, or WebRTC implementation symbols are left in the engine.
         // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
         if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -2599,6 +2600,48 @@ fn addWebRtcPlugin(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, 
         mod.linkSystemLibrary("iphlpapi", .{});
     }
     return plugin;
+}
+
+/// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
+fn addScriptingTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug)");
+    test_step.dependOn(scripting_step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    const module = program.root_module;
+    module.addIncludePath(b.path("engine/src"));
+    module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYPHYSICS_NONE", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/scripting/main.c",
+        "test/scripting/input_stub.c",
+        "test/src/test_manager.c",
+        "test/src/scripting/scripting_tests.c",
+        "engine/src/scripting/yscript_backend.c",
+        "engine/src/scripting/yhost_api.c",
+        "engine/src/scripting/script_components.c",
+        "engine/src/input/input_action.c",
+    }) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    for (determinismCSources(no_threads)) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    return program;
 }
 
 fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {

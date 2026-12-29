@@ -2,6 +2,7 @@
 
 #include "assets/asset_types.h"
 #include "audio/audio_system.h"
+#include "audio/yaudio_bus.h"
 #include "audio/yaudio_clip.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -41,6 +42,7 @@ typedef struct PLAYING {
     f32 gain, pan;
     // What the voice has.
     f32 voice_gain, voice_pan, voice_pitch;
+    yname voice_bus;
     b8 voice_loops;
 } PLAYING;
 
@@ -398,6 +400,11 @@ static void voices_share(SCENE_AUDIO* audio) {
     }
 }
 
+static YAUDIO_BUS_HANDLE bus_resolve(const YAUDIO_CONTEXT* context, yname bus_name) {
+    if (!context || bus_name == YNAME_NONE) return YAUDIO_INVALID_BUS;
+    return yaudio_bus_find(context, yname_string(bus_name));
+}
+
 static void voice_start(SCENE_AUDIO* audio, PLAYING* playing) {
     const YAUDIO_VOICE_DESC desc = {
         .source = YAUDIO_SOURCE_CLIP,
@@ -408,12 +415,14 @@ static void voice_start(SCENE_AUDIO* audio, PLAYING* playing) {
         .gain = playing->gain,
         .pan = playing->pan,
         .is_mono = playing->source.is_3d && playing->has_position,
+        .bus = bus_resolve(audio->context, playing->source.bus),
     };
     // If there is no room at the moment, the next frame tries again.
     if (!yaudio_voice_play(audio->context, &desc, &playing->voice)) return;
     playing->voice_gain = desc.gain;
     playing->voice_pan = desc.pan;
     playing->voice_pitch = desc.pitch;
+    playing->voice_bus = playing->source.bus;
     playing->voice_loops = desc.is_looping;
 }
 
@@ -425,6 +434,11 @@ static void voice_update(SCENE_AUDIO* audio, PLAYING* playing, f32 delta_time) {
     }
     const f32 pitch = pitch_get(playing);
     if (pitch != playing->voice_pitch && yaudio_voice_pitch_set(audio->context, playing->voice, pitch)) playing->voice_pitch = pitch;
+    if (playing->source.bus != playing->voice_bus) {
+        YAUDIO_BUS_HANDLE target = bus_resolve(audio->context, playing->source.bus);
+        if (!target.generation) target = yaudio_bus_master(audio->context);
+        if (yaudio_voice_bus_set(audio->context, playing->voice, target)) playing->voice_bus = playing->source.bus;
+    }
     const b8 loops = playing->source.is_looping;
     if (loops != playing->voice_loops && yaudio_voice_looping_set(audio->context, playing->voice, loops)) playing->voice_loops = loops;
 }

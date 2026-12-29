@@ -51,6 +51,8 @@ YAPI b8 yaudio_voice_pitch_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voic
 YAPI b8 yaudio_voice_looping_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, b8 is_looping);
 /** @brief Only for clips. Goes to another place, in frames of the clip, without a click. */
 YAPI b8 yaudio_voice_seek(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, u64 frame);
+/** @brief Routes an active voice to another valid mixer bus. */
+YAPI b8 yaudio_voice_bus_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, YAUDIO_BUS_HANDLE bus);
 /** @brief Where a clip is, in its frames. 0 before it has started, and for sines. */
 YAPI u64 yaudio_voice_position(const YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice);
 /** @brief False once yaudio_update has seen its end. */

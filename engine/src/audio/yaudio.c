@@ -15,36 +15,11 @@
 #define STREAM_START_FRAMES 4096U
 #define PITCH_MAX_WITH_RATE 8.0
 
-typedef enum E_COMMAND {
-    COMMAND_VOICE_PLAY,
-    COMMAND_VOICE_STOP,
-    COMMAND_VOICE_GAIN,
-    COMMAND_VOICE_PAN,
-    COMMAND_VOICE_PLACE,
-    COMMAND_VOICE_FREQUENCY,
-    COMMAND_VOICE_PITCH,
-    COMMAND_VOICE_LOOPING,
-    COMMAND_VOICE_SEEK,
-    COMMAND_MASTER_GAIN,
-} E_COMMAND;
-
-typedef struct COMMAND {
-    E_COMMAND type;
-    YAUDIO_VOICE_HANDLE voice;
-    f32 value;
-    union {
-        u64 frame;
-        struct {
-            f32 pan;
-            u32 ramp_frames;
-        } place;
-    };
-} COMMAND;
-
 // How a voice begins. The owner writes it before COMMAND_VOICE_PLAY and leaves it alone until the voice has ended, so commands
 // stay small. What it points to stays as long.
 struct START {
     YAUDIO_VOICE_DESC desc;
+    u32 bus_index;
     const i16* samples;
     u64 sample_frames;
     u32 clip_channels;
@@ -96,6 +71,7 @@ struct VOICE {
     RAMP cut_gain;
 
     f32 gain, pan;
+    u32 bus_index;
     RAMP channels[2];
     u32 fade_frames;
     b8 has_end;
@@ -104,47 +80,48 @@ struct VOICE {
 
 // ---- The audio thread's side ----
 
-static void ramp_to(RAMP* ramp, f32 target, u32 frames) {
-    ramp->target = target;
-    ramp->frames_left = frames;
-    if (frames) {
-        ramp->step = (target - ramp->value) / (f32)frames;
-    } else {
-        ramp->value = target;
+static void retire_graph_rt(YAUDIO_CONTEXT* context, YAUDIO_GRAPH* graph) {
+    if (!graph) return;
+    yaudio_graph_retire_next_set(graph, 0);
+    if (!yaudio_ring_push(&context->retired_graphs, &graph)) {
+        yaudio_graph_retire_next_set(graph, context->retire_overflow_head);
+        context->retire_overflow_head = graph;
     }
 }
 
-static inline f32 ramp_next(RAMP* ramp) {
-    if (ramp->frames_left) {
-        // The last step lands exactly on the target.
-        ramp->value = --ramp->frames_left ? ramp->value + ramp->step : ramp->target;
+static void retire_overflow_drain_rt(YAUDIO_CONTEXT* context) {
+    while (context->retire_overflow_head) {
+        YAUDIO_GRAPH* g = context->retire_overflow_head;
+        YAUDIO_GRAPH* next = yaudio_graph_retire_next_get(g);
+        if (!yaudio_ring_push(&context->retired_graphs, &g)) break;
+        yaudio_graph_retire_next_set(g, 0);
+        context->retire_overflow_head = next;
     }
-    return ramp->value;
 }
 
 static void voice_ramp_to_volume(const YAUDIO_CONTEXT* context, VOICE* voice, u32 frames) {
     if (context->channel_count == 1) {
-        ramp_to(&voice->channels[0], voice->gain, frames);
+        yaudio_ramp_to(&voice->channels[0], voice->gain, frames);
         return;
     }
     if (voice->clip_channels == 2 && !voice->is_mono) {
         // It has its own middle. The side it moves away from gets quieter.
-        ramp_to(&voice->channels[0], voice->gain * (voice->pan > 0.0f ? 1.0f - voice->pan : 1.0f), frames);
-        ramp_to(&voice->channels[1], voice->gain * (voice->pan < 0.0f ? 1.0f + voice->pan : 1.0f), frames);
+        yaudio_ramp_to(&voice->channels[0], voice->gain * (voice->pan > 0.0f ? 1.0f - voice->pan : 1.0f), frames);
+        yaudio_ramp_to(&voice->channels[1], voice->gain * (voice->pan < 0.0f ? 1.0f + voice->pan : 1.0f), frames);
         return;
     }
     // Equal power: as loud in the middle as at the sides.
     const f32 angle = (voice->pan + 1.0f) * (f32)(AUDIO_PI / 4.0);
-    ramp_to(&voice->channels[0], voice->gain * cosf(angle), frames);
-    ramp_to(&voice->channels[1], voice->gain * sinf(angle), frames);
+    yaudio_ramp_to(&voice->channels[0], voice->gain * cosf(angle), frames);
+    yaudio_ramp_to(&voice->channels[1], voice->gain * sinf(angle), frames);
 }
 
 static void voice_fade_out(VOICE* voice) {
     voice->state = VOICE_FADING_OUT;
     voice->has_end = true;
     voice->frames_left = voice->fade_frames;
-    ramp_to(&voice->channels[0], 0.0f, voice->fade_frames);
-    ramp_to(&voice->channels[1], 0.0f, voice->fade_frames);
+    yaudio_ramp_to(&voice->channels[0], 0.0f, voice->fade_frames);
+    yaudio_ramp_to(&voice->channels[1], 0.0f, voice->fade_frames);
 }
 
 static void voice_step_set(VOICE* voice, f32 pitch) {
@@ -153,10 +130,91 @@ static void voice_step_set(VOICE* voice, f32 pitch) {
 }
 
 static void command_run(YAUDIO_CONTEXT* context, const COMMAND* command) {
-    if (command->type == COMMAND_MASTER_GAIN) {
-        ramp_to(&context->master, command->value, YAUDIO_RAMP_FRAMES);
-        return;
+    switch (command->type) {
+        case COMMAND_MASTER_GAIN:
+            context->buses_rt[0].gain = command->value;
+            yaudio_buses_rt_recompute_ramps(context);
+            return;
+        case COMMAND_BUS_GAIN:
+            if (command->bus.index < YAUDIO_MAX_BUSES && context->buses_rt[command->bus.index].is_active) {
+                context->buses_rt[command->bus.index].gain = command->value;
+                yaudio_buses_rt_recompute_ramps(context);
+            }
+            return;
+        case COMMAND_BUS_MUTE:
+            if (command->bus.index < YAUDIO_MAX_BUSES && context->buses_rt[command->bus.index].is_active) {
+                context->buses_rt[command->bus.index].muted = command->bus.flag;
+                yaudio_buses_rt_recompute_ramps(context);
+            }
+            return;
+        case COMMAND_BUS_SOLO:
+            if (command->bus.index < YAUDIO_MAX_BUSES && context->buses_rt[command->bus.index].is_active) {
+                context->buses_rt[command->bus.index].solo = command->bus.flag;
+                yaudio_buses_rt_recompute_ramps(context);
+            }
+            return;
+        case COMMAND_BUS_CONFIG:
+            if (command->bus.index < YAUDIO_MAX_BUSES) {
+                BUS_RT* rt = &context->buses_rt[command->bus.index];
+                if (command->bus.flag) {
+                    rt->is_active = true;
+                    rt->gain = command->value;
+                    rt->muted = false;
+                    rt->solo = false;
+                    rt->parent_index = command->bus.parent_index < YAUDIO_MAX_BUSES ? command->bus.parent_index : 0;
+                    rt->gain_ramp.value = rt->gain_ramp.target = command->value;
+                    rt->gain_ramp.frames_left = 0;
+                    rt->voice_gate.value = rt->voice_gate.target = 1.0f;
+                    rt->voice_gate.frames_left = 0;
+                    rt->acc_peak[0] = rt->acc_peak[1] = 0.0f;
+                    rt->acc_sum_sq[0] = rt->acc_sum_sq[1] = 0.0;
+                    rt->acc_frames = 0;
+                } else {
+                    const u32 idx = command->bus.index;
+                    const u32 new_parent = command->bus.parent_index < YAUDIO_MAX_BUSES ? command->bus.parent_index : 0;
+                    for (u32 i = 1; i < YAUDIO_MAX_BUSES; ++i) {
+                        if (context->buses_rt[i].is_active && context->buses_rt[i].parent_index == idx) {
+                            context->buses_rt[i].parent_index = new_parent;
+                        }
+                    }
+                    rt->is_active = false;
+                    rt->muted = false;
+                    rt->solo = false;
+                }
+                yaudio_buses_rt_recompute_ramps(context);
+            }
+            return;
+        case COMMAND_GRAPH_SWAP: {
+            YAUDIO_GRAPH* next = command->graph_swap.graph;
+            if (!context->active_graph) {
+                context->active_graph = next;
+                context->fade_out_graph = 0;
+                context->crossfade_left = 0;
+                context->crossfade_total = 0;
+                context->active_graph_heard = false;
+            } else if (!context->active_graph_heard && context->fade_out_graph) {
+                // Rapid back-to-back swap before the previous new graph rendered any frames.
+                retire_graph_rt(context, context->active_graph);
+                context->active_graph = next;
+            } else {
+                if (context->fade_out_graph) retire_graph_rt(context, context->fade_out_graph);
+                context->fade_out_graph = context->active_graph;
+                context->active_graph = next;
+                context->crossfade_total = YAUDIO_GRAPH_CROSSFADE_FRAMES;
+                context->crossfade_left = YAUDIO_GRAPH_CROSSFADE_FRAMES;
+                context->active_graph_heard = false;
+            }
+            yaudio_graph_apply_bus_parents_rt(context, context->active_graph);
+            yaudio_buses_rt_recompute_ramps(context);
+            return;
+        }
+        case COMMAND_GRAPH_PARAM:
+            yaudio_graph_param_set_rt(context->active_graph, command->graph_param.node_id, command->graph_param.param_index, command->value);
+            return;
+        default:
+            break;
     }
+
     VOICE* voice = &context->voices[command->voice.index];
     if (command->type == COMMAND_VOICE_PLAY) {
         const START* start = &context->starts[command->voice.index];
@@ -180,6 +238,7 @@ static void command_run(YAUDIO_CONTEXT* context, const COMMAND* command) {
         voice_step_set(voice, desc->pitch);
         voice->gain = desc->gain;
         voice->pan = desc->pan;
+        voice->bus_index = start->bus_index < YAUDIO_MAX_BUSES ? start->bus_index : 0;
         voice->fade_frames = YAUDIO_RAMP_FRAMES;
         voice->has_end = desc->duration_frames != 0;
         voice->frames_left = desc->duration_frames;
@@ -221,8 +280,11 @@ static void command_run(YAUDIO_CONTEXT* context, const COMMAND* command) {
         case COMMAND_VOICE_SEEK:
             // Streams hear of it from their job.
             voice->jump_frame = command->frame;
-            if (voice->cut == CUT_NONE) ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
+            if (voice->cut == CUT_NONE) yaudio_ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
             voice->cut = CUT_JUMP;
+            break;
+        case COMMAND_VOICE_BUS:
+            voice->bus_index = command->bus.index < YAUDIO_MAX_BUSES ? command->bus.index : 0;
             break;
         default:
             break;
@@ -279,7 +341,7 @@ static E_CLIP_RESULT clip_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32 (*out)[
     if (stream) {
         const u32 ready = atomic_load_explicit(&stream->ready_serial, memory_order_acquire);
         if (ready != voice->stream_serial && voice->cut != CUT_JUMP) {
-            if (!voice->is_waiting && voice->cut == CUT_NONE) ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
+            if (!voice->is_waiting && voice->cut == CUT_NONE) yaudio_ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
             voice->cut = CUT_JUMP;
         }
     }
@@ -299,7 +361,7 @@ static E_CLIP_RESULT clip_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32 (*out)[
             voice->is_waiting = true;
         } else {
             voice->frame = voice->is_looping ? voice->jump_frame % voice->sample_frames : voice->jump_frame;
-            ramp_to(&voice->cut_gain, 1.0f, CUT_FRAMES);
+            yaudio_ramp_to(&voice->cut_gain, 1.0f, CUT_FRAMES);
         }
     } else if (voice->cut == CUT_GAP && is_silent) {
         voice->cut = CUT_NONE;
@@ -321,13 +383,13 @@ static E_CLIP_RESULT clip_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32 (*out)[
             // From the very beginning, at full volume from the first sample.
             const b8 is_from_start = !voice->has_started && !voice->stream_base;
             voice->cut_gain.value = is_from_start ? 1.0f : 0.0f;
-            ramp_to(&voice->cut_gain, 1.0f, is_from_start ? 0 : CUT_FRAMES);
+            yaudio_ramp_to(&voice->cut_gain, 1.0f, is_from_start ? 0 : CUT_FRAMES);
             voice->has_started = true;
         }
         if (is_moving) is_all_there = false;
         if (!is_all_there && voice->cut == CUT_NONE && available < needed + (u32)((f64)(CUT_FRAMES + YAUDIO_BLOCK_FRAMES) * voice->step) + 1) {
             voice->cut = CUT_GAP;
-            ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
+            yaudio_ramp_to(&voice->cut_gain, 0.0f, CUT_FRAMES);
             atomic_fetch_add_explicit(&context->stream_gaps, 1, memory_order_relaxed);
         }
     }
@@ -342,7 +404,7 @@ static E_CLIP_RESULT clip_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32 (*out)[
         const f64 at = voice->fraction + (f64)i * voice->step;
         const u32 whole = (u32)at;
         const f32 t = (f32)(at - whole);
-        const f32 cut = ramp_next(&voice->cut_gain);
+        const f32 cut = yaudio_ramp_next(&voice->cut_gain);
         const f32(*f)[2] = (const f32(*)[2]) & frames[whole];
         out[i][0] = cut * curve(f[0][0], f[1][0], f[2][0], f[3][0], t);
         out[i][1] = cut * curve(f[0][1], f[1][1], f[2][1], f[3][1], t);
@@ -399,26 +461,38 @@ static void voice_mix(YAUDIO_CONTEXT* context, VOICE* voice, f32* out, u32 frame
             voice->frames_left--;
         }
         if (channel_count == 1) {
-            out[i] += 0.5f * (frames[i][0] + frames[i][1]) * ramp_next(&voice->channels[0]);
+            out[i] += 0.5f * (frames[i][0] + frames[i][1]) * yaudio_ramp_next(&voice->channels[0]);
         } else {
-            out[i * 2] += frames[i][0] * ramp_next(&voice->channels[0]);
-            out[i * 2 + 1] += frames[i][1] * ramp_next(&voice->channels[1]);
+            out[i * 2] += frames[i][0] * yaudio_ramp_next(&voice->channels[0]);
+            out[i * 2 + 1] += frames[i][1] * yaudio_ramp_next(&voice->channels[1]);
         }
     }
     if (result == CLIP_IS_OVER) voice->state = VOICE_ENDED;
 }
 
 static void block_mix(YAUDIO_CONTEXT* context, f32* out, u32 frame_count) {
+    retire_overflow_drain_rt(context);
+
     COMMAND command;
     // At most one ring full, even if the other thread keeps writing.
     for (u32 i = 0; i <= context->commands.mask && yaudio_ring_pop(&context->commands, &command); ++i) command_run(context, &command);
 
     const u32 channel_count = context->channel_count;
-    memset(out, 0, (size_t)frame_count * channel_count * sizeof(f32));
+    const u32 sample_count = frame_count * channel_count;
+    const u32 buf_stride = YAUDIO_BLOCK_FRAMES * 2U;
+    u32 bus_dirty_mask = 0;
+
     for (u32 i = 0; i < context->max_voices; ++i) {
         VOICE* voice = &context->voices[i];
         if (voice->state == VOICE_PLAYING || voice->state == VOICE_FADING_OUT) {
-            voice_mix(context, voice, out, frame_count);
+            u32 bus_idx = voice->bus_index;
+            if (bus_idx >= YAUDIO_MAX_BUSES || !context->buses_rt[bus_idx].is_active) bus_idx = 0;
+            f32* bus_buf = context->voice_bus_bufs + (size_t)bus_idx * buf_stride;
+            if (!(bus_dirty_mask & (1u << bus_idx))) {
+                memset(bus_buf, 0, (size_t)sample_count * sizeof(f32));
+                bus_dirty_mask |= (1u << bus_idx);
+            }
+            voice_mix(context, voice, bus_buf, frame_count);
             if (voice->source == YAUDIO_SOURCE_CLIP) atomic_store_explicit(&context->positions[i], voice->stream_base + voice->frame, memory_order_relaxed);
         }
         if (voice->state == VOICE_ENDED) {
@@ -426,23 +500,50 @@ static void block_mix(YAUDIO_CONTEXT* context, f32* out, u32 frame_count) {
             if (yaudio_ring_push(&context->events, &event)) voice->state = VOICE_FREE;
         }
     }
-    for (u32 i = 0; i < frame_count; ++i) {
-        const f32 gain = ramp_next(&context->master);
-        for (u32 c = 0; c < channel_count; ++c) {
-            f32* sample = &out[i * channel_count + c];
-            const f32 value = *sample * gain;
-            *sample = value > 1.0f ? 1.0f : value < -1.0f ? -1.0f : value;
+
+    yaudio_graph_execute_rt(context, context->active_graph, context->active_out_buf, frame_count, bus_dirty_mask, false);
+    context->active_graph_heard = true;
+
+    if (context->fade_out_graph) {
+        yaudio_graph_execute_rt(context, context->fade_out_graph, context->fade_out_buf, frame_count, bus_dirty_mask, true);
+        const f32 inv_total = context->crossfade_total ? 1.0f / (f32)context->crossfade_total : 1.0f;
+        for (u32 i = 0; i < frame_count; ++i) {
+            f32 t = 1.0f;
+            if (context->crossfade_left) {
+                t = 1.0f - (f32)context->crossfade_left * inv_total;
+                context->crossfade_left--;
+            }
+            const f32 w_old = 1.0f - t;
+            for (u32 c = 0; c < channel_count; ++c) {
+                const u32 k = i * channel_count + c;
+                const f32 v_old = isfinite(context->fade_out_buf[k]) ? context->fade_out_buf[k] : 0.0f;
+                const f32 v_new = isfinite(context->active_out_buf[k]) ? context->active_out_buf[k] : 0.0f;
+                const f32 value = v_old * w_old + v_new * t;
+                out[k] = value > 1.0f ? 1.0f : value < -1.0f ? -1.0f : value;
+            }
+        }
+        if (!context->crossfade_left) {
+            retire_graph_rt(context, context->fade_out_graph);
+            context->fade_out_graph = 0;
+        }
+    } else {
+        for (u32 s = 0; s < sample_count; ++s) {
+            const f32 raw = context->active_out_buf[s];
+            const f32 value = isfinite(raw) ? raw : 0.0f;
+            out[s] = value > 1.0f ? 1.0f : value < -1.0f ? -1.0f : value;
         }
     }
 }
 
 void yaudio_mix(YAUDIO_CONTEXT* context, f32* out_samples, u32 frame_count) {
+    yaudio_buses_rt_meter_begin(context);
     for (u32 done = 0; done < frame_count;) {
         const u32 left = frame_count - done;
         const u32 count = left < YAUDIO_BLOCK_FRAMES ? left : YAUDIO_BLOCK_FRAMES;
         block_mix(context, out_samples + (size_t)done * context->channel_count, count);
         done += count;
     }
+    yaudio_buses_rt_meter_flush(context);
     atomic_fetch_add_explicit(&context->frames_rendered, frame_count, memory_order_relaxed);
 }
 
@@ -463,6 +564,8 @@ YAUDIO_CONTEXT* yaudio_create(const YAUDIO_CONFIG* config) {
     }
     const u32 command_capacity = yaudio_ring_capacity(c.command_capacity);
     const u32 event_capacity = yaudio_ring_capacity(c.event_capacity);
+    const u32 retired_capacity = yaudio_ring_capacity(YAUDIO_RETIRED_GRAPHS_CAPACITY);
+    const u64 single_buf_bytes = (u64)YAUDIO_BLOCK_FRAMES * 2U * sizeof(f32);
 
     // All in one block. Each part begins on a cache line.
     const u64 voices_at = get_aligned(sizeof(YAUDIO_CONTEXT), 64);
@@ -470,10 +573,15 @@ YAUDIO_CONTEXT* yaudio_create(const YAUDIO_CONFIG* config) {
     const u64 slots_at = starts_at + get_aligned(sizeof(START) * c.max_voices, 64);
     const u64 commands_at = slots_at + get_aligned(sizeof(SLOT) * c.max_voices, 64);
     const u64 events_at = commands_at + get_aligned(sizeof(COMMAND) * command_capacity, 64);
-    const u64 positions_at = events_at + get_aligned(sizeof(EVENT) * event_capacity, 64);
+    const u64 retired_at = events_at + get_aligned(sizeof(EVENT) * event_capacity, 64);
+    const u64 positions_at = retired_at + get_aligned(sizeof(YAUDIO_GRAPH*) * retired_capacity, 64);
     const u64 clips_at = positions_at + get_aligned(sizeof(u64) * c.max_voices, 64);
     const u64 streams_at = clips_at + get_aligned(sizeof(CLIP) * c.max_clips, 64);
-    u8* memory = yallocate_aligned(streams_at + sizeof(YAUDIO_STREAM) * c.max_streams, 64, MEMORY_TAG_AUDIO);
+    const u64 voice_bufs_at = streams_at + get_aligned(sizeof(YAUDIO_STREAM) * c.max_streams, 64);
+    const u64 active_out_at = voice_bufs_at + get_aligned(single_buf_bytes * YAUDIO_MAX_BUSES, 64);
+    const u64 fade_out_at = active_out_at + get_aligned(single_buf_bytes, 64);
+    const u64 zero_buf_at = fade_out_at + get_aligned(single_buf_bytes, 64);
+    u8* memory = yallocate_aligned(zero_buf_at + single_buf_bytes, 64, MEMORY_TAG_AUDIO);
     if (!memory) return 0;
 
     YAUDIO_CONTEXT* context = (YAUDIO_CONTEXT*)memory;
@@ -485,15 +593,27 @@ YAUDIO_CONTEXT* yaudio_create(const YAUDIO_CONFIG* config) {
     context->positions = (_Atomic u64*)(memory + positions_at);
     context->clips = (CLIP*)(memory + clips_at);
     context->streams = (YAUDIO_STREAM*)(memory + streams_at);
+    context->voice_bus_bufs = (f32*)(memory + voice_bufs_at);
+    context->active_out_buf = (f32*)(memory + active_out_at);
+    context->fade_out_buf = (f32*)(memory + fade_out_at);
+    context->zero_buf = (f32*)(memory + zero_buf_at);
     job_counter_init(&context->jobs);
     context->voices = (VOICE*)(memory + voices_at);
     context->slots = (SLOT*)(memory + slots_at);
     context->starts = (START*)(memory + starts_at);
     yaudio_ring_init(&context->commands, memory + commands_at, sizeof(COMMAND), command_capacity);
     yaudio_ring_init(&context->events, memory + events_at, sizeof(EVENT), event_capacity);
-    context->master.value = context->master.target = 1.0f;
+    yaudio_ring_init(&context->retired_graphs, memory + retired_at, sizeof(YAUDIO_GRAPH*), retired_capacity);
     atomic_init(&context->frames_rendered, 0);
     for (u32 i = 0; i < c.max_voices; ++i) context->slots[i] = (SLOT){.generation = 1, .next_free = i + 1};
+
+    yaudio_buses_init(context);
+    yaudio_graph_init_builtins(context);
+    context->active_graph = yaudio_graph_build_default(context);
+    if (!context->active_graph) {
+        yfree(context);
+        return 0;
+    }
     return context;
 }
 
@@ -501,6 +621,21 @@ void yaudio_destroy(YAUDIO_CONTEXT* context) {
     if (!context) return;
     yaudio_device_stop(context);
     job_counter_wait(&context->jobs);
+    YAUDIO_GRAPH* retired = 0;
+    while (yaudio_ring_pop(&context->retired_graphs, &retired)) yaudio_graph_destroy(retired);
+    while (context->retire_overflow_head) {
+        YAUDIO_GRAPH* g = context->retire_overflow_head;
+        context->retire_overflow_head = yaudio_graph_retire_next_get(g);
+        yaudio_graph_destroy(g);
+    }
+    yaudio_graph_destroy(context->fade_out_graph);
+    yaudio_graph_destroy(context->active_graph);
+    context->fade_out_graph = 0;
+    context->active_graph = 0;
+    COMMAND pending;
+    while (yaudio_ring_pop(&context->commands, &pending)) {
+        if (pending.type == COMMAND_GRAPH_SWAP) yaudio_graph_destroy(pending.graph_swap.graph);
+    }
     for (u32 i = 0; i < context->max_streams; ++i) {
         if (context->streams[i].is_used) yaudio_stream_end(&context->streams[i]);
         yfree(context->streams[i].samples);
@@ -524,10 +659,14 @@ static void slot_free(YAUDIO_CONTEXT* context, u32 index) {
     context->voices_used--;
 }
 
-static b8 command_push(YAUDIO_CONTEXT* context, const COMMAND* command) {
+b8 yaudio_command_push(YAUDIO_CONTEXT* context, const COMMAND* command) {
     if (yaudio_ring_push(&context->commands, command)) return true;
     context->commands_dropped++;
     return false;
+}
+
+static inline b8 command_push(YAUDIO_CONTEXT* context, const COMMAND* command) {
+    return yaudio_command_push(context, command);
 }
 
 static void stream_job(void* data, u32 worker_index) {
@@ -569,7 +708,7 @@ static b8 voice_start(YAUDIO_CONTEXT* context, u32 index) {
     SLOT* slot = &context->slots[index];
     const COMMAND command = {.type = COMMAND_VOICE_PLAY, .voice = {index, slot->generation}};
     START* start = &context->starts[index];
-    *start = (START){.desc = slot->desc};
+    *start = (START){.desc = slot->desc, .bus_index = slot->bus_index};
     CLIP* clip = slot->clip;
     if (clip) {
         start->clip_channels = clip->channel_count;
@@ -602,6 +741,10 @@ static b8 voice_start(YAUDIO_CONTEXT* context, u32 index) {
 
 void yaudio_update(YAUDIO_CONTEXT* context) {
     if (!context) return;
+    YAUDIO_GRAPH* retired = 0;
+    while (yaudio_ring_pop(&context->retired_graphs, &retired)) {
+        yaudio_graph_destroy(retired);
+    }
     EVENT event;
     while (yaudio_ring_pop(&context->events, &event)) {
         if (yaudio_voice_is_active(context, event.ended_voice)) slot_free(context, event.ended_voice.index);
@@ -668,6 +811,15 @@ b8 yaudio_voice_play(YAUDIO_CONTEXT* context, const YAUDIO_VOICE_DESC* desc, YAU
     if (out_voice) *out_voice = YAUDIO_INVALID_VOICE;
     if (!context || !desc || (u32)desc->source >= YAUDIO_SOURCE_MAX) return false;
     if (!gain_is_valid(desc->gain) || !pan_is_valid(desc->pan)) return false;
+    u32 bus_index = 0;
+    if (desc->bus.generation != 0) {
+        bus_index = yaudio_bus_index_get(context, desc->bus);
+        if (bus_index >= YAUDIO_MAX_BUSES) return false;
+    } else if (desc->bus_name && desc->bus_name[0]) {
+        const YAUDIO_BUS_HANDLE found = yaudio_bus_find(context, desc->bus_name);
+        bus_index = yaudio_bus_index_get(context, found);
+        if (bus_index >= YAUDIO_MAX_BUSES) return false;
+    }
     CLIP* clip = 0;
     if (desc->source == YAUDIO_SOURCE_CLIP) {
         clip = yaudio_clip_get(context, desc->clip);
@@ -682,6 +834,7 @@ b8 yaudio_voice_play(YAUDIO_CONTEXT* context, const YAUDIO_VOICE_DESC* desc, YAU
     context->first_free = slot->next_free;
     context->voices_used++;
     slot->is_used = true;
+    slot->bus_index = bus_index;
     slot->desc = *desc;
     if (slot->desc.pitch == 0.0f) slot->desc.pitch = 1.0f;
     slot->clip = clip;
@@ -802,10 +955,23 @@ b8 yaudio_voice_is_active(const YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voi
     return slot->is_used && slot->generation == voice.generation;
 }
 
+b8 yaudio_voice_bus_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, YAUDIO_BUS_HANDLE bus) {
+    if (!yaudio_voice_is_active(context, voice)) return false;
+    const u32 bus_index = yaudio_bus_index_get(context, bus);
+    if (bus_index >= YAUDIO_MAX_BUSES) return false;
+    SLOT* slot = &context->slots[voice.index];
+    if (slot->is_waiting) {
+        slot->bus_index = bus_index;
+        return true;
+    }
+    const COMMAND command = {.type = COMMAND_VOICE_BUS, .voice = voice, .bus = {.index = bus_index}};
+    if (!command_push(context, &command)) return false;
+    slot->bus_index = bus_index;
+    return true;
+}
+
 b8 yaudio_master_gain_set(YAUDIO_CONTEXT* context, f32 gain) {
-    if (!context || !gain_is_valid(gain)) return false;
-    const COMMAND command = {.type = COMMAND_MASTER_GAIN, .value = gain};
-    return command_push(context, &command);
+    return yaudio_bus_gain_set(context, yaudio_bus_master(context), gain);
 }
 
 u32 yaudio_sample_rate(const YAUDIO_CONTEXT* context) {

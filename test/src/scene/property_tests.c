@@ -53,7 +53,7 @@ static u8 builtin_tables(void) {
         {tree->rigid_body, &RIGID_BODY_COMP_DEFAULT, "RigidBody", {"type", "mass", "linear_damping", "angular_damping", "gravity_factor", "linear_velocity", "angular_velocity", "constant_force", "is_continuous", "never_sleeps", "reports_contacts", "reports_stay"}},
         {tree->collider, &COLLIDER_COMP_DEFAULT, "Collider", {"shape", "center", "size", "radius", "height", "mesh", "density", "friction", "restitution", "layer", "mask"}},
         {tree->trigger_area, &TRIGGER_AREA_COMP_DEFAULT, "TriggerArea", {"is_active", "detects_static", "reports_stay"}},
-        {tree->audio_source, &AUDIO_SOURCE_COMP_DEFAULT, "AudioSource", {"sound", "volume", "pitch", "is_looping", "plays_at_start", "is_3d", "falloff", "min_distance", "max_distance", "max_voices"}},
+        {tree->audio_source, &AUDIO_SOURCE_COMP_DEFAULT, "AudioSource", {"sound", "volume", "pitch", "is_looping", "plays_at_start", "is_3d", "falloff", "min_distance", "max_distance", "max_voices", "bus"}},
         {tree->animator, &ANIMATOR_COMP_DEFAULT, "Animator", {"clip", "speed", "is_looping", "plays_at_start", "graph", "clip_overrides", "extra_clips", "root_motion", "root_joint", "root_motion_apply", "root_motion_target", "lod_mode"}},
         {tree->joint_attachment, &JOINT_ATTACHMENT_COMP_DEFAULT, "JointAttachment", {"target", "joint", "inherit_rotation", "inherit_scale"}},
         {tree->timeline_player, &TIMELINE_PLAYER_COMP_DEFAULT, "TimelinePlayer", {"clip", "speed", "is_looping", "plays_at_start"}},

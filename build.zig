@@ -2164,6 +2164,8 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     for ([_][]const u8{
         "test/jobs/platform.c",
         "engine/src/audio/yaudio.c",
+        "engine/src/audio/yaudio_bus.c",
+        "engine/src/audio/yaudio_graph.c",
         "engine/src/audio/yaudio_ring.c",
         "engine/src/audio/yaudio_clip.c",
         "engine/src/audio/yaudio_stream.c",
@@ -2194,7 +2196,7 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     if (is_tone) {
         program.root_module.addCSourceFile(.{ .file = b.path("test/audio/tone.c"), .flags = flags });
     } else {
-        for ([_][]const u8{ "test/audio/main.c", "test/src/test_manager.c", "test/src/audio/yaudio_tests.c" }) |path| {
+        for ([_][]const u8{ "test/audio/main.c", "test/src/test_manager.c", "test/src/audio/yaudio_tests.c", "test/src/audio/yaudio_graph_tests.c" }) |path| {
             program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
         }
     }
@@ -3205,7 +3207,10 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "test/audio/main.c",
         "test/src/test_manager.c",
         "test/src/audio/yaudio_tests.c",
+        "test/src/audio/yaudio_graph_tests.c",
         "engine/src/audio/yaudio.c",
+        "engine/src/audio/yaudio_bus.c",
+        "engine/src/audio/yaudio_graph.c",
         "engine/src/audio/yaudio_ring.c",
         "engine/src/audio/yaudio_clip.c",
         "engine/src/audio/yaudio_stream.c",

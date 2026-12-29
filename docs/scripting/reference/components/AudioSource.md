@@ -18,6 +18,7 @@ A sound that comes from where the entity is, or music that is the same everywher
 | `min_distance` | Number, at least 0 | 1 | In meters. Up to here it has its full volume |
 | `max_distance` | Number, at least 0 | 50 | In meters. From here on it isn't heard. 0: it is never too far |
 | `max_voices` | Whole number, 1 to 64 | 1 | How many of it can be heard at once if it is played again before it ends. 1: it begins again |
+| `bus` | Name | empty | Mixer bus name (Master, Music, SFX, Voice, UI). Empty: Master |
 
 ## In code
 

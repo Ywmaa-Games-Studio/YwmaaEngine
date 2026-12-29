@@ -71,24 +71,16 @@ Named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) are designated sub-mix nod
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) and 2 (clips from files, in memory and streamed) are done, and so is the part of step 6 that games need first: `AudioSource` and `AudioListener` in scenes. See [audio-history.md](audio-history.md).
+Each step fits roughly one session. Steps 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`), 2 (clips from files, in memory and streamed), and 3 (lock-free `YAUDIO_GRAPH` DSP node graph engine & named mixer buses) are done, and so is the part of step 6 that games need first: `AudioSource` and `AudioListener` in scenes. See [audio-history.md](audio-history.md).
 
-**Where things are, for whoever does step 3** (2026-12-27):
+**Where things are, for whoever does step 4** (2026-12-29):
 
-- `engine/src/audio/yaudio.c` has the mixer: `block_mix` runs the commands and adds up all voices, `voice_mix` and `clip_mix` make the samples of one. The graph takes the place of the adding up and the master volume in `block_mix`. Blocks are at most `YAUDIO_BLOCK_FRAMES` (128) long, but can be shorter when the device asks for an odd number of frames.
-- `yaudio_internal.h` has the context that the files share. The owner's thread and the audio thread have separate parts in it. A voice's `START` shows how to hand over something larger than a command: write it beside the ring, then send the command, and don't touch it until the audio thread says it is done. A graph can be swapped and given back the same way.
-- `RAMP` is what keeps changes from clicking. Bus volumes, mute and solo can use it as they are.
-- [scene_audio.h](../engine/src/scene/scene_audio.h) turns the components into voices, once per frame. It works out volume and side itself and sends both in one command (`yaudio_voice_place_set`), which the mixer spreads over the length of the frame. Buses only need a name in `AudioSource` and in the voice's description.
-- Meters: only `YAUDIO_STATS` exists so far, read through atomics. The event ring only carries the end of voices.
-- Tests: `test/src/audio/yaudio_tests.c`, run by `zig build test-audio` in seconds, once without and once with worker threads. `jobs_wait` and `render_waiting` make streams predictable. New source files also go into the list of `addAudioProgram` in `build.zig`.
+- `engine/src/audio/yaudio_graph.{h,c}` has the fixed-block DSP graph runtime: `yaudio_graph_node_type_register`, `yaudio_graph_builder_*`, Kahn topological compiler with cycle diagnostics (`YAUDIO_GRAPH_DIAG`), greedy 64-byte-aligned buffer-pool reuse, fan-in summing, built-ins `"bus"`, `"gain"`, `"mix"`, `"custom"`, and atomic 128-frame crossfade hot-swap (`yaudio_graph_swap`) with deferred owner-thread retirement (`retired_graphs` SPSC ring + overflow list). Step 4 registers its new generators/math/FX node types directly through `yaudio_graph_node_type_register` (from `yaudio_graph_init_builtins` or a new init helper called in `yaudio_create`).
+- `engine/src/audio/yaudio_bus.{h,c}` manages named buses (`Master`, `Music`, `SFX`, `Voice`, `UI` plus user-created nested buses up to `YAUDIO_MAX_BUSES`), click-free gain/mute/solo hierarchy ramps, and lock-free atomic peak/RMS/clip telemetry (`yaudio_bus_meter`).
+- `AudioSource.bus` (`yname`, default empty = `Master`) routes scene voices to named buses and updates live via `yaudio_voice_bus_set`.
+- Tests: `test/src/audio/yaudio_tests.c` and `test/src/audio/yaudio_graph_tests.c`, run by `zig build test-audio` (ReleaseSafe + Debug, single- and multi-threaded) and `audio_test_tsan` inside `zig build test-tsan`. New source files go into both `addAudioProgram` and `audio_tsan_srcs` in `build.zig`.
 - To check a device without making noise, play into a PulseAudio server of your own with a null sink and record its monitor. Blocking PulseAudio isn't enough: miniaudio goes on to ALSA, which is heard.
 - Not tried yet: listening on Windows, Android and Quest (`--character-course` has sounds on moving platforms, and shows whether turning the head is heard), the click that browsers want before the first sound, and the output closing in the background on Android.
-
-### 3. Lock-Free DSP Node Graph Engine (`YAUDIO_GRAPH`) & Named Mixer Buses
-- **Scope:** Implement the fixed-block (64/128-frame) DSP graph runtime: node registration/vtable, Kahn topological compiler with cycle detection, flat execution buffer pool, atomic zero-click graph swap with deferred main-thread retirement, named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) with mute/solo/gain, live peak/RMS meters, and a custom DSP callback node.
-- **Files:** `engine/src/audio/{yaudio_graph,yaudio_bus}.{h,c}`, tests in `test/src/audio/`.
-- **Watch out:** Never leave dangling node state when hot-swapping graphs; reject cyclic patches with clear diagnostics before swapping; keep buffers 16-byte aligned for SIMD-friendly loops.
-- **Done when:** Offline graph tests verify multi-bus summing, cycle rejection, mute/solo, meter telemetry, and live hot-swap across 1,000 blocks with zero clicks, locks, or leaks.
 
 ### 4. Built-In Synthesis & Effect Nodes (Procedural Synths + FX)
 - **Scope:** Implement core modular synthesis and effect nodes:

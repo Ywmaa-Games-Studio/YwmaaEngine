@@ -141,7 +141,8 @@ YPROPERTY_STRUCT(AUDIO_SOURCE_COMP, AUDIO_SOURCE_COMP_DEFAULT,
     YPROPERTY_ENUM(AUDIO_SOURCE_COMP, falloff, audio_falloffs, YPROP_ALL, .tooltip = YHELP("Natural: half as loud at twice the distance. Linear: evenly quieter up to the maximal distance")),
     YPROPERTY_F32(AUDIO_SOURCE_COMP, min_distance, YPROP_ALL, .max = INFINITY, .step = 0.1, .tooltip = YHELP("In meters. Up to here it has its full volume")),
     YPROPERTY_F32(AUDIO_SOURCE_COMP, max_distance, YPROP_ALL, .max = INFINITY, .step = 1.0, .tooltip = YHELP("In meters. From here on it isn't heard. 0: it is never too far")),
-    YPROPERTY_U32(AUDIO_SOURCE_COMP, max_voices, YPROP_ALL, .min = 1.0, .max = 64.0, .tooltip = YHELP("How many of it can be heard at once if it is played again before it ends. 1: it begins again")));
+    YPROPERTY_U32(AUDIO_SOURCE_COMP, max_voices, YPROP_ALL, .min = 1.0, .max = 64.0, .tooltip = YHELP("How many of it can be heard at once if it is played again before it ends. 1: it begins again")),
+    YPROPERTY_YNAME(AUDIO_SOURCE_COMP, bus, YPROP_ALL, .tooltip = YHELP("Mixer bus name (Master, Music, SFX, Voice, UI). Empty: Master")));
 
 YPROPERTY_STRUCT(AUDIO_LISTENER_COMP, AUDIO_LISTENER_COMP_DEFAULT,
     YPROPERTY_BOOL(AUDIO_LISTENER_COMP, is_active, YPROP_ALL, .label = "Active", .tooltip = YHELP("Whether it hears in place of the camera")));

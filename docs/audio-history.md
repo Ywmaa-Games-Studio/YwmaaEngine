@@ -78,3 +78,23 @@ Finished steps of the audio engine. For what comes next, see [roadmap-audio.md](
 | Windows, web, Android and Quest | They build. Not listened to yet |
 
 **Known limits:** No cones, Doppler, reverb zones or buses yet ([roadmap-audio.md](roadmap-audio.md)). Only left and right can be told apart, not above, below or behind. Every source is updated on the main thread, so 10,000 would be worth spreading out. A sound stays loaded until its scene tree ends. The editor doesn't play sounds itself, only the started game does.
+
+## Step 3: Lock-Free DSP Node Graph Engine (`YAUDIO_GRAPH`) & Named Mixer Buses (2026-12-29)
+
+- **Named mixer buses ([yaudio_bus.h](../engine/src/audio/yaudio_bus.h), [yaudio_bus.c](../engine/src/audio/yaudio_bus.c)):** Five built-in buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) created at `yaudio_create` plus user-created nested buses up to `YAUDIO_MAX_BUSES` (32) with generational `YAUDIO_BUS_HANDLE`s. Click-free `gain`, `mute`, and `solo` hierarchy ramps (mute overrides solo on the same bus; soloing a parent keeps descendants audible through `Master`; rapid graph swaps avoid stretching active ramps). Destroying a user bus reparents children and safely routes playing voices back to `Master`. Lock-free atomic peak/RMS/clip meters (`yaudio_bus_meter`) accumulate across 128-frame windows with partial-window flush so odd chunk sizes never clobber readings. `yaudio_master_gain_set` delegates to the `Master` bus.
+- **DSP node graph runtime ([yaudio_graph.h](../engine/src/audio/yaudio_graph.h), [yaudio_graph.c](../engine/src/audio/yaudio_graph.c)):** Reusable node-type registry (`yaudio_graph_node_type_register`) with built-ins `"bus"`, `"gain"`, `"mix"`, and `"custom"` (ad-hoc callback node with optional `init`/`reset`/`destroy` hooks). Graph builder (`yaudio_graph_builder_*`) and deterministic Kahn topological compiler (`yaudio_graph_compile`) rejecting self-loops, multi-node cycles, missing outputs, bad edges/ports, duplicate buses, and unknown types via `YAUDIO_GRAPH_DIAG`. Greedy liveness-based buffer-pool allocation packs the entire compiled graph, node states (>= 16-byte aligned), and audio buffers (64-byte aligned) into one allocation with fan-in multi-edge summing and bus-parent inference through intermediate FX nodes.
+- **Real-time integration & hot-swap ([yaudio.c](../engine/src/audio/yaudio.c), [yaudio_internal.h](../engine/src/audio/yaudio_internal.h)):** Dedicated `retired_graphs` SPSC ring (64 slots, separate from `events` so small `event_capacity` rings never interfere) plus an audio-thread overflow list (`retire_next`). Voices mix into per-bus buffers routed by `YAUDIO_VOICE_DESC.{bus,bus_name}` or live `yaudio_voice_bus_set`. `yaudio_graph_swap` performs an atomic 128-frame linear crossfade without double-stepping bus ramps or meters, handles rapid back-to-back swaps cleanly, sanitizes non-finite DSP output to `0.0f`, and drains pending unrendered swaps in `yaudio_destroy`. Zero allocations, locks, logging, or disk I/O on the audio thread.
+- **Scene integration:** Added `yname bus` (default empty = `Master`) to `AUDIO_SOURCE_COMP` ([builtin_components.h](../engine/src/scene/builtin_components.h), [scene_audio.c](../engine/src/scene/scene_audio.c)) with live bus switching while playing; regenerated scripting reference docs (`zig build docs`).
+
+**Checked (2026-12-29, rebased on `main` @ `206f8b6b`):**
+
+| What | Result |
+|---|---|
+| `zig build test-audio` (ReleaseSafe + Debug, single- & multi-threaded) | **23/23 passed** × 4 (15 existing + 8 new graph/bus tests incl. 1,000-block live hot-swap, 16-byte alignment, NaN immunity, cycle diagnostics, zero clicks/allocs/leaks) |
+| `zig build test -Dui=ywmaa,imgui` | Passed (exit 0; **818 passed, 0 failed, 1 skipped** unit tests incl. 7/7 `Sounds in scenes:` and updated `property_tests.c`; all 83/83 `editor-pictures` screens look as saved) |
+| `zig build test-audio -Daudio=none` & `zig build test -Daudio=none` | Passed (exit 0, incl. ELF symbol check stripping `ma_` / `stb_vorbis_`) |
+| `zig build test-tsan` | Passed (exit 0, 0 data races across all suites incl. `audio_test_tsan` and `scene_test_tsan`) |
+| `zig build pictures` (`ReleaseFast` and `Debug`) | Passed (`vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`: `PICTURES: all the same`) |
+| `--stress-swap=2` & `--stress-rebuild=2` (Debug) | `failures=0 max_leaked=0` for both |
+| Cross-builds: Windows, Web (`emcc`), Android, Quest (`-Dopenxr=true`) | All 4 passed (exit 0) |
+| `zig build docs` | Passed (44 pages, `AudioSource.md` & `components-in-code.md` updated) |

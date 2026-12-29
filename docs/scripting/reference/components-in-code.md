@@ -399,6 +399,8 @@ typedef struct AUDIO_SOURCE_COMP {
     f32 max_distance;
     // How many of it can be heard at once if it is played again before it ends. 1: it begins again.
     u32 max_voices;
+    // Mixer bus name (Master, Music, SFX, Voice, UI). Empty: Master.
+    yname bus;
 } AUDIO_SOURCE_COMP;
 ```
 

@@ -18,6 +18,36 @@ typedef struct YAUDIO_CLIP_HANDLE {
 
 #define YAUDIO_INVALID_CLIP ((YAUDIO_CLIP_HANDLE){0, 0})
 
+typedef struct YAUDIO_BUS_HANDLE {
+    u32 index;
+    u32 generation;
+} YAUDIO_BUS_HANDLE;
+
+#define YAUDIO_INVALID_BUS ((YAUDIO_BUS_HANDLE){0, 0})
+
+typedef struct YAUDIO_GRAPH_HANDLE {
+    u32 index;
+    u32 generation;
+} YAUDIO_GRAPH_HANDLE;
+
+#define YAUDIO_INVALID_GRAPH ((YAUDIO_GRAPH_HANDLE){0, 0})
+
+#define YAUDIO_MAX_BUSES 32U
+#define YAUDIO_BUS_NAME_MAX 64U
+#define YAUDIO_MAX_NODE_TYPES 64U
+#define YAUDIO_GRAPH_MAX_NODES 256U
+#define YAUDIO_GRAPH_MAX_EDGES 512U
+#define YAUDIO_GRAPH_MAX_PORTS 8U
+#define YAUDIO_GRAPH_MAX_PARAMS 16U
+#define YAUDIO_GRAPH_CROSSFADE_FRAMES 128U
+
+/** @brief Per-bus peak/RMS level telemetry and clipping counter, updated lock-free by the audio thread. */
+typedef struct YAUDIO_BUS_METER {
+    f32 peak[2];
+    f32 rms[2];
+    u32 clip_count;
+} YAUDIO_BUS_METER;
+
 /** @brief All zero is fine: every 0 is replaced by its default. */
 typedef struct YAUDIO_CONFIG {
     /** @brief Frames per second. 0: 48000. A device with another rate gets it converted. */
@@ -76,6 +106,10 @@ typedef struct YAUDIO_VOICE_DESC {
     b8 is_mono;
     /** @brief The voice ends by itself after this many frames, faded out. 0: it plays until it is stopped. */
     u64 duration_frames;
+    /** @brief Target mixer bus handle. {0, 0}: use bus_name if set, otherwise "Master". */
+    YAUDIO_BUS_HANDLE bus;
+    /** @brief Optional mixer bus name resolved on the owner thread when `bus` is invalid. 0: "Master". */
+    const char* bus_name;
 } YAUDIO_VOICE_DESC;
 
 typedef struct YAUDIO_STATS {

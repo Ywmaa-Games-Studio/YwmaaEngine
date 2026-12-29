@@ -4,6 +4,7 @@
 #include "../test_manager.h"
 
 #include <audio/audio_system.h>
+#include <audio/yaudio_bus.h>
 #include <core/console.h>
 #include <core/event.h>
 #include <core/ymemory.h>
@@ -391,6 +392,49 @@ static u8 stereo_files_move_as_one(void) {
     return end();
 }
 
+static u8 scene_audio_bus_routing(void) {
+    expect_to_be_true(yname_system_init());  // Unless it runs already.
+    expect_to_be_true(begin(0));
+    YAUDIO_CONTEXT* ctx = audio_system_context();
+    const YAUDIO_BUS_HANDLE music = yaudio_bus_find(ctx, YAUDIO_BUS_MUSIC);
+    const YAUDIO_BUS_HANDLE sfx = yaudio_bus_find(ctx, YAUDIO_BUS_SFX);
+    expect_to_be_true(yaudio_bus_is_valid(ctx, music) && yaudio_bus_is_valid(ctx, sfx));
+
+    AUDIO_SOURCE_COMP source = source_make(steady_id);
+    source.is_3d = false;
+    source.is_looping = source.plays_at_start = true;
+    source.volume = 0.5f;
+    source.bus = yname_create("Music");
+    const ENTITY_HANDLE track = source_add(source, 0.0f, 0.0f);
+    sounds_load();
+    frames(2);
+    expect_to_be_true(hears(0.25f * MIDDLE, 0.25f * MIDDLE));
+
+    expect_to_be_true(yaudio_bus_gain_set(ctx, music, 0.5f));
+    frames(2);
+    expect_to_be_true(hears(0.125f * MIDDLE, 0.125f * MIDDLE));
+
+    expect_to_be_true(yaudio_bus_mute_set(ctx, music, true));
+    frames(2);
+    expect_to_be_true(hears(0.0f, 0.0f));
+
+    // Switch live to SFX bus while playing.
+    AUDIO_SOURCE_COMP* now = yworld_get(test.tree->world, track, test.tree->audio_source);
+    now->bus = yname_create("SFX");
+    frames(2);
+    expect_to_be_true(hears(0.25f * MIDDLE, 0.25f * MIDDLE));
+
+    // Soloing Music (still muted) silences SFX.
+    expect_to_be_true(yaudio_bus_solo_set(ctx, music, true));
+    frames(2);
+    expect_to_be_true(hears(0.0f, 0.0f));
+    expect_to_be_true(yaudio_bus_solo_set(ctx, music, false));
+    expect_to_be_true(yaudio_bus_mute_set(ctx, music, false));
+    frames(2);
+    expect_to_be_true(hears(0.25f * MIDDLE, 0.25f * MIDDLE));
+    return end();
+}
+
 void scene_audio_register_tests(void) {
     test_manager_register_test(distances, "Sounds in scenes: quieter with the distance, without steps.");
     test_manager_register_test(sounds_come_from_where_they_are, "Sounds in scenes: heard from where they are, by the camera or a listener.");
@@ -398,6 +442,7 @@ void scene_audio_register_tests(void) {
     test_manager_register_test(time_goes_on_unheard, "Sounds in scenes: far away and paused.");
     test_manager_register_test(the_loudest_are_heard, "Sounds in scenes: more than the mixer has room for.");
     test_manager_register_test(stereo_files_move_as_one, "Sounds in scenes: stereo files.");
+    test_manager_register_test(scene_audio_bus_routing, "Sounds in scenes: mixer bus routing, gain, mute, and solo.");
 }
 #else
 void scene_audio_register_tests(void) {}

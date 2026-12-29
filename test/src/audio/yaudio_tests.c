@@ -642,6 +642,8 @@ static u8 voices_move_evenly(void) {
     return true;
 }
 
+void yaudio_graph_register_tests(void);
+
 void yaudio_register_tests(void) {
     test_manager_register_test(voices_move_evenly, "Audio: volume and pan move evenly, and a stereo clip moves as one.");
     test_manager_register_test(sine_is_exact_without_allocating, "Audio: a sine is exact, and mixing allocates nothing.");
@@ -660,4 +662,5 @@ void yaudio_register_tests(void) {
     test_manager_register_test(stream_seeks_and_loops, "Audio: streams go round, jump, and wait for a slow file.");
     test_manager_register_test(clips_in_a_hurry, "Audio: clips are loaded, played and thrown away in any order.");
 #endif
+    yaudio_graph_register_tests();
 }

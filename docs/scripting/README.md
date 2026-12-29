@@ -26,6 +26,8 @@ Read it in this order the first time. Each page has a whole program that you can
 
 [The same in Zig](zig.md): everything above works in Zig too.
 
+[WebAssembly (C, Zig, Rust)](wasm.md): sandboxed `.wasm` gameplay scripts with WAMR on native/Android/Quest and native `WebAssembly` on Web.
+
 ## Reference
 
 [All components, functions and types](reference/README.md), to look something up. In the Inspector, the **?** of a component opens its page.
@@ -38,6 +40,6 @@ Read it in this order the first time. Each page has a whole program that you can
 | Zig | Works. See [The same in Zig](zig.md) |
 | YScript, the engine's own language | Doesn't exist yet |
 | Visual scripts, made of blocks and lines | Don't exist yet |
-| WebAssembly (`.wasm`) from other languages | Doesn't exist yet |
+| WebAssembly (`.wasm`) from other languages | Works (C, Zig, Rust). See [WebAssembly](wasm.md) |
 
-The last three are planned. They will get their own pages here.
+The first two of the last three are planned. They will get their own pages here.

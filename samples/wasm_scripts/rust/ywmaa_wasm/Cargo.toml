@@ -1,0 +1,6 @@
+[package]
+name = "ywmaa_wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Guest #![no_std] Rust bindings for YwmaaEngine WebAssembly scripts."
+license = "MIT"

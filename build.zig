@@ -103,6 +103,11 @@ pub fn build(b: *std.Build) !void {
     const webrtc_enabled = b.option(bool, "webrtc", "Native WebRTC DataChannel plugin (libdatachannel): true or false [default: false]") orelse false;
     const webrtc_native = net_enabled and webrtc_enabled and !is_web;
 
+    // WebAssembly scripting backend (docs/roadmap-scripting.md): WAMR on native/Android/Quest,
+    // native browser WebAssembly API on Web. Automatically off on freestanding targets.
+    const script_wasm_enabled = b.option(bool, "script-wasm", "WebAssembly scripting backend (WAMR on native/Android/Quest, browser WebAssembly on Web) [default: true, false on freestanding]") orelse (target.result.os.tag != .freestanding);
+    const script_wasm_native = script_wasm_enabled and !is_web;
+
     // Single source of truth: read semantic version from build.zig.zon.
     const version_str: []const u8 = zon.version;
     const semver = std.SemanticVersion.parse(version_str) catch @panic("Invalid semver in build.zig.zon");
@@ -236,6 +241,10 @@ pub fn build(b: *std.Build) !void {
     if (webrtc_native) {
         try engine_flags.append("-DYNET_WEBRTC_NATIVE=1");
         try testbed_flags.append("-DYNET_WEBRTC_NATIVE=1");
+    }
+    if (script_wasm_enabled) {
+        try engine_flags.append("-DYSCRIPT_WASM_ENABLED=1");
+        try testbed_flags.append("-DYSCRIPT_WASM_ENABLED=1");
     }
     if (!help_texts) try testbed_flags.append("-DYHELP_TEXTS_OFF");
     // Engine Flag -DYEXPORT
@@ -564,6 +573,13 @@ pub fn build(b: *std.Build) !void {
 
     // Optional native WebRTC DataChannel plugin (libdatachannel), only built when -Dwebrtc=true.
     const webrtc_plugin: ?*std.Build.Step.Compile = if (webrtc_native) try addWebRtcPlugin(b, io, target, optimize, if (android_apk) |apk| apk.ndk.sysroot_path else null) else null;
+
+    // WebAssembly scripting backend (WAMR classic interpreter), built when -Dscript-wasm=true on non-Web targets.
+    if (script_wasm_native) {
+        const script_wasm_lib = addScriptWasmLib(b, target, optimize, false, is_debug, true, wf.getDirectory());
+        libengine.root_module.addIncludePath(b.path("script_wasm/src"));
+        libengine.root_module.linkLibrary(script_wasm_lib);
+    }
 
     //START ************ GAME LIB ************//
     const testbed_lib = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
@@ -1192,6 +1208,11 @@ pub fn build(b: *std.Build) !void {
             emcc.addArg("--pre-js");
             emcc.addFileArg(b.path("web/net_webrtc.js"));
         }
+        if (script_wasm_enabled) {
+            // Thin browser native WebAssembly bridge (zero WAMR runtime bytes on Web); excluded under -Dscript-wasm=false.
+            emcc.addArg("--pre-js");
+            emcc.addFileArg(b.path("web/script_wasm.js"));
+        }
 
         // Add the engine and testbed as inputs
         emcc.addFileArg(libengine.getEmittedBin());
@@ -1336,6 +1357,7 @@ pub fn build(b: *std.Build) !void {
             while (try walker.next(io)) |entry| {
 
                 if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "test/src", entry.path }) });
+                if (std.mem.indexOf(u8, entry.path, "wasm_fixtures") != null) continue;
                 if (std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) {
                     unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = testbed_flags.items });
                 }
@@ -1431,7 +1453,19 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         try addNetTests(b, io, test_step, target, webrtc_plugin);
-        addScriptingTests(b, test_step, target, wf.getDirectory());
+        const wasm_fixtures = if (script_wasm_native) addWasmTestFixtures(b) else null;
+        if (wasm_fixtures) |wf_src| {
+            unit_tests.root_module.addCMacro("YSCRIPT_WASM_TEST_FIXTURES", "1");
+            unit_tests.root_module.addCSourceFile(.{ .file = wf_src, .flags = &.{"-Wno-c23-extensions"} });
+        }
+        addScriptingTests(b, test_step, target, wf.getDirectory(), script_wasm_native, wasm_fixtures);
+        // Without WebAssembly scripting, zero WAMR runtime symbols remain in libengine.
+        if (!script_wasm_enabled and target.result.ofmt == .elf) addSymbolCheck(
+            b,
+            test_step,
+            libengine,
+            &.{ "+script_wasm_is_available", "-wasm_runtime_full_init", "-wasm_runtime_load", "-wasm_interp_call_wasm", "-script_wasm_wamr_create_backend" },
+        );
         // Without networking, no OS socket calls, DNS, crypto, TLS, or WebRTC implementation symbols are left in the engine.
         // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
         if (!net_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -2642,17 +2676,273 @@ fn addWebRtcPlugin(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, 
     return plugin;
 }
 
-/// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
-fn addScriptingTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, version_dir: std.Build.LazyPath) void {
-    const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug)");
-    test_step.dependOn(scripting_step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir)).step);
+/// Minimal vendored WAMR-2.4.6 classic interpreter + YHEAP platform layer (pure C, zero assembly).
+fn addScriptWasmLib(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    no_threads: bool,
+    debug_memory: bool,
+    pic: bool,
+    version_dir: std.Build.LazyPath,
+) *std.Build.Step.Compile {
+    const lib = b.addLibrary(.{
+        .name = if (no_threads) "script_wasm_nt" else "script_wasm",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = pic,
+            .sanitize_c = .off,
+        }),
+    });
+    const mod = lib.root_module;
+    addEngineVersion(mod, version_dir);
+    for ([_][]const u8{
+        "engine/src",
+        "script_wasm/src",
+        "script_wasm/src/platform_ywmaa",
+        "script_wasm/thirdparty/wamr/core",
+        "script_wasm/thirdparty/wamr/core/iwasm/include",
+        "script_wasm/thirdparty/wamr/core/iwasm/common",
+        "script_wasm/thirdparty/wamr/core/iwasm/interpreter",
+        "script_wasm/thirdparty/wamr/core/shared/utils",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc",
+        "script_wasm/thirdparty/wamr/core/shared/platform/include",
+    }) |inc| {
+        mod.addIncludePath(b.path(inc));
+    }
+
+    const arch_macro: []const u8 = switch (target.result.cpu.arch) {
+        .x86_64 => "-DBUILD_TARGET_X86_64",
+        .aarch64 => "-DBUILD_TARGET_AARCH64",
+        .arm => "-DBUILD_TARGET_ARM",
+        .x86 => "-DBUILD_TARGET_X86_32",
+        .riscv64 => "-DBUILD_TARGET_RISCV64_LP64D",
+        .riscv32 => "-DBUILD_TARGET_RISCV32_ILP32",
+        else => "-DBUILD_TARGET_X86_64",
+    };
+
+    var wamr_flags: std.ArrayList([]const u8) = .empty;
+    wamr_flags.appendSlice(b.allocator, &.{
+        "-w",
+        "-fvisibility=hidden",
+        "-fno-sanitize=undefined",
+        "-DBH_MALLOC=wasm_runtime_malloc",
+        "-DBH_FREE=wasm_runtime_free",
+        "-DWASM_ENABLE_INTERP=1",
+        "-DWASM_ENABLE_FAST_INTERP=0",
+        "-DWASM_ENABLE_AOT=0",
+        "-DWASM_ENABLE_JIT=0",
+        "-DWASM_ENABLE_FAST_JIT=0",
+        "-DWASM_ENABLE_BULK_MEMORY=1",
+        "-DWASM_ENABLE_HW_BOUND_CHECK=0",
+        "-DWASM_ENABLE_FUEL=1",
+        "-DWASM_ENABLE_INSTRUCTION_METERING=0",
+        "-DWASM_ENABLE_LIBC_BUILTIN=0",
+        "-DWASM_ENABLE_LIBC_WASI=0",
+        "-DWASM_ENABLE_MULTI_MODULE=0",
+        "-DWASM_ENABLE_SHARED_MEMORY=0",
+        "-DWASM_ENABLE_THREAD_MGR=0",
+        "-DWAMR_BUILD_INVOKE_NATIVE_GENERAL=1",
+        arch_macro,
+    }) catch @panic("OOM");
+    if (no_threads) wamr_flags.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    wamr_flags.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+
+    const wamr_srcs = [_][]const u8{
+        "script_wasm/thirdparty/wamr/core/iwasm/common/arch/invokeNative_general.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_application.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_blocking_op.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_exec_env.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_loader_common.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_memory.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_native.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/common/wasm_runtime_common.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/interpreter/wasm_interp_classic.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/interpreter/wasm_loader.c",
+        "script_wasm/thirdparty/wamr/core/iwasm/interpreter/wasm_runtime.c",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc/ems/ems_alloc.c",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc/ems/ems_gc.c",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc/ems/ems_hmu.c",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc/ems/ems_kfc.c",
+        "script_wasm/thirdparty/wamr/core/shared/mem-alloc/mem_alloc.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_assert.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_bitmap.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_common.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_hashmap.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_leb128.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_list.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_log.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_queue.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/bh_vector.c",
+        "script_wasm/thirdparty/wamr/core/shared/utils/runtime_timer.c",
+    };
+    for (wamr_srcs) |path| {
+        mod.addCSourceFile(.{ .file = b.path(path), .flags = wamr_flags.items });
+    }
+
+    var wrap_flags: std.ArrayList([]const u8) = .empty;
+    wrap_flags.appendSlice(b.allocator, &.{
+        "-DYEXPORT",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Wpedantic",
+        "-Werror",
+        "-Wno-gnu",
+        "-Wno-missing-braces",
+        "-DBH_MALLOC=wasm_runtime_malloc",
+        "-DBH_FREE=wasm_runtime_free",
+        "-DWASM_ENABLE_INTERP=1",
+        "-DWASM_ENABLE_FUEL=1",
+        "-DWASM_ENABLE_INSTRUCTION_METERING=0",
+        "-DWASM_ENABLE_THREAD_MGR=0",
+        "-DWASM_ENABLE_MULTI_MODULE=0",
+        "-DWASM_ENABLE_SHARED_MEMORY=0",
+        "-DWASM_ENABLE_HW_BOUND_CHECK=0",
+        "-DWASM_ENABLE_AOT=0",
+        "-DWASM_ENABLE_JIT=0",
+        arch_macro,
+    }) catch @panic("OOM");
+    if (optimize == .debug) wrap_flags.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) wrap_flags.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    wrap_flags.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    mod.addCSourceFiles(.{
+        .files = &.{
+            "script_wasm/src/platform_ywmaa/wamr_platform_ywmaa.c",
+            "script_wasm/src/script_wasm_wamr.c",
+        },
+        .flags = wrap_flags.items,
+    });
+    return lib;
 }
 
-fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool, version_dir: std.Build.LazyPath) *std.Build.Step.Compile {
+/// Compiles C/Zig wasm32-freestanding test fixtures & samples and embeds them (plus the prebuilt Rust sample).
+fn addWasmTestFixtures(b: *std.Build) std.Build.LazyPath {
+    const wasm_target = b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .freestanding,
+    });
+    const wf = b.addWriteFiles();
+    const c_flags = &.{ "-O2", "-Wall", "-Werror", "-Wno-missing-braces", "-ffreestanding" };
+
+    const CSpec = struct { sym: []const u8, src: []const u8 };
+    for ([_]CSpec{
+        .{ .sym = "wasm_fixture_v1", .src = "test/src/scripting/wasm_fixtures/v1_props.c" },
+        .{ .sym = "wasm_fixture_v2", .src = "test/src/scripting/wasm_fixtures/v2_props.c" },
+        .{ .sym = "wasm_fixture_hostile", .src = "test/src/scripting/wasm_fixtures/hostile.c" },
+        .{ .sym = "wasm_sample_c_spinner", .src = "samples/wasm_scripts/c_spinner/src/spinner.c" },
+    }) |spec| {
+        const mod = b.addExecutable(.{
+            .name = spec.sym,
+            .root_module = b.createModule(.{
+                .target = wasm_target,
+                .optimize = .ReleaseSmall,
+            }),
+        });
+        mod.entry = .disabled;
+        mod.rdynamic = true;
+        mod.import_memory = false;
+        mod.stack_size = 32 * 1024;
+        mod.initial_memory = 2 * 65536;
+        mod.max_memory = 8 * 65536;
+        mod.root_module.addIncludePath(b.path("samples/wasm_scripts/include"));
+        mod.root_module.addCSourceFile(.{ .file = b.path(spec.src), .flags = c_flags });
+        _ = wf.addCopyFile(mod.getEmittedBin(), b.fmt("{s}.wasm", .{spec.sym}));
+    }
+
+    const zig_spinner = b.addExecutable(.{
+        .name = "wasm_sample_zig_spinner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("samples/wasm_scripts/zig_spinner/src/spinner.zig"),
+            .target = wasm_target,
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    zig_spinner.entry = .disabled;
+    zig_spinner.rdynamic = true;
+    zig_spinner.stack_size = 32 * 1024;
+    zig_spinner.initial_memory = 2 * 65536;
+    zig_spinner.max_memory = 8 * 65536;
+    zig_spinner.root_module.addImport("ywmaa_wasm", b.createModule(.{
+        .root_source_file = b.path("samples/wasm_scripts/zig/ywmaa_wasm.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    }));
+    _ = wf.addCopyFile(zig_spinner.getEmittedBin(), "wasm_sample_zig_spinner.wasm");
+    _ = wf.addCopyFile(b.path("samples/wasm_scripts/rust_spinner/spinner_rust.wasm"), "wasm_sample_rust_spinner.wasm");
+
+    return wf.add("wasm_test_fixtures_embed.c",
+        \\#include <stddef.h>
+        \\#include <stdint.h>
+        \\const uint8_t g_wasm_fixture_v1[] = {
+        \\#embed "wasm_fixture_v1.wasm"
+        \\};
+        \\const uint64_t g_wasm_fixture_v1_size = sizeof(g_wasm_fixture_v1);
+        \\const uint8_t g_wasm_fixture_v2[] = {
+        \\#embed "wasm_fixture_v2.wasm"
+        \\};
+        \\const uint64_t g_wasm_fixture_v2_size = sizeof(g_wasm_fixture_v2);
+        \\const uint8_t g_wasm_fixture_hostile[] = {
+        \\#embed "wasm_fixture_hostile.wasm"
+        \\};
+        \\const uint64_t g_wasm_fixture_hostile_size = sizeof(g_wasm_fixture_hostile);
+        \\const uint8_t g_wasm_sample_c_spinner[] = {
+        \\#embed "wasm_sample_c_spinner.wasm"
+        \\};
+        \\const uint64_t g_wasm_sample_c_spinner_size = sizeof(g_wasm_sample_c_spinner);
+        \\const uint8_t g_wasm_sample_zig_spinner[] = {
+        \\#embed "wasm_sample_zig_spinner.wasm"
+        \\};
+        \\const uint64_t g_wasm_sample_zig_spinner_size = sizeof(g_wasm_sample_zig_spinner);
+        \\const uint8_t g_wasm_sample_rust_spinner[] = {
+        \\#embed "wasm_sample_rust_spinner.wasm"
+        \\};
+        \\const uint64_t g_wasm_sample_rust_spinner_size = sizeof(g_wasm_sample_rust_spinner);
+        \\
+    );
+}
+
+/// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug + no-wasm opt-out).
+fn addScriptingTests(
+    b: *std.Build,
+    test_step: *std.Build.Step,
+    target: std.Build.ResolvedTarget,
+    version_dir: std.Build.LazyPath,
+    wasm_enabled: bool,
+    wasm_fixtures: ?std.Build.LazyPath,
+) void {
+    const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug + no-wasm)");
+    test_step.dependOn(scripting_step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir, wasm_enabled, wasm_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir, wasm_enabled, wasm_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir, wasm_enabled, wasm_fixtures)).step);
+    const no_wasm = addScriptingProgram(b, "scripting_test_no_wasm", target, .ReleaseSafe, false, false, version_dir, false, null);
+    scripting_step.dependOn(&b.addRunArtifact(no_wasm).step);
+    if (target.result.ofmt == .elf) {
+        addSymbolCheck(b, scripting_step, no_wasm, &.{
+            "+script_wasm_is_available",
+            "-wasm_runtime_full_init",
+            "-wasm_runtime_load",
+            "-wasm_interp_call_wasm",
+            "-script_wasm_wamr_create_backend",
+        });
+    }
+}
+
+fn addScriptingProgram(
+    b: *std.Build,
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    no_threads: bool,
+    debug_memory: bool,
+    version_dir: std.Build.LazyPath,
+    wasm_enabled: bool,
+    wasm_fixtures: ?std.Build.LazyPath,
+) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
@@ -2665,6 +2955,8 @@ fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
     flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYPHYSICS_NONE", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
     if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    if (wasm_enabled) flags_list.append(b.allocator, "-DYSCRIPT_WASM_ENABLED=1") catch @panic("OOM");
+    if (wasm_enabled and wasm_fixtures != null) flags_list.append(b.allocator, "-DYSCRIPT_WASM_TEST_FIXTURES=1") catch @panic("OOM");
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
@@ -2672,14 +2964,23 @@ fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
         "test/scripting/input_stub.c",
         "test/src/test_manager.c",
         "test/src/scripting/scripting_tests.c",
+        "test/src/scripting/wasm_tests.c",
         "engine/src/scripting/yscript_backend.c",
         "engine/src/scripting/yhost_api.c",
         "engine/src/scripting/script_components.c",
         "engine/src/scripting/script_native.c",
+        "engine/src/scripting/script_wasm.c",
         "engine/src/core/version.c",
         "engine/src/input/input_action.c",
     }) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (wasm_enabled) {
+        module.addIncludePath(b.path("script_wasm/src"));
+        module.linkLibrary(addScriptWasmLib(b, target, optimize, no_threads, debug_memory, true, version_dir));
+        if (wasm_fixtures) |wf_src| {
+            module.addCSourceFile(.{ .file = wf_src, .flags = &.{"-Wno-c23-extensions"} });
+        }
     }
     for (determinismCSources(no_threads)) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });

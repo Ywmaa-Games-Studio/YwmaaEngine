@@ -1,4 +1,5 @@
 #include "scripting_tests.h"
+#include "wasm_tests.h"
 
 #include "../expect.h"
 #include "../test_manager.h"
@@ -1201,4 +1202,5 @@ void scripting_register_tests(void) {
     test_manager_register_test(test_native_game_lib_backend, "scripting: native game_lib backend, version check, discovery, exchange order");
     test_manager_register_test(test_native_behavior_and_reload, "scripting: native per-entity behavior, snapshots, and schema migration reload");
     test_manager_register_test(test_c_umbrella_auto_dirty_helpers, "scripting: ywmaa.h umbrella header and auto-dirty helpers");
+    wasm_register_tests();
 }

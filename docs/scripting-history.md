@@ -71,3 +71,44 @@ Formalized the hot-reloadable native `GAME_LIB` workflow and per-entity native b
 
 ### Next
 - **Step 3 (`WebAssembly Backend (-Dscript-wasm, WAMR + Browser Bridge)`)** fits cleanly in the next session.
+
+## Step 3: WebAssembly Backend (`-Dscript-wasm`, WAMR + Browser Bridge) (2026-12-29)
+
+Implemented the opt-outable WebAssembly `SCRIPT_BACKEND` (`-Dscript-wasm=true|false`, auto-off on `YPLATFORM_NONE`), vendoring minimal **WAMR-2.4.6** (Apache-2.0) for native/Android/Quest and delegating straight to browser native `WebAssembly` via `web/script_wasm.js` on Web, along with C, Zig, and Rust sample scripts and automatic LSP configs.
+
+### What was added
+- **Vendored WAMR-2.4.6 (`script_wasm/thirdparty/wamr/`, `script_wasm/README.md`):**
+  - Minimal classic pure-C interpreter subset (`0fa421193212b3fb45c7f59ec53662cc2851fcc7`, zero assembly, ~2.1 MB; no AOT, JIT, WASI, libc-builtin, thread-mgr, multi-module, shared-memory, or GC).
+  - Surgical 4-file `#if WASM_ENABLE_FUEL != 0` patch adding 64-bit per-call instruction fuel (`wasm_runtime_set_fuel`, `wasm_runtime_get_fuel`, `wasm_runtime_is_fuel_exhausted`) hooked into `CHECK_INSTRUCTION_LIMIT()` for both computed-goto and switch dispatch.
+  - Custom portable platform layer (`script_wasm/src/platform_ywmaa/{platform_internal.h,wamr_platform_ywmaa.{h,c}}`) routing all WAMR allocations and linear memory (`os_mmap`/`os_munmap`/`os_mremap`/`os_mprotect`) through a thread-local per-module `YHEAP` scope (or engine `ymemory` with `MEMORY_TAG_GAME` for global runtime state) using a 16-byte aligned owner-heap header.
+- **Native WAMR backend & public API (`engine/src/scripting/script_wasm.{h,c}`, `script_wasm/src/script_wasm_wamr.{h,c}`):**
+  - Refcounted global WAMR init/destroy, registered under `YSCRIPT_BACKEND_WASM_NAME = "wasm"` (and included in `engine/src/ywmaa.h`).
+  - Full `"yhost"` raw native import table using 64-bit packed generational handles (`yscript_entity_handle_pack`/`unpack`), rejecting forged cross-world handles, bounds-checking every guest pointer (clearing WAMR's exception on rejected OOB addresses so calls return `0` cleanly), and enforcing `YSCRIPT_CAPABILITIES` via `yhost_*`.
+  - Per-module `YHEAP` + linear-memory page caps (rejecting oversized initial memory with `YSCRIPT_ERR_NO_MEMORY` and clamping `max_page_count`), ABI version checks, binary reflected property schemas (`YWASM_SCHEMA_HEADER`/`YWASM_PROP_FIELD`) copied into host `YSTRUCT_DESC`, `property_buffer_get`/`set` driving `ystruct_convert` hot-reload with failure rollback, and deterministic snapshot save/restore (guest slice or full linear memory).
+- **Web browser bridge (`web/script_wasm.js`, `#elif defined(YPLATFORM_WEB)` in `engine/src/scripting/script_wasm.c`):**
+  - Zero WAMR bytes on `wasm32-emscripten`; delegates to native `WebAssembly.Module`/`Instance` via a flat `YWASM_WEB_PACKET` splitting 64-bit values into `(u32 lo, u32 hi)` (no `WASM_BIGINT` required) and copying with `HEAPU8.slice()` for `ALLOW_MEMORY_GROWTH=1` + `USE_PTHREADS=1`.
+- **Build integration (`build.zig`):**
+  - Added `-Dscript-wasm=true|false`, `addScriptWasmLib` (static, PIC, hidden WAMR visibility), `addWasmTestFixtures` (C/Zig `wasm32-freestanding` + embedded Rust `.wasm`), `--pre-js web/script_wasm.js` on Web, skipped `wasm_fixtures/` in `test/src/` unit-test walker, added 5th `scripting_test_no_wasm` binary + ELF symbol check to `test-scripting`, and added ELF symbol check on `libengine.so` when `-Dscript-wasm=false`.
+- **Samples, LSP configs & docs (`samples/wasm_scripts/`, `docs/scripting/wasm.md`, `docs/scripting/README.md`):**
+  - Guest SDK bindings for C (`include/ywmaa_wasm.h`), Zig (`zig/ywmaa_wasm.zig`), and `#![no_std]` Rust (`rust/ywmaa_wasm/`).
+  - Identical `Spinner` gameplay scripts in C (`c_spinner/` with `.clangd` + `.ywmaa/compile_flags.txt`), Zig (`zig_spinner/` with `build.zig` for `zls`), and Rust (`rust_spinner/` with `Cargo.toml` + `.cargo/config.toml` for `rust-analyzer`, precompiled to `spinner_rust.wasm`, 2.3 KB via `rustc 1.99.1` + `wasm-ld`).
+  - Added `docs/scripting/wasm.md` and updated the guide and languages table in `docs/scripting/README.md`.
+- **Tests (`test/src/scripting/wasm_tests.{h,c}`, `test/src/scripting/wasm_fixtures/`):**
+  - C/Zig/Rust parity through `SCRIPT_WORLD_RUNNER` + overrides + snapshots, full `yhost_*` API + property get/set/reset + deterministic snapshot restore, live `v1 -> v2` schema migration hot-reload + failed-reload rollback, fuel abort (exact 5000 instructions), oversized load & `memory.grow` cap, `unreachable` trap recovery, capability denial, OOB/stale/forged handles, and `-Dscript-wasm=false` opt-out stub.
+
+### Verification
+- `zig build test-scripting`: passed (`28/28 steps succeeded` across `ReleaseSafe`, `Debug`+`YMEMORY_DEBUG=1`, `NoThreads ReleaseSafe`, `NoThreads Debug`+`YMEMORY_DEBUG=1`, `scripting_test_no_wasm`, and ELF `symbols` check; zero leaks).
+- `zig build test-scripting -Dscript-wasm=false`: passed (`14/14 steps succeeded`).
+- `zig build test-docs`: passed (`38/38 steps succeeded`, `All examples of docs/scripting work.`).
+- Standalone samples: `c_spinner` and `zig_spinner` both built cleanly via `zig build`; `spinner_rust.wasm` (2.3 KB) compiled cleanly via `rustc 1.99.1` + `wasm-ld`.
+- `zig build -Dscript-wasm=false`: passed (`30/30 steps succeeded`); `nm` confirmed `script_wasm_is_available` is exported and **zero WAMR symbols** remain in `libengine.so`.
+- `zig build test -Dui=ywmaa,imgui`: all suites passed (`281/288` on first run before fixing `wasm_fixtures/` exclusion in `build.zig`), then `zig build test-unit -Dui=ywmaa,imgui` passed all 4 shards (`201 + 227 + 162 + 239 = 829 passed, 0 failed, 1 skipped`).
+- `zig build -Dui=none`: passed (`27/27 steps succeeded`).
+- Cross-builds:
+  - Windows (`x86_64-windows-gnu`): passed (`32/32 steps succeeded`).
+  - Web (`wasm32-emscripten` with `emcc` link): passed (`14/14 steps succeeded`); `scriptWasm` bundled in `zig-out/web/app.js`, zero WAMR strings in `zig-out/web/app.wasm`.
+  - Android (`aarch64-linux-android`, ReleaseFast): passed.
+  - Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast): passed.
+
+### Next
+- **Step 4 (`Capability-Based Mod Loader (mod.yproj & .ypak Overlays)`)** fits cleanly in the next session.

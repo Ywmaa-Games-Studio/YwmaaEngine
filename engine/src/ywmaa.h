@@ -23,6 +23,7 @@
 #include "scene/yworld_jobs.h"
 #include "scripting/script_components.h"
 #include "scripting/script_native.h"
+#include "scripting/script_wasm.h"
 #include "scripting/yhost_api.h"
 #include "scripting/yscript_backend.h"
 

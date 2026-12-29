@@ -25,5 +25,5 @@ b8 editor_code_exists(const PROJECT* project);
 
 /** @brief The engine's folder with its headers, which the program is somewhere in, such as in zig-out/bin. */
 b8 editor_engine_find(const char* program, char out_folder[VFS_PATH_MAX]);
-/** @brief Tells the project's build.zig where the engine is, in .ywmaa/engine.txt. An engine that isn't found keeps what is there. */
+/** @brief Tells the project's build.zig and C language servers where the engine is (.ywmaa/engine.txt, .ywmaa/compile_flags.txt, .ywmaa/compile_commands.json). An engine that isn't found keeps what is there. */
 void editor_engine_tell(const PROJECT* project, const char* program);

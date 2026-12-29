@@ -94,7 +94,8 @@ From now on it is always the same: change the code, press **Ctrl+B**, press **F5
 | `project.yproj` | The project: its name, first scene, and game library |
 | `assets/` | Scenes, models, pictures and sounds. In code, `res://` is this folder |
 | `build.zig` | How your code is built |
+| `.clangd`, `.vscode/c_cpp_properties.json` | Tells C language servers (`clangd`, VS Code) to read `.ywmaa/compile_commands.json` and `.ywmaa/compile_flags.txt`, so autocomplete works automatically |
 | `src/my_game.c` | Your code. There can be more files and folders in `src/` |
-| `zig-out/`, `.zig-cache/`, `.ywmaa/` | Made by the programs. Don't put them into source control. `.ywmaa/engine.txt` tells `build.zig` where the engine is on this computer: the editor writes it each time it opens the project |
+| `zig-out/`, `.zig-cache/`, `.ywmaa/` | Made by the programs. Don't put them into source control. The editor writes `.ywmaa/engine.txt` (so `build.zig` finds the engine) and, for C projects, `.ywmaa/compile_flags.txt` and `.ywmaa/compile_commands.json` (for autocomplete) |
 
 Next: [A first component](first-component.md).

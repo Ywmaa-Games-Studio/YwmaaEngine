@@ -56,7 +56,8 @@ static u8 names_are_made(void) {
 }
 
 static void files_clear(const char* folder) {
-    static const char* const files[] = {"build.zig", "project.yproj", ".ywmaa/engine.txt", "src/new_thing.c", "src/new_thing.zig", "src/engine.h", "assets/scenes/main.y_scene"};
+    static const char* const files[] = {"build.zig", "project.yproj", ".clangd", ".vscode/c_cpp_properties.json", "compile_flags.txt", "compile_commands.json",
+                                        ".ywmaa/engine.txt", ".ywmaa/compile_flags.txt", ".ywmaa/compile_commands.json", "src/new_thing.c", "src/new_thing.zig", "src/engine.h", "assets/scenes/main.y_scene"};
     char path[VFS_PATH_MAX];
     for (u32 i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
         snprintf(path, sizeof(path), "%s/%s", folder, files[i]);
@@ -80,11 +81,20 @@ static u8 projects_get_code(void) {
         snprintf(path, sizeof(path), "%s/src/new_thing.%s", folder, language == EDITOR_CODE_C ? "c" : "zig");
         if (language == EDITOR_CODE_C) {
             expect_to_be_true(text_has(path, "new_thing_create(") && !text_has(path, "my_game"));
+            char clangd_path[VFS_PATH_MAX], vscode_path[VFS_PATH_MAX];
+            snprintf(clangd_path, sizeof(clangd_path), "%s/.clangd", folder);
+            snprintf(vscode_path, sizeof(vscode_path), "%s/.vscode/c_cpp_properties.json", folder);
+            expect_to_be_true(text_has(clangd_path, "CompilationDatabase: .ywmaa"));
+            expect_to_be_true(text_has(vscode_path, ".ywmaa/compile_commands.json"));
         } else {
             expect_to_be_true(text_has(path, "exportGame(\"new_thing\"") && !text_has(path, "my_game"));
-            char engine_h[VFS_PATH_MAX];
+            char engine_h[VFS_PATH_MAX], clangd_path[VFS_PATH_MAX], vscode_path[VFS_PATH_MAX];
             snprintf(engine_h, sizeof(engine_h), "%s/src/engine.h", folder);
+            snprintf(clangd_path, sizeof(clangd_path), "%s/.clangd", folder);
+            snprintf(vscode_path, sizeof(vscode_path), "%s/.vscode/c_cpp_properties.json", folder);
             expect_to_be_false(filesystem_exists(engine_h));
+            expect_to_be_false(filesystem_exists(clangd_path));
+            expect_to_be_false(filesystem_exists(vscode_path));
         }
         // Somebody's own files are never written over.
         expect_to_be_false(editor_code_create(&project, (E_EDITOR_CODE)language));
@@ -108,6 +118,21 @@ static u8 engine_is_found(void) {
     expect_to_be_true(project_load(FOLDER "/c", &project));
     editor_engine_tell(&project, FOLDER "/engine/zig-out/bin/ywmaa");
     expect_to_be_true(text_is(FOLDER "/c/.ywmaa/engine.txt", FOLDER "/engine\n"));
+    expect_to_be_true(text_has(FOLDER "/c/.ywmaa/compile_flags.txt", "/engine/src") && text_has(FOLDER "/c/.ywmaa/compile_flags.txt", "/ywmaa_ui/src") &&
+                      text_has(FOLDER "/c/.ywmaa/compile_flags.txt", "/src") && text_has(FOLDER "/c/.ywmaa/compile_flags.txt", "-DYIMPORT"));
+    expect_to_be_true(text_has(FOLDER "/c/.ywmaa/compile_commands.json", "src/new_thing.c") && text_has(FOLDER "/c/.ywmaa/compile_commands.json", "-DYIMPORT"));
+    // Missing .clangd is restored for C projects when no root compile_flags.txt / compile_commands.json exists.
+    expect_to_be_true(filesystem_remove(FOLDER "/c/.clangd"));
+    editor_engine_tell(&project, FOLDER "/engine/zig-out/bin/ywmaa");
+    expect_to_be_true(text_has(FOLDER "/c/.clangd", "CompilationDatabase: .ywmaa"));
+    // A project with its own compile_flags.txt keeps control and doesn't get a generated .clangd.
+    expect_to_be_true(filesystem_remove(FOLDER "/c/.clangd"));
+    expect_to_be_true(filesystem_write_file(FOLDER "/c/compile_flags.txt", "-DYIMPORT\n", 10));
+    editor_engine_tell(&project, FOLDER "/engine/zig-out/bin/ywmaa");
+    expect_to_be_false(filesystem_exists(FOLDER "/c/.clangd"));
+    expect_to_be_true(filesystem_remove(FOLDER "/c/compile_flags.txt"));
+    editor_engine_tell(&project, FOLDER "/engine/zig-out/bin/ywmaa");
+    expect_to_be_true(text_has(FOLDER "/c/.clangd", "CompilationDatabase: .ywmaa"));
     // From an editor somewhere else, what is there stays.
     editor_engine_tell(&project, "/nowhere/bin/ywmaa");
     expect_to_be_true(text_is(FOLDER "/c/.ywmaa/engine.txt", FOLDER "/engine\n"));
@@ -212,6 +237,7 @@ static u8 code_is_in_the_browser(void) {
     expect_string_to_be("new_file.c", editor.asset_browser.rename_text);  // with the ending, which can be changed
     panel_asset_browser_rename_commit(&editor, "enemies.c");
     expect_to_be_true(!filesystem_exists("code://src/new_file.c") && text_has("code://src/enemies.c", "ywmaa.h") && editor_assets_is_selected(&editor, "code://src/enemies.c"));
+    expect_to_be_true(text_has(FOLDER "/c/.ywmaa/compile_commands.json", "src/enemies.c"));
     // Not over another file, and it can't become an asset.
     panel_asset_browser_rename_begin(&editor);
     panel_asset_browser_rename_commit(&editor, "new_thing.c");
@@ -219,6 +245,7 @@ static u8 code_is_in_the_browser(void) {
     expect_to_be_false(editor_can_copy(&editor) || editor_can_duplicate(&editor));
     editor_code_remove(&editor, (const char* const[]){"code://src/enemies.c"}, 1, false);
     expect_to_be_true(!filesystem_exists("code://src/enemies.c") && editor_code_files_refresh(&editor) && darray_length(editor.code_files.files) == 2);
+    expect_to_be_false(text_has(FOLDER "/c/.ywmaa/compile_commands.json", "src/enemies.c"));
 
     // The console's lines are as the compiler wrote them, seen from the project's folder.
     char path[VFS_PATH_MAX];

@@ -119,6 +119,7 @@ b8 editor_code_file_new(EDITOR* editor, const char* folder, E_EDITOR_CODE_FILE k
         if (filesystem_exists(out_path)) continue;
         if (!filesystem_write_file(out_path, kinds[kind].text, strlen(kinds[kind].text))) return problem_tell("The file can't be written there.");
         editor->code_files.is_old = true;
+        editor_engine_tell(&editor->project, editor->play.program);
         return true;
     }
     return false;
@@ -131,6 +132,7 @@ b8 editor_code_rename(EDITOR* editor, const char* from, const char* to) {
     if (filesystem_exists(to) && !strings_equali(from, to)) return problem_tell("There is something with this name already.");
     if (!filesystem_rename(from, to)) return problem_tell("It can't get this name. The console may say why.");
     editor->code_files.is_old = true;
+    editor_engine_tell(&editor->project, editor->play.program);
     panel_asset_browser_moved(editor, from, to);
     editor_assets_select(editor, to);
     return true;
@@ -165,6 +167,7 @@ b8 editor_code_remove(EDITOR* editor, const char* const* paths, u32 count, b8 to
         else ok &= filesystem_file_info(paths[i], &size, &modified) ? filesystem_remove(paths[i]) : folder_remove(paths[i]);
     }
     editor->code_files.is_old = true;
+    editor_engine_tell(&editor->project, editor->play.program);
     editor_assets_select_clear(editor);
     engine_request_redraw();
     return ok ? true : problem_tell("Not all of it could be deleted. The console may say why.");

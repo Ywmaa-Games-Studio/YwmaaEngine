@@ -1,5 +1,4 @@
-#include "core/game_lib.h"
-#include "core/logger.h"
+#include "ywmaa.h"
 
 // Called once, when the game starts.
 static b8 start(GAME* game) {

@@ -63,29 +63,19 @@ static b8 places_are_new(const EDITOR_GAME_LIB* lib) {
 //END Files
 
 //START Loading
-static b8 load(EDITOR* editor, GAME_LIB_LOADED* out) {
-    EDITOR_GAME_LIB* lib = &editor->game_lib;
-    *out = (GAME_LIB_LOADED){0};
-    const char* rest = lib->is_loaded ? " The one that was loaded before stays in use." : "";
-    const i32 place = place_choose(lib);
-    if (place < 0 && editor->new_project.builds_first) {
-        message_set(lib, EDITOR_GAME_LIB_MISSING, lib->can_build ? "The game library '%s' is built for the first time." : "The game library '%s' can't be built: there is no Zig on this computer. Get version 0.17 from ziglang.org.", lib->name);
-        return lib->can_build ? false : problem_tell(lib);
-    }
-    if (place < 0) {
-        message_set(lib, EDITOR_GAME_LIB_MISSING, "The game library '%s' isn't built yet. Its components can't be edited, but they stay in the files. Looked in zig-out/lib, zig-out/bin and bin.%s",
-                    lib->name, rest);
-        return problem_tell(lib);
-    }
-    char problem[384];
-    if (game_lib_load(&editor->project, lib->name, lib->places[place], out, problem, sizeof(problem))) return true;
-    message_set(lib, EDITOR_GAME_LIB_BROKEN, "The game library '%s' can't be used: %s.%s", lib->name, problem, rest);
-    return problem_tell(lib);
-}
-
 b8 editor_game_lib_types_register(EDITOR* editor, SCENE_TREE* tree) {
     const EDITOR_GAME_LIB* lib = &editor->game_lib;
-    return !lib->is_loaded || !lib->loaded.functions.types_register || lib->loaded.functions.types_register(tree->world);
+    return !lib->is_loaded || script_native_module_types_register(lib->script_runtime, lib->module_handle, tree->world);
+}
+
+u32 editor_game_lib_component_count(const EDITOR* editor) {
+    const EDITOR_GAME_LIB* lib = &editor->game_lib;
+    return lib->is_loaded ? script_native_module_component_count(lib->script_runtime, lib->module_handle) : 0U;
+}
+
+const SCRIPT_NATIVE_COMPONENT_INFO* editor_game_lib_component_get(const EDITOR* editor, u32 index) {
+    const EDITOR_GAME_LIB* lib = &editor->game_lib;
+    return lib->is_loaded ? script_native_module_component_get(lib->script_runtime, lib->module_handle, index) : 0;
 }
 //END Loading
 
@@ -216,8 +206,7 @@ static void scene_exchange(EDITOR* editor, void* user) {
         scene_file_unknown_visit(tree, ENTITY_HANDLE_INVALID, unknown_add, &unknowns);
         // Everything with functions of the old library goes while they are there.
         editor_preview_close(editor);
-        b8 ok = true;
-        for (u32 i = tree->engine_component_count + 1; i <= yworld_component_count(world); ++i) ok &= yworld_component_detach(world, (COMPONENT_ID)i);
+        b8 ok = script_native_world_detach_components(world, tree->engine_component_count);
         ok = ok && editor_game_lib_types_register(editor, tree);
         if (!ok || unknowns_are_known(&unknowns)) {
             // Some types can't change where they are, and what was unknown has to be read again.
@@ -248,31 +237,52 @@ static void scene_exchange(EDITOR* editor, void* user) {
     }
 }
 
-// In the scenes that are open. `loaded` can be empty: then the types only stay as data.
-static void exchange(EDITOR* editor, const GAME_LIB_LOADED* loaded) {
+// Called by script_native AFTER the replacement GAME_LIB is installed (or NULL on close)
+// and BEFORE old_lib->unload() / game_lib_unload() runs.
+static void editor_native_exchange(void* user_data, const GAME_LIB* new_lib, const GAME_LIB* old_lib) {
+    (void)old_lib;
+    EDITOR* editor = user_data;
     EDITOR_GAME_LIB* lib = &editor->game_lib;
-    GAME_LIB_LOADED old = lib->loaded;
-    const b8 had_library = lib->is_loaded;
-    lib->loaded = *loaded;
-    lib->is_loaded = loaded->library.internal_data != 0;
+    lib->is_loaded = (new_lib != 0);
     editor_scene_tabs_each(editor, scene_exchange, 0);
     panel_help_project_changed(&editor->help);
-    if (had_library && old.functions.unload) old.functions.unload();
-    game_lib_unload(&old);
     engine_request_redraw();
 }
 
 b8 editor_game_lib_reload(EDITOR* editor) {
     EDITOR_GAME_LIB* lib = &editor->game_lib;
-    if (editor->is_embedded || !lib->place_count) return false;
+    if (editor->is_embedded || !lib->place_count || !lib->script_runtime) return false;
     lib->has_changed = false;
-    GAME_LIB_LOADED loaded;
-    if (!load(editor, &loaded)) return false;
+    const char* rest = lib->is_loaded ? " The one that was loaded before stays in use." : "";
+    const i32 place = place_choose(lib);
+    if (place < 0 && editor->new_project.builds_first) {
+        message_set(lib, EDITOR_GAME_LIB_MISSING, lib->can_build ? "The game library '%s' is built for the first time." : "The game library '%s' can't be built: there is no Zig on this computer. Get version 0.17 from ziglang.org.", lib->name);
+        return lib->can_build ? false : problem_tell(lib);
+    }
+    if (place < 0) {
+        message_set(lib, EDITOR_GAME_LIB_MISSING, "The game library '%s' isn't built yet. Its components can't be edited, but they stay in the files. Looked in zig-out/lib, zig-out/bin and bin.%s",
+                    lib->name, rest);
+        return problem_tell(lib);
+    }
+
     const b8 is_again = lib->is_loaded;
-    exchange(editor, &loaded);
-    u32 count = 0;
-    const SCENE_TREE* tree = editor->edit.tree;
-    for (u32 i = tree ? tree->engine_component_count + 1 : 1; tree && i <= yworld_component_count(tree->world); ++i) count += !yworld_component_is_detached(tree->world, (COMPONENT_ID)i);
+    char problem[384] = {0};
+    E_YSCRIPT_STATUS st = YSCRIPT_OK;
+    if (!yscript_module_handle_is_valid(lib->module_handle)) {
+        st = script_native_module_load_library(lib->script_runtime, lib->native_backend, &editor->project, lib->name, lib->places[place], &lib->module_handle, problem, sizeof(problem));
+        if (st == YSCRIPT_OK) {
+            editor_native_exchange(editor, script_native_module_game_lib(lib->script_runtime, lib->module_handle), 0);
+        }
+    } else {
+        st = script_native_module_reload_library(lib->script_runtime, lib->module_handle, &editor->project, lib->name, lib->places[place], problem, sizeof(problem));
+    }
+    if (st != YSCRIPT_OK) {
+        if (!problem[0]) snprintf(problem, sizeof(problem), "%s", yscript_status_name(st));
+        message_set(lib, EDITOR_GAME_LIB_BROKEN, "The game library '%s' can't be used: %s.%s", lib->name, problem, rest);
+        return problem_tell(lib);
+    }
+
+    const u32 count = editor_game_lib_component_count(editor);
     message_set(lib, EDITOR_GAME_LIB_LOADED, is_again ? "Loaded again" : "Loaded");
     PRINT_INFO("The game library '%s' was loaded%s.", lib->name, is_again ? " again" : "");
     if (is_again) {
@@ -360,6 +370,14 @@ void editor_game_lib_open(EDITOR* editor) {
         problem_tell(lib);
         return;
     }
+    lib->script_runtime = yscript_runtime_create(0);
+    if (lib->script_runtime) {
+        const SCRIPT_NATIVE_CONFIG cfg = {.on_exchange = editor_native_exchange, .exchange_user_data = editor};
+        if (script_native_backend_register(lib->script_runtime, &cfg, &lib->native_backend) != YSCRIPT_OK) {
+            yscript_runtime_destroy(lib->script_runtime);
+            lib->script_runtime = 0;
+        }
+    }
     game_lib_copies_clean(&editor->project, lib->name);
     places_find(editor);
     editor_game_lib_reload(editor);
@@ -368,9 +386,13 @@ void editor_game_lib_open(EDITOR* editor) {
 void editor_game_lib_close(EDITOR* editor) {
     EDITOR_GAME_LIB* lib = &editor->game_lib;
     platform_process_stop(lib->process);
-    if (lib->is_loaded) {
-        const GAME_LIB_LOADED none = {0};
-        exchange(editor, &none);
+    if (lib->script_runtime) {
+        if (yscript_module_handle_is_valid(lib->module_handle)) {
+            (void)yscript_module_unload(lib->script_runtime, lib->module_handle);
+            lib->module_handle = YSCRIPT_MODULE_HANDLE_INVALID;
+        }
+        yscript_runtime_destroy(lib->script_runtime);
+        lib->script_runtime = 0;
     }
     for (u32 i = 0; i < lib->place_count; ++i) file_watch_remove(lib->watches[i]);
     *lib = (EDITOR_GAME_LIB){0};

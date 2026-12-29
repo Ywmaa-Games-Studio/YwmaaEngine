@@ -760,3 +760,13 @@ E_YSCRIPT_STATUS yscript_instance_snapshot_restore(YSCRIPT_RUNTIME* runtime, YSC
     return backend->vtable.snapshot_restore(backend->vtable.user_data, mod->impl, inst->impl, buf, size);
 }
 
+void* yscript_module_impl_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_MODULE_HANDLE module) {
+    const YSCRIPT_MODULE_SLOT* mod = module_slot_get_const(runtime, module);
+    return mod ? mod->impl : 0;
+}
+
+void* yscript_instance_impl_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance) {
+    const YSCRIPT_INSTANCE_SLOT* inst = instance_slot_get_const(runtime, instance);
+    return inst ? inst->impl : 0;
+}
+

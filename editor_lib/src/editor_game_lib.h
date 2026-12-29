@@ -7,6 +7,8 @@
 #include <core/game_lib.h>
 #include <io/file_watch.h>
 #include <io/vfs.h>
+#include <scripting/script_native.h>
+#include <scripting/yscript_backend.h>
 
 struct EDITOR;
 struct SCENE_TREE;
@@ -24,7 +26,9 @@ typedef struct EDITOR_GAME_LIB {
     char message[640];
 
     b8 is_loaded;
-    GAME_LIB_LOADED loaded;
+    YSCRIPT_RUNTIME* script_runtime;
+    YSCRIPT_BACKEND_ID native_backend;
+    YSCRIPT_MODULE_HANDLE module_handle;
 
     // Where it can be.
     char places[GAME_LIB_PLACES][VFS_PATH_MAX];
@@ -49,6 +53,10 @@ void editor_game_lib_close(struct EDITOR* editor);
 b8 editor_game_lib_reload(struct EDITOR* editor);
 /** @brief In a new world. */
 b8 editor_game_lib_types_register(struct EDITOR* editor, struct SCENE_TREE* tree);
+/** @brief Number of reflected custom components discovered from the loaded game library. */
+u32 editor_game_lib_component_count(const struct EDITOR* editor);
+/** @brief Discovered reflected custom component metadata (valid until next reload/close). */
+const SCRIPT_NATIVE_COMPONENT_INFO* editor_game_lib_component_get(const struct EDITOR* editor, u32 index);
 
 /** @brief Runs `zig build` in the project's folder. */
 void editor_game_lib_build(struct EDITOR* editor);

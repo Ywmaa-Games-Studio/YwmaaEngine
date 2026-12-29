@@ -5,9 +5,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // The engine's headers, for @import("engine").
+    // Translate the engine's umbrella header for @import("engine").
     const headers = b.addTranslateC(.{
-        .root_source_file = b.path("src/engine.h"),
+        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ engine, "engine/src/ywmaa.h" }) },
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -16,6 +16,16 @@ pub fn build(b: *std.Build) void {
         headers.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ engine, folder }) });
     }
     headers.defineCMacro("YIMPORT", "1");
+    const engine_mod = headers.createModule();
+
+    // First-party Zig SDK module for @import("ywmaa").
+    const ywmaa_mod = b.createModule(.{
+        .root_source_file = .{ .cwd_relative = b.pathJoin(&.{ engine, "sdk/zig/ywmaa.zig" }) },
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    ywmaa_mod.addImport("engine", engine_mod);
 
     const library = b.addLibrary(.{
         .name = "my_game",
@@ -27,7 +37,8 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    library.root_module.addImport("engine", headers.createModule());
+    library.root_module.addImport("engine", engine_mod);
+    library.root_module.addImport("ywmaa", ywmaa_mod);
 
     // The engine's functions are in the program that loads this library. Windows wants to know which one.
     library.linker_allow_shlib_undefined = true;

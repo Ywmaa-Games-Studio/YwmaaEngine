@@ -9,9 +9,7 @@ On this page you make your own. `SPINNER` turns an entity around. You need the p
 Replace everything in `src/my_game.c` with this:
 
 ```c file=src/my_game.c
-#include "core/game_lib.h"
-#include "math/ymath.h"
-#include "scene/scene_tree.h"
+#include "ywmaa.h"
 
 // What each spinner has.
 typedef struct SPINNER {
@@ -38,16 +36,12 @@ static void update(GAME* game) {
     // All entities that have a SPINNER and a Transform.
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {spinner, tree->transform}});
     while (yquery_next(&query)) {
-        // They come in groups. Number i of each list belongs to the same entity.
         const SPINNER* spinners = yquery_column(&query, spinner);
-        TRANSFORM_COMP* transforms = yquery_column(&query, tree->transform);
+        // Auto-marks tree->dirty for every entity in this chunk.
+        TRANSFORM_COMP* transforms = yquery_transforms_mut(&query, tree);
         for (u32 i = 0; i < query.count; ++i) {
-            const f32 angle = deg_to_rad(spinners[i].speed * game->delta_time);
-            const Quaternion turn = Quaternion_from_axis_angle(Vector3_up(), angle, true);
-            transforms[i].rotation = Quaternion_multiply(turn, transforms[i].rotation);
+            ytransform_rotate_y(&transforms[i], spinners[i].speed * game->delta_time);
         }
-        // Without this, the engine doesn't know that they moved.
-        yquery_tag_add(&query, tree->dirty);
     }
 }
 
@@ -72,12 +66,15 @@ Press the **?** next to SPINNER in the Inspector. The Help pane shows a page abo
 
 ## How it works
 
+- **`ywmaa.h`** is a single umbrella header for common gameplay APIs (ECS, reflection, math, input, physics, audio, animation, scripting helpers) and inline auto-dirty transform helpers. You can still include individual headers directly if you prefer.
 - **The struct** is plain data. It can't have pointers that the scene's file should keep.
 - **`YPROPERTY_STRUCT`** lists the fields that the editor and files should know. A field that isn't in the list is only for your code. There is a line for every kind of value, such as `YPROPERTY_BOOL`, `YPROPERTY_VEC3` and `YPROPERTY_COLOR`: see [Properties](reference/properties.md).
 - **`YPROP_ALL`** means that the field is saved, shown in the Inspector and sent to other players.
 - **`YPROP_ALL | YPROP_WAY`**, for a `YPROPERTY_VEC3`, gives the field a handle in the Viewport that can be dragged: how far something goes from where the entity is. With `YPROP_POINT` it is a place, counted from the entity.
 - **`.min` and `.max`** are the limits in the Inspector.
 - **`.tooltip` and `.description`** are what people read in the editor. With `YHELP` around them they can be left out of a small game: add `"-DYHELP_TEXTS_OFF"` to the flags in `build.zig`.
+- **`yquery_transforms_mut`** returns the mutable `Transform` column and marks `tree->dirty` for the chunk automatically, so you don't forget to notify the scene tree. For single entities, `yentity_move`, `yentity_rotate_y`, `yentity_position_set`, and `yentity_scale_set` do the same.
+- **`ytransform_rotate_y`** turns a `Transform` around the Y axis in degrees.
 - **`COMPONENT_ID`** is the component's number. The engine's components have theirs in `game->tree`, such as `game->tree->transform`.
 - **`delta_time`** is how many seconds the last frame took. With it, the box turns equally fast on every computer.
 
@@ -93,6 +90,6 @@ Your scenes keep their values when you build again.
 ## Try this
 
 - Add a second box with another speed. One loop turns both.
-- Add a field `Vector3 axis` with `YPROPERTY_VEC3`, and turn around it instead of `Vector3_up()`.
+- Add a field `Vector3 axis` with `YPROPERTY_VEC3`, and turn around it with `ytransform_rotate_axis` instead of `ytransform_rotate_y`.
 
 Next: [Start, update and stop](start-update-stop.md).

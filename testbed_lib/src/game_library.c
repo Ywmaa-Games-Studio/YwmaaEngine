@@ -77,8 +77,23 @@ static void fixed_update(GAME* game) {
     if (player_is_there(&player)) player_step(&player, game);
 }
 
+static void state_reset(void) {
+    player = (PLAYER){0};
+    view = (Camera){0};
+    camera_entity = ENTITY_HANDLE_INVALID;
+}
+
+static void stop(GAME* game) {
+    (void)game;
+    state_reset();
+}
+
+static void unload(void) {
+    state_reset();
+}
+
 GAME_LIB_EXPORT b8 testbed_lib_create(GAME_LIB* out_library) {
-    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = game_library_types_register, .start = start, .update = update, .fixed_update = fixed_update};
+    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = game_library_types_register, .unload = unload, .start = start, .update = update, .stop = stop, .fixed_update = fixed_update};
     return true;
 }
 //END As the project's game

@@ -2634,6 +2634,7 @@ fn addScriptingProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
         "engine/src/scripting/yscript_backend.c",
         "engine/src/scripting/yhost_api.c",
         "engine/src/scripting/script_components.c",
+        "engine/src/scripting/script_native.c",
         "engine/src/input/input_action.c",
     }) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });

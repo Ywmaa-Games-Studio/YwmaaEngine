@@ -45,8 +45,7 @@ Press **F5**. A window opens and shows the box. That is your game. Close the win
 Open the pane **Asset Browser**. At its left are two folders: **Assets** with scenes, models and pictures, and **Code** with your code. Click **Code**, open `src`, and double-click `my_game.c`. It opens in your text editor:
 
 ```c file=src/my_game.c
-#include "core/game_lib.h"
-#include "core/logger.h"
+#include "ywmaa.h"
 
 // Called once, when the game starts.
 static b8 start(GAME* game) {

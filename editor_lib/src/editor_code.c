@@ -30,9 +30,6 @@ static const char c_game[] = {
 static const char zig_build[] = {
 #embed "../templates/zig/build.zig"
     , 0};
-static const char zig_engine[] = {
-#embed "../templates/zig/src/engine.h"
-    , 0};
 static const char zig_game[] = {
 #embed "../templates/zig/src/my_game.zig"
     , 0};
@@ -42,7 +39,6 @@ static const TEMPLATE templates[] = {
     {EDITOR_CODE_C, "build.zig", c_build},
     {EDITOR_CODE_C, "src/my_game.c", c_game},
     {EDITOR_CODE_ZIG, "build.zig", zig_build},
-    {EDITOR_CODE_ZIG, "src/engine.h", zig_engine},
     {EDITOR_CODE_ZIG, "src/my_game.zig", zig_game},
 };
 //END The files

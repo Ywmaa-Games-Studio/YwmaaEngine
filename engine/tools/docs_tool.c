@@ -797,7 +797,6 @@ static EXAMPLE* examples_find(DOC* docs) {
 static void templates_check(EXAMPLE* examples) {
     static const struct { const char* page; const char* file; const char* path; } templates[] = {
         {"first-steps", "src/my_game.c", "editor_lib/templates/c/src/my_game.c"},
-        {"zig", "src/engine.h", "editor_lib/templates/zig/src/engine.h"},
     };
     for (u32 i = 0; i < sizeof(templates) / sizeof(templates[0]); ++i) {
         char* wanted = file_read(templates[i].path);

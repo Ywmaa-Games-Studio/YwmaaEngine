@@ -78,7 +78,14 @@ static u8 projects_get_code(void) {
         expect_string_to_be("new_thing", project.game_lib);
         expect_to_be_true(project_load(folder, &loaded) && strcmp(loaded.game_lib, "new_thing") == 0);
         snprintf(path, sizeof(path), "%s/src/new_thing.%s", folder, language == EDITOR_CODE_C ? "c" : "zig");
-        expect_to_be_true(text_has(path, "new_thing_create(") && !text_has(path, "my_game"));
+        if (language == EDITOR_CODE_C) {
+            expect_to_be_true(text_has(path, "new_thing_create(") && !text_has(path, "my_game"));
+        } else {
+            expect_to_be_true(text_has(path, "exportGame(\"new_thing\"") && !text_has(path, "my_game"));
+            char engine_h[VFS_PATH_MAX];
+            snprintf(engine_h, sizeof(engine_h), "%s/src/engine.h", folder);
+            expect_to_be_false(filesystem_exists(engine_h));
+        }
         // Somebody's own files are never written over.
         expect_to_be_false(editor_code_create(&project, (E_EDITOR_CODE)language));
         expect_to_be_true(filesystem_write_file(path, "mine", 4));
@@ -204,7 +211,7 @@ static u8 code_is_in_the_browser(void) {
     expect_string_to_be("code://src/new_file.c", editor.asset_browser.rename_path);
     expect_string_to_be("new_file.c", editor.asset_browser.rename_text);  // with the ending, which can be changed
     panel_asset_browser_rename_commit(&editor, "enemies.c");
-    expect_to_be_true(!filesystem_exists("code://src/new_file.c") && text_has("code://src/enemies.c", "game_lib.h") && editor_assets_is_selected(&editor, "code://src/enemies.c"));
+    expect_to_be_true(!filesystem_exists("code://src/new_file.c") && text_has("code://src/enemies.c", "ywmaa.h") && editor_assets_is_selected(&editor, "code://src/enemies.c"));
     // Not over another file, and it can't become an asset.
     panel_asset_browser_rename_begin(&editor);
     panel_asset_browser_rename_commit(&editor, "new_thing.c");

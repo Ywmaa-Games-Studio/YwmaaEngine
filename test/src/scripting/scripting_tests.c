@@ -12,8 +12,10 @@
 #include <scene/scene_tree.h>
 #include <scene/yworld.h>
 #include <scripting/script_components.h>
+#include <scripting/script_native.h>
 #include <scripting/yhost_api.h>
 #include <scripting/yscript_backend.h>
+#include <ywmaa.h>
 
 #include <string.h>
 
@@ -845,10 +847,358 @@ static u8 test_capabilities_and_stale_handles(void) {
     return true;
 }
 
+// ---- Step 2: script_native backend & ywmaa.h umbrella helper tests ----
+
+typedef struct NATIVE_TEST_COMP {
+    f32 power;
+} NATIVE_TEST_COMP;
+
+YPROPERTY_STRUCT(NATIVE_TEST_COMP, ((NATIVE_TEST_COMP){.power = 5.0f}),
+    YPROPERTY_F32(NATIVE_TEST_COMP, power, YPROP_ALL, .tooltip = YHELP("Test power")));
+
+typedef struct NATIVE_EXTRA_COMP {
+    i32 level;
+} NATIVE_EXTRA_COMP;
+
+YPROPERTY_STRUCT(NATIVE_EXTRA_COMP, ((NATIVE_EXTRA_COMP){.level = 1}),
+    YPROPERTY_I32(NATIVE_EXTRA_COMP, level, YPROP_ALL));
+
+static struct {
+    u32 seq;
+    u32 exchange_count;
+    u32 last_exchange_seq;
+    b8 last_exchange_had_new;
+    u32 v1_unload_seq;
+    u32 v2_unload_seq;
+    u32 start_calls;
+    u32 update_calls;
+    u32 fixed_calls;
+    u32 stop_calls;
+} g_native_trace;
+
+static b8 native_v1_types_register(YWORLD* world) {
+    return yworld_component_register(world, &COMPONENT_DESC_OF(NATIVE_TEST_COMP,
+        .description = YHELP("V1 test component"),
+        .properties = YSTRUCT_OF(NATIVE_TEST_COMP))) != COMPONENT_ID_INVALID;
+}
+
+static b8 native_v2_types_register(YWORLD* world) {
+    return yworld_component_register(world, &COMPONENT_DESC_OF(NATIVE_TEST_COMP,
+               .description = YHELP("V2 test component"),
+               .properties = YSTRUCT_OF(NATIVE_TEST_COMP))) != COMPONENT_ID_INVALID &&
+           yworld_component_register(world, &COMPONENT_DESC_OF(NATIVE_EXTRA_COMP,
+               .description = YHELP("V2 extra component"),
+               .properties = YSTRUCT_OF(NATIVE_EXTRA_COMP))) != COMPONENT_ID_INVALID;
+}
+
+static void native_v1_unload(void) { g_native_trace.v1_unload_seq = ++g_native_trace.seq; }
+static void native_v2_unload(void) { g_native_trace.v2_unload_seq = ++g_native_trace.seq; }
+static b8 native_game_start(GAME* game) { (void)game; ++g_native_trace.start_calls; return true; }
+static void native_game_update(GAME* game) { (void)game; ++g_native_trace.update_calls; }
+static void native_game_fixed(GAME* game) { (void)game; ++g_native_trace.fixed_calls; }
+static void native_game_stop(GAME* game) { (void)game; ++g_native_trace.stop_calls; }
+
+static void native_on_exchange(void* user_data, const GAME_LIB* new_lib, const GAME_LIB* old_lib) {
+    (void)user_data;
+    (void)old_lib;
+    ++g_native_trace.exchange_count;
+    g_native_trace.last_exchange_seq = ++g_native_trace.seq;
+    g_native_trace.last_exchange_had_new = (new_lib != 0);
+}
+
+static u8 test_native_game_lib_backend(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+    memset(&g_native_trace, 0, sizeof(g_native_trace));
+
+    SCENE_TREE* tree = scene_tree_create(0);
+    YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
+    YSCRIPT_BACKEND_ID bid = YSCRIPT_BACKEND_ID_INVALID;
+
+    const SCRIPT_NATIVE_CONFIG cfg = {.on_exchange = native_on_exchange};
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_backend_register(rt, &cfg, &bid));
+    expect_to_be_true(bid != YSCRIPT_BACKEND_ID_INVALID);
+    expect_should_be((long long)bid, (long long)yscript_backend_find(rt, YSCRIPT_BACKEND_NATIVE_NAME));
+    expect_should_be((long long)YSCRIPT_ERR_INVALID_ARG, (long long)script_native_backend_register(rt, &cfg, 0));
+
+    // API version mismatch rejected.
+    GAME_LIB bad_lib = {.api_version = GAME_LIB_API_VERSION + 99U, .types_register = native_v1_types_register};
+    char problem[256] = {0};
+    YSCRIPT_MODULE_HANDLE mod = YSCRIPT_MODULE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_ERR_API_VERSION_MISMATCH, (long long)script_native_module_load_static(rt, bid, "bad_game", &bad_lib, &mod, problem, sizeof(problem)));
+    expect_to_be_false(yscript_module_is_valid(rt, mod));
+    expect_to_be_true(problem[0] != '\0');
+
+    // Load valid v1 GAME_LIB.
+    GAME_LIB v1_lib = {
+        .api_version = GAME_LIB_API_VERSION,
+        .types_register = native_v1_types_register,
+        .unload = native_v1_unload,
+        .start = native_game_start,
+        .update = native_game_update,
+        .fixed_update = native_game_fixed,
+        .stop = native_game_stop,
+    };
+    problem[0] = '\0';
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_module_load_static(rt, bid, "sample_game", &v1_lib, &mod, problem, sizeof(problem)));
+    expect_to_be_true(yscript_module_is_valid(rt, mod));
+    expect_should_be(1LL, (long long)script_native_module_component_count(rt, mod));
+    const SCRIPT_NATIVE_COMPONENT_INFO* info0 = script_native_module_component_get(rt, mod, 0);
+    expect_to_be_true(info0 != 0);
+    expect_to_be_true(strcmp(info0->name, "NATIVE_TEST_COMP") == 0);
+    expect_to_be_true(strcmp(info0->description, "V1 test component") == 0);
+    expect_to_be_true(info0->properties != 0 && info0->properties->property_count == 1U);
+    expect_to_be_true(script_native_module_game_lib(rt, mod) != 0);
+
+    // Register types in world and verify detach helper.
+    expect_to_be_true(script_native_module_types_register(rt, mod, tree->world));
+    const COMPONENT_ID cid = yworld_component_find(tree->world, yname_hash("NATIVE_TEST_COMP"));
+    expect_to_be_true(cid != COMPONENT_ID_INVALID && !yworld_component_is_detached(tree->world, cid));
+
+    // Direct tick dispatch via bound GAME*.
+    GAME fake_game = {.tree = tree};
+    YSCRIPT_INSTANCE_HANDLE inst = YSCRIPT_INSTANCE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_create(rt, mod, ENTITY_HANDLE_INVALID, &inst));
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_game_instance_bind(rt, inst, &fake_game));
+    YSCRIPT_CALL_ARGS args = {.delta_time = 0.016f, .time = 1.0, .tick = 5};
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_call(rt, inst, YSCRIPT_LIFECYCLE_ON_CREATE, &args));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_call(rt, inst, YSCRIPT_LIFECYCLE_ON_UPDATE, &args));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_call(rt, inst, YSCRIPT_LIFECYCLE_ON_FIXED_UPDATE, &args));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_call(rt, inst, YSCRIPT_LIFECYCLE_ON_DESTROY, &args));
+    expect_should_be(1LL, (long long)g_native_trace.start_calls);
+    expect_should_be(1LL, (long long)g_native_trace.update_calls);
+    expect_should_be(1LL, (long long)g_native_trace.fixed_calls);
+    expect_should_be(1LL, (long long)g_native_trace.stop_calls);
+    expect_float_to_be(0.016f, fake_game.delta_time);
+    expect_should_be(5LL, (long long)fake_game.step);
+
+    // Failed reload leaves v1 untouched.
+    expect_should_be((long long)YSCRIPT_ERR_API_VERSION_MISMATCH, (long long)script_native_module_reload_static(rt, mod, "sample_game", &bad_lib, problem, sizeof(problem)));
+    expect_should_be(0LL, (long long)g_native_trace.exchange_count);
+    expect_should_be(0LL, (long long)g_native_trace.v1_unload_seq);
+    expect_should_be(1LL, (long long)script_native_module_component_count(rt, mod));
+
+    // Reload to v2: on_exchange MUST fire strictly before v1.unload().
+    GAME_LIB v2_lib = {
+        .api_version = GAME_LIB_API_VERSION,
+        .types_register = native_v2_types_register,
+        .unload = native_v2_unload,
+    };
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_module_reload_static(rt, mod, "sample_game", &v2_lib, problem, sizeof(problem)));
+    expect_should_be(1LL, (long long)g_native_trace.exchange_count);
+    expect_to_be_true(g_native_trace.last_exchange_had_new);
+    expect_to_be_true(g_native_trace.last_exchange_seq > 0 && g_native_trace.v1_unload_seq > g_native_trace.last_exchange_seq);
+    expect_should_be(2LL, (long long)script_native_module_component_count(rt, mod));
+
+    expect_to_be_true(script_native_world_detach_components(tree->world, tree->engine_component_count));
+    expect_to_be_true(yworld_component_is_detached(tree->world, cid));
+
+    // Unload module: on_exchange(NULL) MUST fire strictly before v2.unload().
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_module_unload(rt, mod));
+    expect_should_be(2LL, (long long)g_native_trace.exchange_count);
+    expect_to_be_false(g_native_trace.last_exchange_had_new);
+    expect_to_be_true(g_native_trace.v2_unload_seq > g_native_trace.last_exchange_seq);
+    expect_to_be_false(yscript_instance_is_valid(rt, inst));
+
+    yscript_runtime_destroy(rt);
+    scene_tree_destroy(tree);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_native_game_lib_backend"));
+    return true;
+}
+
+static u32 g_beh_created;
+static u32 g_beh_events;
+static u32 g_beh_destroyed;
+static f32 g_beh_last_vel;
+
+static void beh_v1_create(YSCRIPT_WORLD_HANDLE world, ENTITY_HANDLE entity, void* state) {
+    (void)world;
+    (void)entity;
+    (void)state;
+    ++g_beh_created;
+}
+
+static void beh_v1_update(YSCRIPT_WORLD_HANDLE world, ENTITY_HANDLE entity, void* state, f32 dt) {
+    MOCK_PROPS_V1* p = state;
+    (void)yhost_translate(world, entity, (Vector3){{{p->speed * dt, 0.0f, 0.0f}}});
+}
+
+static void beh_v1_event(YSCRIPT_WORLD_HANDLE world, ENTITY_HANDLE entity, void* state, const YSCRIPT_EVENT* ev) {
+    (void)world;
+    (void)entity;
+    (void)state;
+    if (ev && ev->name == yname_hash("ping")) ++g_beh_events;
+}
+
+static void beh_v1_destroy(YSCRIPT_WORLD_HANDLE world, ENTITY_HANDLE entity, void* state) {
+    (void)world;
+    (void)entity;
+    (void)state;
+    ++g_beh_destroyed;
+}
+
+static void beh_v2_update(YSCRIPT_WORLD_HANDLE world, ENTITY_HANDLE entity, void* state, f32 dt) {
+    MOCK_PROPS_V2* p = state;
+    g_beh_last_vel = p->velocity;
+    (void)yhost_translate(world, entity, (Vector3){{{p->velocity * dt, 0.0f, 0.0f}}});
+}
+
+static u8 test_native_behavior_and_reload(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+    g_beh_created = g_beh_events = g_beh_destroyed = 0;
+    g_beh_last_vel = 0.0f;
+
+    SCENE_TREE* tree = scene_tree_create(0);
+    YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
+    COMPONENT_ID script_id = script_components_register(tree->world);
+    YSCRIPT_BACKEND_ID bid = YSCRIPT_BACKEND_ID_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_backend_register(rt, 0, &bid));
+    YSCRIPT_WORLD_HANDLE host = yhost_world_register(rt, &(YHOST_WORLD_BINDING){.tree = tree});
+
+    const YNATIVE_SCRIPT_DESC v1_desc = {
+        .name = "mover_beh",
+        .properties = YSTRUCT_OF(MOCK_PROPS_V1),
+        .on_create = beh_v1_create,
+        .on_update = beh_v1_update,
+        .on_event = beh_v1_event,
+        .on_destroy = beh_v1_destroy,
+    };
+    YSCRIPT_MODULE_HANDLE mod = YSCRIPT_MODULE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_behavior_load(rt, bid, &v1_desc, &mod));
+
+    ENTITY_HANDLE ent = yhost_entity_spawn(host, yname_create("Runner"));
+    SCRIPT_COMP sc = SCRIPT_COMP_DEFAULT;
+    sc.module_handle = mod;
+    const f32 custom_speed = 20.0f;
+    const i32 custom_count = 7;
+    expect_to_be_true(script_override_set(&sc, yname_hash("speed"), YPROPERTY_TYPE_F32, &custom_speed, sizeof(custom_speed)));
+    expect_to_be_true(script_override_set(&sc, yname_hash("count"), YPROPERTY_TYPE_I32, &custom_count, sizeof(custom_count)));
+    expect_to_be_true(yworld_add(tree->world, ent, script_id, &sc));
+
+    SCRIPT_WORLD_RUNNER* runner = script_world_runner_create(rt, host, tree->world, script_id);
+    YSCRIPT_EVENT ev = {.name = yname_create("ping")};
+    expect_to_be_true(yhost_event_emit(host, &ev));
+    script_world_runner_update(runner, 0.5f, 0.5, 1);
+
+    expect_should_be(1LL, (long long)g_beh_created);
+    expect_should_be(1LL, (long long)g_beh_events);
+    Vector3 pos = {0};
+    expect_to_be_true(yhost_position_get(host, ent, &pos));
+    expect_float_to_be(10.0f, pos.x);
+    expect_to_be_true(yworld_has(tree->world, ent, tree->dirty));
+
+    SCRIPT_COMP* live_sc = yworld_get(tree->world, ent, script_id);
+    const YSCRIPT_INSTANCE_HANDLE inst = live_sc->instance_handle;
+
+    // Snapshot save / restore.
+    u8 snap[sizeof(MOCK_PROPS_V1)] = {0};
+    u64 snap_size = 0;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_snapshot_save(rt, inst, snap, sizeof(snap), &snap_size));
+    expect_should_be((long long)sizeof(MOCK_PROPS_V1), (long long)snap_size);
+    const f32 changed_speed = 99.0f;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_set(rt, inst, yname_hash("speed"), &changed_speed, sizeof(changed_speed)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_snapshot_restore(rt, inst, snap, snap_size));
+    f32 restored_speed = 0.0f;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, inst, yname_hash("speed"), &restored_speed, sizeof(restored_speed)));
+    expect_float_to_be(20.0f, restored_speed);
+
+    // Hot-reload v1 -> v2 (different struct size + .old_name rename + i32->f32 + added default).
+    const YNATIVE_SCRIPT_DESC v2_desc = {
+        .name = "mover_beh",
+        .properties = YSTRUCT_OF(MOCK_PROPS_V2),
+        .on_update = beh_v2_update,
+        .on_destroy = beh_v1_destroy,
+    };
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_native_behavior_reload(rt, mod, &v2_desc));
+    expect_to_be_true(yscript_instance_is_valid(rt, inst));
+
+    f32 vel = 0.0f, count_f = 0.0f, bonus = 0.0f;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, inst, yname_hash("velocity"), &vel, sizeof(vel)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, inst, yname_hash("count"), &count_f, sizeof(count_f)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, inst, yname_hash("bonus"), &bonus, sizeof(bonus)));
+    expect_float_to_be(20.0f, vel);
+    expect_float_to_be(7.0f, count_f);
+    expect_float_to_be(42.5f, bonus);
+
+    script_world_runner_update(runner, 0.25f, 0.75, 2);
+    expect_float_to_be(20.0f, g_beh_last_vel);
+    expect_to_be_true(yhost_position_get(host, ent, &pos));
+    expect_float_to_be(15.0f, pos.x);
+
+    script_world_runner_destroy(runner);
+    expect_should_be(1LL, (long long)g_beh_destroyed);
+    yscript_runtime_destroy(rt);
+    scene_tree_destroy(tree);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_native_behavior_and_reload"));
+    return true;
+}
+
+static u8 test_c_umbrella_auto_dirty_helpers(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+    SCENE_TREE* tree = scene_tree_create(0);
+    COMPONENT_ID comp_id = yworld_component_register(tree->world, &COMPONENT_DESC_OF(NATIVE_TEST_COMP, .properties = YSTRUCT_OF(NATIVE_TEST_COMP)));
+
+    TRANSFORM_COMP tr = TRANSFORM_COMP_DEFAULT;
+    NAME_COMP nm = {.name = yname_create("Box")};
+    NATIVE_TEST_COMP extra = {.power = 3.0f};
+    ENTITY_HANDLE ent = yworld_spawn(tree->world, (COMPONENT_VALUE[]){
+        {tree->transform, &tr},
+        {tree->name, &nm},
+        {comp_id, &extra},
+    }, 3);
+
+    expect_to_be_true(entity_handle_equals(ent, yentity_find(tree, ENTITY_HANDLE_INVALID, "Box")));
+    expect_to_be_true(entity_handle_equals(ent, yentity_find(tree, ent, "Box")));
+
+    scene_tree_update(tree);
+    expect_to_be_false(yworld_has(tree->world, ent, tree->dirty));
+
+    expect_to_be_true(yentity_position_set(tree, ent, (Vector3){{{2.0f, 0.0f, 0.0f}}}));
+    expect_to_be_true(yworld_has(tree->world, ent, tree->dirty));
+    scene_tree_update(tree);
+    expect_float_to_be(2.0f, yentity_position_get(tree, ent).x);
+
+    expect_to_be_true(yentity_move(tree, ent, (Vector3){{{3.0f, 1.0f, 0.0f}}}));
+    expect_to_be_true(yworld_has(tree->world, ent, tree->dirty));
+    scene_tree_update(tree);
+    expect_float_to_be(5.0f, yentity_position_get(tree, ent).x);
+    expect_float_to_be(1.0f, yentity_position_get(tree, ent).y);
+
+    expect_to_be_true(yentity_scale_set(tree, ent, (Vector3){{{2.0f, 2.0f, 2.0f}}}));
+    expect_to_be_true(yworld_has(tree->world, ent, tree->dirty));
+    expect_float_to_be(2.0f, yentity_scale_get(tree, ent).x);
+
+    scene_tree_update(tree);
+    expect_to_be_false(yworld_has(tree->world, ent, tree->dirty));
+
+    YQUERY q = yquery_begin(tree->world, &(YQUERY_DESC){.with = {comp_id, tree->transform}});
+    while (yquery_next(&q)) {
+        TRANSFORM_COMP* places = yquery_transforms_mut(&q, tree);
+        for (u32 i = 0; i < q.count; ++i) ytransform_rotate_y(&places[i], 90.0f);
+    }
+    expect_to_be_true(yworld_has(tree->world, ent, tree->dirty));
+    const Quaternion rot = yentity_rotation_get(tree, ent);
+    expect_float_to_be(0.0f, rot.x);
+    expect_float_to_be(0.70710678f, rot.y);
+    expect_float_to_be(0.0f, rot.z);
+    expect_float_to_be(0.70710678f, rot.w);
+
+    scene_tree_update(tree);
+    const WORLD_TRANSFORM_COMP* wt = yworld_get(tree->world, ent, tree->world_transform);
+    expect_to_be_true(wt != 0);
+    expect_float_to_be(5.0f, wt->matrix.data[12]);
+
+    scene_tree_destroy(tree);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_c_umbrella_auto_dirty_helpers"));
+    return true;
+}
+
 void scripting_register_tests(void) {
     test_manager_register_test(test_backend_registration_and_versions, "scripting: backend registration and API version checks");
     test_manager_register_test(test_script_component_reflection_and_overrides, "scripting: Script component reflection and overrides");
     test_manager_register_test(test_hot_reload_preserves_and_migrates_properties, "scripting: hot-reload preserves and migrates properties");
     test_manager_register_test(test_yhost_api_and_dirty_and_services, "scripting: yhost API, auto-dirty, input/physics/audio/events, snapshots");
     test_manager_register_test(test_capabilities_and_stale_handles, "scripting: capability denial and stale handle safety");
+    test_manager_register_test(test_native_game_lib_backend, "scripting: native game_lib backend, version check, discovery, exchange order");
+    test_manager_register_test(test_native_behavior_and_reload, "scripting: native per-entity behavior, snapshots, and schema migration reload");
+    test_manager_register_test(test_c_umbrella_auto_dirty_helpers, "scripting: ywmaa.h umbrella header and auto-dirty helpers");
 }

@@ -107,9 +107,9 @@ b8 editor_code_file_new(EDITOR* editor, const char* folder, E_EDITOR_CODE_FILE k
         const char* ending;
         const char* text;
     } kinds[] = {
-        [EDITOR_CODE_FILE_C] = {".c", "#include \"core/game_lib.h\"\n\n"},
+        [EDITOR_CODE_FILE_C] = {".c", "#include \"ywmaa.h\"\n\n"},
         [EDITOR_CODE_FILE_HEADER] = {".h", "#pragma once\n\n#include \"defines.h\"\n\n"},
-        [EDITOR_CODE_FILE_ZIG] = {".zig", "const c = @import(\"engine\");\n\n"},
+        [EDITOR_CODE_FILE_ZIG] = {".zig", "const ywmaa = @import(\"ywmaa\");\n\n"},
     };
     for (u32 number = 1; number < 1000; ++number) {
         char name[48];

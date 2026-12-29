@@ -226,3 +226,7 @@ YAPI E_YSCRIPT_STATUS yscript_instance_property_reset(YSCRIPT_RUNTIME* runtime, 
 // Optional snapshot/restore for deterministic rollback, undo, and savegames.
 YAPI E_YSCRIPT_STATUS yscript_instance_snapshot_save(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, void* out_buf, u64 cap, u64* out_size);
 YAPI E_YSCRIPT_STATUS yscript_instance_snapshot_restore(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, const void* buf, u64 size);
+
+// Internal backend-impl accessors (used by first-party backends such as script_native).
+YAPI void* yscript_module_impl_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_MODULE_HANDLE module);
+YAPI void* yscript_instance_impl_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance);

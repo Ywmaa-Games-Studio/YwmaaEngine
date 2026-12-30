@@ -26,6 +26,7 @@
 #include <systems/model_system.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
+#include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
 #include <stdio.h>
@@ -1374,11 +1375,108 @@ static u8 anim_graph_panel_edit_undo_save_reload(void) {
     return true;
 }
 
+static const UI_BOX* ag_box_find(UI_CONTEXT* ui, const char* name) {
+    for (u32 i = 1; i < ui->box_capacity; ++i) {
+        const UI_BOX* box = &ui->boxes[i];
+        if (!box->id || box->last_frame_touched != ui->frame_index) continue;
+        if ((box->label && strcmp(box->label, name) == 0) ||
+            (box->text && box->text_length == strlen(name) && memcmp(box->text, name, box->text_length) == 0)) {
+            return box;
+        }
+    }
+    return 0;
+}
+
+static void ag_frame(TEST_ASSETS* test, const UI_INPUT* input) {
+    ui_input_set(input);
+    ui_begin_frame(1280.0f, 720.0f);
+    panel_anim_graph_build(test->editor);
+    ui_end_frame();
+}
+
+static b8 ag_click(TEST_ASSETS* test, const char* name) {
+    const UI_BOX* box = ag_box_find(&test->ui, name);
+    if (!box) return false;
+    const Vector2 pt = {{{box->rect.x + box->rect.w * 0.5f, box->rect.y + box->rect.h * 0.5f}}};
+    UI_INPUT down = {.delta_time = 0.016f, .pointers = {{.position = pt, .buttons = UI_POINTER_BUTTON_LEFT}}, .pointer_count = 1};
+    UI_INPUT up = {.delta_time = 0.016f, .pointers = {{.position = pt, .buttons = 0}}, .pointer_count = 1};
+    ag_frame(test, &down);
+    ag_frame(test, &up);
+    return true;
+}
+
+static u8 anim_graph_add_menu_and_shortcuts(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    const char* graph_path = "res://animations/add_menu_test.y_anim_graph";
+    const char* graph_text =
+        "!version = 1\n"
+        "id = \"21111111-0000-4000-8000-0000000000ab\"\n"
+        "output = \"sm\"\n"
+        "\n[node name=\"sm\" type=\"state_machine\"]\nentry = \"idle\"\n"
+        "\n[state machine=\"sm\" name=\"idle\"]\nclip = \"Idle\"\n";
+    expect_to_be_true(text_write(FOLDER "/assets/animations/add_menu_test.y_anim_graph", graph_text));
+    expect_to_be_true(asset_registry_scan(resource_system_registry(), true, 0));
+    anim_graph_system_init();
+    expect_to_be_true(panel_anim_graph_open_path(editor, graph_path));
+
+    PANEL_ANIM_GRAPH_STATE* st = &editor->anim_graph;
+    const u32 orig_nodes = st->doc->node_count;
+    UI_INPUT idle = {.delta_time = 0.016f};
+    ag_frame(&test, &idle);
+    ag_frame(&test, &idle);
+
+    // 1. Click "+ Add" toolbar button -> menu opens -> click "Clip" adds a node.
+    expect_to_be_true(ag_click(&test, UI_ICON_PLUS " Add"));
+    ag_frame(&test, &idle);
+    expect_to_be_true(ag_box_find(&test.ui, "##ag_add_menu") != 0);
+    expect_to_be_true(ag_click(&test, "Clip"));
+    expect_to_be_true(st->doc->node_count == orig_nodes + 1);
+
+    // 2. Shift+A over Pose Graph canvas -> menu opens -> click "Slot" adds a node.
+    const UI_BOX* pose_canvas = ag_box_find(&test.ui, "##ag_pose_canvas");
+    expect_to_be_true(pose_canvas != 0);
+    const Vector2 mid = {{{pose_canvas->rect.x + pose_canvas->rect.w * 0.5f, pose_canvas->rect.y + pose_canvas->rect.h * 0.5f}}};
+    UI_INPUT hover = {.delta_time = 0.016f, .pointers = {{.position = mid}}, .pointer_count = 1};
+    ag_frame(&test, &hover);
+    ag_frame(&test, &hover);
+    ui_event_char('A');
+    ag_frame(&test, &hover);
+    expect_to_be_true(ag_box_find(&test.ui, "##ag_add_menu") != 0);
+    expect_to_be_true(ag_click(&test, "Slot"));
+    expect_to_be_true(st->doc->node_count == orig_nodes + 2);
+
+    // 3. Switch to State Machine view -> Shift+A -> click "New State" adds a state.
+    st->in_sm_view = true;
+    st->active_sm_node = (u32)anim_graph_doc_node_find(st->doc, "sm");
+    st->needs_frame_all = true;
+    const u32 orig_states = st->doc->nodes[st->active_sm_node].sm.state_count;
+    ag_frame(&test, &idle);
+    ag_frame(&test, &idle);
+    const UI_BOX* sm_canvas = ag_box_find(&test.ui, "##ag_sm_canvas");
+    expect_to_be_true(sm_canvas != 0);
+    const Vector2 sm_mid = {{{sm_canvas->rect.x + sm_canvas->rect.w * 0.5f, sm_canvas->rect.y + sm_canvas->rect.h * 0.5f}}};
+    UI_INPUT sm_hover = {.delta_time = 0.016f, .pointers = {{.position = sm_mid}}, .pointer_count = 1};
+    ag_frame(&test, &sm_hover);
+    ag_frame(&test, &sm_hover);
+    ui_event_char('A');
+    ag_frame(&test, &sm_hover);
+    expect_to_be_true(ag_box_find(&test.ui, "##ag_add_menu") != 0);
+    expect_to_be_true(ag_click(&test, "New State"));
+    expect_to_be_true(st->doc->nodes[st->active_sm_node].sm.state_count == orig_states + 1);
+
+    panel_anim_graph_reset(st);
+    end(&test);
+    return true;
+}
+
 void editor_asset_register_tests(void) {
     test_manager_register_test(places_are_kept, "Asset Browser: typed paths, back and forward, favorites and the look are kept");
     test_manager_register_test(files_are_sorted_and_made, "Asset Browser: the order of files, new scenes, renaming in the tree, and who uses what");
     test_manager_register_test(anim_graph_doc_roundtrip_and_mutations, "Animation Graph Doc: canonical round-trip, ref-safe mutations and cycle validation");
     test_manager_register_test(anim_graph_panel_edit_undo_save_reload, "Animation Graph Panel: open, edit, Pose/SM views, undo/redo, save and live reload");
+    test_manager_register_test(anim_graph_add_menu_and_shortcuts, "Animation Graph Panel: + Add button and Shift+A add nodes and states");
     test_manager_register_test(folders_are_shown, "Asset Browser: folders, files, search and filters, without what is ignored");
     test_manager_register_test(open_scenes_follow_files, "Asset Browser: files are renamed and moved while the open scene uses them");
     test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");

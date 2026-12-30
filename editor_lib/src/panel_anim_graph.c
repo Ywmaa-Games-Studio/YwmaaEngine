@@ -1526,6 +1526,20 @@ static void pose_graph_frame_all(PANEL_ANIM_GRAPH_STATE* state) {
     ui_graph_show(&state->pose_graph_ui, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
 }
 
+static void request_add_menu(PANEL_ANIM_GRAPH_STATE* state, Vector2 screen_pos, b8 at_pointer, Vector2 world_pos) {
+    state->add_menu_requested = true;
+    state->add_menu_pos = screen_pos;
+    state->add_at_pointer = at_pointer;
+    state->add_world_pos = world_pos;
+    engine_request_redraw();
+}
+
+static b8 pointer_over_box(const UI_BOX* box) {
+    if (!box || box->rect.w <= 0.0f || box->rect.h <= 0.0f) return false;
+    const Vector2 lp = ui_box_local_pointer(box);
+    return lp.x >= 0.0f && lp.y >= 0.0f && lp.x <= box->rect.w && lp.y <= box->rect.h;
+}
+
 static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTITY_HANDLE preview_ent) {
     ANIM_GRAPH_DOC* doc = state->doc;
     UI_GRAPH_STATE* ui = &state->pose_graph_ui;
@@ -1544,11 +1558,14 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     }
     gnodes[doc->node_count] = (UI_GRAPH_NODE){.position = &doc->output_pos, .size = {{{nw, 80.0f}}}, .is_selected = &doc->output_selected};
     const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, doc->node_count + 1);
-    if (gkey == UI_GRAPH_KEY_ADD) {
-        state->add_menu_pos = ui_box_local_pointer(graph);
-        state->add_menu_pos.x += graph->rect.x;
-        state->add_menu_pos.y += graph->rect.y;
-        ui_popup_open(ui_id_from_label("##ag_add_menu"));
+    Vector2 ctx_pt = {0};
+    if (gkey == UI_GRAPH_KEY_ADD || (pointer_over_box(graph) && editor_pane_key_pressed(editor) == PANE_KEY_ADD)) {
+        Vector2 screen_ptr = ui_box_local_pointer(graph);
+        screen_ptr.x += graph->rect.x;
+        screen_ptr.y += graph->rect.y;
+        request_add_menu(state, screen_ptr, true, ui_graph_pointer_world(ui));
+    } else if (ui_context_menu_requested(graph, &ctx_pt)) {
+        request_add_menu(state, ctx_pt, true, ui_graph_pointer_world(ui));
     } else if (gkey == UI_GRAPH_KEY_MOVED) {
         commit_doc_change(state, state->current_text, "Move nodes", 0);
     } else if (gkey == UI_GRAPH_KEY_DUPLICATE && state->selected_node >= 0) {
@@ -1745,6 +1762,42 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         state->needs_frame_all = false;
     }
 
+    // Keyboard shortcuts (A, G/X/Y, Shift+A, X/Del, F, Home) and right-click add
+    const u32 sc = sm->sm.states ? sm->sm.state_count : 0;
+    UI_GRAPH_NODE gnodes[ANIM_DOC_MAX_STATES + 1];
+    b8 any_sel = false;
+    for (u32 i = 0; i < sc; ++i) {
+        gnodes[i] = (UI_GRAPH_NODE){.position = &sm->sm.states[i].pos, .size = {{{GRAPH_STATE_WIDTH, 100.0f}}}, .is_selected = &sm->sm.states[i].selected};
+    }
+    gnodes[sc] = (UI_GRAPH_NODE){.position = &sm->sm.any_state_pos, .size = {{{GRAPH_STATE_WIDTH, 80.0f}}}, .is_selected = &any_sel};
+    const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, sc + 1);
+    Vector2 ctx_pt = {0};
+    if (gkey == UI_GRAPH_KEY_ADD || (pointer_over_box(graph) && editor_pane_key_pressed(editor) == PANE_KEY_ADD)) {
+        Vector2 screen_ptr = ui_box_local_pointer(graph);
+        screen_ptr.x += graph->rect.x;
+        screen_ptr.y += graph->rect.y;
+        request_add_menu(state, screen_ptr, true, ui_graph_pointer_world(ui));
+    } else if (ui_context_menu_requested(graph, &ctx_pt)) {
+        request_add_menu(state, ctx_pt, true, ui_graph_pointer_world(ui));
+    } else if (gkey == UI_GRAPH_KEY_MOVED) {
+        commit_doc_change(state, state->current_text, "Move states", 0);
+    } else if (gkey == UI_GRAPH_KEY_DELETE && sm->sm.states) {
+        char* snap = snapshot_doc(state);
+        b8 deleted = false;
+        for (i32 i = (i32)sm->sm.state_count - 1; i >= 0; --i) {
+            if (sm->sm.states[i].selected) {
+                anim_graph_doc_sm_state_delete(sm, (u32)i);
+                deleted = true;
+            }
+        }
+        if (deleted) {
+            commit_doc_change(state, snap, "Delete state", 0);
+            selection_clamp(state);
+            sync_bufs_mark_dirty(state);
+        }
+        if (snap) yfree(snap);
+    }
+
     // Track drags for undo
     if (ui->dragging_node && !state->was_dragging_sm) {
         if (state->drag_before_text) string_free(state->drag_before_text);
@@ -1823,6 +1876,7 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         snprintf(title, sizeof(title), is_entry ? "%s (Entry)" : "%s", st->name);
         if (!ui_graph_node_begin(ui, s, title, hdr, &st->pos, GRAPH_STATE_WIDTH, 0, state->selected_state == (i32)s, &clicked)) continue;
         if (clicked) {
+            for (u32 k = 0; k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == s);
             state->selected_state = (i32)s;
             state->selected_transition = -1;
         }
@@ -1863,9 +1917,18 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
         if (ui_menu_item("New State")) {
             ANIM_DOC_NODE* sm = &state->doc->nodes[state->active_sm_node];
             char* snap = snapshot_doc(state);
-            const Vector2 pos = ui_graph_pointer_world(&state->sm_graph_ui);
+            Vector2 pos = state->add_world_pos;
+            if (!state->add_at_pointer) {
+                pos = (Vector2){{{120.0f + (f32)(sm->sm.state_count * 28U), 120.0f + (f32)((sm->sm.state_count % 4U) * 32U)}}};
+                if (state->sm_graph_ui.viewport_rect.w > 0.0f) {
+                    const f32 z = state->sm_graph_ui.zoom > 0.0f ? state->sm_graph_ui.zoom : 1.0f;
+                    pos = (Vector2){{{(state->sm_graph_ui.viewport_rect.w * 0.5f - state->sm_graph_ui.pan.x) / z - GRAPH_STATE_WIDTH * 0.5f,
+                                      (state->sm_graph_ui.viewport_rect.h * 0.5f - state->sm_graph_ui.pan.y) / z - 40.0f}}};
+                }
+            }
             const i32 si = anim_graph_doc_sm_state_add(sm, "state", pos);
             if (si >= 0) {
+                for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
                 state->selected_state = si;
                 state->selected_transition = -1;
                 commit_doc_change(state, snap, "Add state", 0);
@@ -1880,11 +1943,14 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
         for (u32 i = 0; i < 7; ++i) {
             if (ui_menu_item(anim_graph_doc_node_type_label(types[i]))) {
                 char* snap = snapshot_doc(state);
-                Vector2 pos = {{{120.0f + (f32)(state->doc->node_count * 24U), 120.0f + (f32)((state->doc->node_count % 4U) * 32U)}}};
-                if (state->pose_graph_ui.viewport_rect.w > 0.0f) {
-                    const f32 z = state->pose_graph_ui.zoom > 0.0f ? state->pose_graph_ui.zoom : 1.0f;
-                    pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width() * 0.5f,
-                                      (state->pose_graph_ui.viewport_rect.h * 0.5f - state->pose_graph_ui.pan.y) / z - 40.0f}}};
+                Vector2 pos = state->add_world_pos;
+                if (!state->add_at_pointer) {
+                    pos = (Vector2){{{120.0f + (f32)(state->doc->node_count * 24U), 120.0f + (f32)((state->doc->node_count % 4U) * 32U)}}};
+                    if (state->pose_graph_ui.viewport_rect.w > 0.0f) {
+                        const f32 z = state->pose_graph_ui.zoom > 0.0f ? state->pose_graph_ui.zoom : 1.0f;
+                        pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width() * 0.5f,
+                                          (state->pose_graph_ui.viewport_rect.h * 0.5f - state->pose_graph_ui.pan.y) / z - 40.0f}}};
+                    }
                 }
                 const i32 ni = anim_graph_doc_node_add(state->doc, types[i], 0, pos);
                 if (ni >= 0) {
@@ -1924,11 +1990,10 @@ static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {
         editor_muted(ui_label(sm_lbl));
     }
 
-    UI_BOX* add_btn = 0;
     if (ui_button(UI_ICON_PLUS " Add")) {
-        add_btn = ui_last_box();
-        if (add_btn) state->add_menu_pos = (Vector2){{{add_btn->rect.x, add_btn->rect.y + add_btn->rect.h}}};
-        ui_popup_open(ui_id_from_label("##ag_add_menu"));
+        UI_BOX* add_btn = ui_last_box();
+        const Vector2 anchor = add_btn ? (Vector2){{{add_btn->rect.x, add_btn->rect.y + add_btn->rect.h}}} : (Vector2){{{120.0f, 60.0f}}};
+        request_add_menu(state, anchor, false, (Vector2){{{0.0f, 0.0f}}});
     }
     if (editor_icon_button("##ag_undo", UI_ICON_UNDO_2, "Undo")) panel_anim_graph_undo(editor);
     if (editor_icon_button("##ag_redo", UI_ICON_REDO_2, "Redo")) panel_anim_graph_redo(editor);
@@ -1999,6 +2064,11 @@ void panel_anim_graph_build(EDITOR* editor) {
     right_sidebar_build(editor, state, right_w, preview_ent);
     ui_row_end();
 
+    if (state->add_menu_requested) {
+        state->add_menu_requested = false;
+        ui_popup_open(ui_id_from_label("##ag_add_menu"));
+        engine_request_redraw();
+    }
     add_node_menu_build(state);
     ui_column_end();
 }

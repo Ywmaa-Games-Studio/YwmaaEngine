@@ -47,6 +47,9 @@ typedef struct PANEL_ANIM_GRAPH_STATE {
     u32 left_tab;  // 0 = Parameters, 1 = Masks, 2 = Graph
 
     Vector2 add_menu_pos;
+    Vector2 add_world_pos;
+    b8 add_menu_requested;
+    b8 add_at_pointer;
     b8 is_valid;
     char status_msg[160];
     b8 is_hovered;

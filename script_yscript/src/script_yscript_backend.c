@@ -508,6 +508,21 @@ u64 script_yscript_vm_instance_last_fuel_used(const void* instance_impl) {
     return (inst && inst->vm) ? inst->vm->last_fuel_used : 0;
 }
 
+u32 script_yscript_vm_instance_exec_trace(const void* instance_impl, u32* out_lines, u32 max_lines, u64* out_seq) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    if (!inst || !inst->vm) {
+        if (out_seq) *out_seq = 0;
+        return 0;
+    }
+    if (out_seq) *out_seq = inst->vm->exec_call_seq;
+    const u32 count = inst->vm->exec_trace_count;
+    const u32 copy_count = (out_lines && max_lines < count) ? max_lines : count;
+    if (out_lines && copy_count > 0) {
+        memcpy(out_lines, inst->vm->exec_trace_lines, (size_t)copy_count * sizeof(u32));
+    }
+    return out_lines ? copy_count : count;
+}
+
 const YSCRIPT_IR* script_yscript_vm_module_ir(const void* module_impl) {
     const YSCRIPT_MODULE_IMPL* mod = module_impl;
     return mod ? mod->ir : 0;

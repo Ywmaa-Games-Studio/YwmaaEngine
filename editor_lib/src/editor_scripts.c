@@ -658,8 +658,17 @@ void editor_scripts_inspector_build(EDITOR* editor) {
     ASSET_REGISTRY* registry = resource_system_registry();
     ASSET_INFO info = {0};
     const b8 has_info = registry && asset_registry_get(registry, script_asset, &info) && info.path && info.path[0];
-    if (has_info && editor_text_editor_is_supported() && ends_with_ci(info.path, ".yscript")) {
-        if (ui_button_key("edit_script", UI_ICON_EXTERNAL_LINK " Edit Script")) editor_text_open(editor, info.path, 0);
+    if (has_info && ends_with_ci(info.path, ".yscript")) {
+        const b8 has_text = editor_text_editor_is_supported();
+        const b8 has_graph = yscript_graph_is_available();
+        if (has_text || has_graph) {
+            UI_BOX* btn_row = ui_row_begin("##script_btns");
+            btn_row->size[UI_AXIS_X] = UI_GROW(1);
+            btn_row->layout.gap = editor_sizes()->gap_small;
+            if (has_text && ui_button_key("edit_script", UI_ICON_EXTERNAL_LINK " Edit Script")) editor_text_open(editor, info.path, 0);
+            if (has_graph && ui_button_key("open_script_graph", UI_ICON_GIT_BRANCH " Open Graph")) panel_script_graph_open_path(editor, info.path);
+            ui_row_end();
+        }
     }
 
     const YSTRUCT_DESC* schema = editor_scripts_schema(editor, script_asset);

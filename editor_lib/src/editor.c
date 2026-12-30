@@ -36,7 +36,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help", "Export", "Animation Graph"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help", "Export", "Animation Graph", "Script Graph"};
 
 //START Scene lifecycle & undo
 // At once, not when they are built: what is folded can be asked for before that.
@@ -181,7 +181,7 @@ static void layout_load(EDITOR* editor) {
     // Panes that this editor has got since the layout was saved. Afterwards they stay closed if somebody closes them.
     const b8 has_new = pane_count < EDITOR_PANE_COUNT;
     for (u32 pane = pane_count; pane < EDITOR_PANE_COUNT; ++pane) {
-        if (pane == EDITOR_PANE_EXPORT || pane == EDITOR_PANE_ANIM_GRAPH) continue;  // opened on demand or from View menu
+        if (pane == EDITOR_PANE_EXPORT || pane == EDITOR_PANE_ANIM_GRAPH || pane == EDITOR_PANE_SCRIPT_GRAPH) continue;  // opened on demand or from View menu
         const u32 console = ui_dock_find(&editor->dock, EDITOR_PANE_CONSOLE);
         if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
         // Long texts need room. It stays behind the pane that is there.
@@ -313,6 +313,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     panel_asset_inspector_reset(&editor->asset_inspector);
     panel_export_reset(&editor->export_panel);
     panel_anim_graph_reset(&editor->anim_graph);
+    panel_script_graph_reset(&editor->script_graph);
     editor_assets_project_opened(editor);
     editor_code_files_open(editor);
     if (!editor->is_embedded) {
@@ -499,6 +500,7 @@ static b8 on_file(u16 code, void* sender, void* listener, EVENT_CONTEXT context)
     editor_scene_file_changed(listener, context.data.u32[0]);
     editor_game_lib_file_changed(listener, context.data.u32[0]);
     editor_scripts_file_changed(listener, context.data.u32[0]);
+    panel_script_graph_file_changed(listener, context.data.u32[0]);
     return false;
 }
 
@@ -576,6 +578,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_help_init(&editor->help);
     panel_export_init(&editor->export_panel);
     panel_anim_graph_init(&editor->anim_graph);
+    panel_script_graph_init(&editor->script_graph);
     panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
     editor_gizmo_init(&editor->gizmo);
     editor_assets_init(editor);
@@ -615,6 +618,7 @@ void editor_destroy(EDITOR* editor) {
     panel_help_destroy(&editor->help);
     panel_export_destroy(&editor->export_panel);
     panel_anim_graph_destroy(&editor->anim_graph);
+    panel_script_graph_destroy(&editor->script_graph);
     editor_gizmo_destroy(&editor->gizmo);
     panel_asset_inspector_destroy(&editor->asset_inspector);
     panel_asset_browser_destroy(&editor->asset_browser);
@@ -639,6 +643,7 @@ void editor_code_unload(EDITOR* editor) {
     }
     editor_console_code_unload(&editor->console);
     panel_anim_graph_code_unload(editor);
+    panel_script_graph_code_unload(editor);
 }
 
 void editor_code_load(EDITOR* editor) {
@@ -647,6 +652,7 @@ void editor_code_load(EDITOR* editor) {
     editor_materials_journal_set(editor);
     editor_console_code_load(&editor->console);
     panel_anim_graph_code_load(editor);
+    panel_script_graph_code_load(editor);
     panel_help_project_changed(&editor->help);
 }
 
@@ -673,6 +679,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_HELP) panel_help_build(editor);
     else if (pane == EDITOR_PANE_EXPORT) panel_export_build(editor);
     else if (pane == EDITOR_PANE_ANIM_GRAPH) panel_anim_graph_build(editor);
+    else if (pane == EDITOR_PANE_SCRIPT_GRAPH) panel_script_graph_build(editor);
 }
 
 static void look_menus_build(EDITOR* editor) {
@@ -770,6 +777,7 @@ static void menus_build(EDITOR* editor) {
 #ifdef YASSETS_COOKED_ONLY
             if (i == EDITOR_PANE_EXPORT) continue;
 #endif
+            if (i == EDITOR_PANE_SCRIPT_GRAPH && !yscript_graph_is_available()) continue;
             const b8 is_shown = ui_dock_find(&editor->dock, i) != UI_DOCK_NONE;
             if (!ui_menu_item_ex(pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
             if (is_shown) ui_dock_close(&editor->dock, i);
@@ -972,6 +980,7 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_N && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
         if (editor->shortcut == KEY_S && has_scene) {
             if (panel_anim_graph_wants_shortcuts(editor) && !is_typing && !shift) panel_anim_graph_save(editor);
+            else if (panel_script_graph_wants_shortcuts(editor) && !is_typing && !shift) panel_script_graph_save(editor);
             else editor_request(editor, shift ? EDITOR_REQUEST_SAVE_AS : EDITOR_REQUEST_SAVE, 0);
         }
         if (editor->shortcut == KEY_W && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);
@@ -995,6 +1004,15 @@ static void shortcuts_update(EDITOR* editor) {
             editor->shortcut = (E_KEYS)0;
         } else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) {
             panel_anim_graph_redo(editor);
+            editor->shortcut = (E_KEYS)0;
+        }
+    }
+    if (!is_typing && panel_script_graph_wants_shortcuts(editor)) {
+        if (editor->shortcut == KEY_Z && !editor->shortcut_shift) {
+            panel_script_graph_undo(editor);
+            editor->shortcut = (E_KEYS)0;
+        } else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) {
+            panel_script_graph_redo(editor);
             editor->shortcut = (E_KEYS)0;
         }
     }

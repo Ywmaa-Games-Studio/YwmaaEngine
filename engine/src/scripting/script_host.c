@@ -356,3 +356,37 @@ YSCRIPT_RUNTIME* script_host_runtime(SCRIPT_HOST* host) {
 u32 script_host_active_count(const SCRIPT_HOST* host) {
     return host && host->runner ? script_world_runner_active_count(host->runner) : 0;
 }
+
+u32 script_host_exec_trace(const SCRIPT_HOST* host, ASSET_ID script, u32* out_lines, u32 max_lines, u64* out_seq) {
+    if (out_seq) *out_seq = 0;
+    if (!host || !host->runtime || !host->config.tree || !asset_id_is_valid(script)) return 0;
+    u32 total = 0;
+    u64 max_seq = 0;
+    u32 tmp[64];
+    YQUERY query = yquery_begin(host->config.tree->world, &(YQUERY_DESC){.with = {host->config.tree->script}});
+    while (yquery_next(&query)) {
+        const SCRIPT_COMP* scripts = yquery_column(&query, host->config.tree->script);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!asset_id_equal(scripts[i].script_asset, script) || !yscript_instance_handle_is_valid(scripts[i].instance_handle)) continue;
+            u64 seq = 0;
+            const u32 n = script_yscript_instance_exec_trace(host->runtime, scripts[i].instance_handle, tmp, 64U, &seq);
+            if (seq > max_seq) max_seq = seq;
+            for (u32 k = 0; k < n; ++k) {
+                b8 dup = false;
+                if (out_lines) {
+                    for (u32 j = 0; j < total; ++j) {
+                        if (out_lines[j] == tmp[k]) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup && total < max_lines) out_lines[total++] = tmp[k];
+                } else {
+                    ++total;
+                }
+            }
+        }
+    }
+    if (out_seq) *out_seq = max_seq;
+    return total;
+}

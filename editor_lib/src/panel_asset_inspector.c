@@ -727,6 +727,12 @@ void panel_asset_inspector_build(EDITOR* editor) {
     } else if (state->type == ASSET_TYPE_ANIM_GRAPH) {
         if (ui_button(UI_ICON_GIT_BRANCH " Edit in Animation Graph")) panel_anim_graph_open_id(editor, state->id);
         ui_separator(0);
+    } else if (state->type == ASSET_TYPE_SCRIPT && yscript_graph_is_available()) {
+        const u64 plen = strlen(state->path);
+        if (plen >= 8 && strcmp(state->path + plen - 8, ".yscript") == 0) {
+            if (ui_button(UI_ICON_GIT_BRANCH " Edit in Script Graph")) panel_script_graph_open_id(editor, state->id);
+            ui_separator(0);
+        }
     }
     buttons_build(editor, is_readonly);
     settings_build(editor, is_readonly);

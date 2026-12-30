@@ -43,7 +43,5 @@ Read it in this order the first time. Each page has a whole program that you can
 | C | Works. The guide uses it |
 | Zig | Works. See [The same in Zig](zig.md) |
 | YScript, the engine's own language | Works. See [YScript](yscript.md) |
-| Visual scripts, made of blocks and lines | Don't exist yet |
+| Visual scripts, made of blocks and lines | Works (live bi-directional view over `.yscript`). See [YScript](yscript.md#visual-script-graph) |
 | WebAssembly (`.wasm`) from other languages | Works (C, Zig, Rust). See [WebAssembly](wasm.md) |
-
-Visual scripts are planned and will get their own page here.

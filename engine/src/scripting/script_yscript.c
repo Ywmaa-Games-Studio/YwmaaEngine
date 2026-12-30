@@ -19,6 +19,15 @@ u64 script_yscript_instance_last_fuel_used(const YSCRIPT_RUNTIME* runtime, YSCRI
     return 0;
 }
 
+u32 script_yscript_instance_exec_trace(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, u32* out_lines, u32 max_lines, u64* out_seq) {
+    (void)runtime;
+    (void)instance;
+    (void)out_lines;
+    (void)max_lines;
+    if (out_seq) *out_seq = 0;
+    return 0;
+}
+
 const struct YSCRIPT_IR* script_yscript_module_ir(const YSCRIPT_RUNTIME* runtime, YSCRIPT_MODULE_HANDLE module) {
     (void)runtime;
     (void)module;
@@ -59,6 +68,15 @@ u64 script_yscript_instance_last_fuel_used(const YSCRIPT_RUNTIME* runtime, YSCRI
     void* impl = yscript_instance_impl_get(runtime, instance);
     if (!impl) return 0;
     return script_yscript_vm_instance_last_fuel_used(impl);
+}
+
+u32 script_yscript_instance_exec_trace(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, u32* out_lines, u32 max_lines, u64* out_seq) {
+    void* impl = yscript_instance_impl_get(runtime, instance);
+    if (!impl) {
+        if (out_seq) *out_seq = 0;
+        return 0;
+    }
+    return script_yscript_vm_instance_exec_trace(impl, out_lines, max_lines, out_seq);
 }
 
 const struct YSCRIPT_IR* script_yscript_module_ir(const YSCRIPT_RUNTIME* runtime, YSCRIPT_MODULE_HANDLE module) {

@@ -118,6 +118,8 @@ typedef struct YSCRIPT_VM_ARR {
     u32 cap;
 } YSCRIPT_VM_ARR;
 
+#define YSCRIPT_EXEC_TRACE_MAX 64U
+
 typedef struct YSCRIPT_VM_INSTANCE {
     ALLOCATOR base_alloc;
     const YSCRIPT_BC_MODULE* bc;
@@ -130,6 +132,11 @@ typedef struct YSCRIPT_VM_INSTANCE {
     u32 max_call_depth;
     u64 last_fuel_used;
     b8 initialized;
+
+    u32 exec_trace_lines[YSCRIPT_EXEC_TRACE_MAX];
+    u32 exec_trace_count;
+    u32 exec_last_line;
+    u64 exec_call_seq;
 
     YSCRIPT_VAL* globals;
     u32 global_count;

@@ -376,6 +376,41 @@ static void anim_graph_end(void) {
     if (removed) asset_registry_scan(resource_system_registry(), false, 0);
 }
 
+#if defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
+static const char sample_yscript_text[] =
+    "var speed: float = 4.0;\n"
+    "\n"
+    "func on_update(dt: float) {\n"
+    "    if (speed > 0.0) {\n"
+    "        yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "    }\n"
+    "}\n";
+
+static void script_graph_begin(void) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/assets/scripts/demo.yscript", project_folder);
+    text_write(path, sample_yscript_text);
+    asset_registry_scan(resource_system_registry(), false, 0);
+    panes_show(EDITOR_PANE_SCRIPT_GRAPH, EDITOR_PANE_SCRIPT_GRAPH, 0.0f);
+    panel_script_graph_open_path(editor, "res://scripts/demo.yscript");
+    if (editor->script_graph.graph && editor->script_graph.graph->node_count > 0) {
+        editor->script_graph.selected_node_id = editor->script_graph.graph->nodes[0].id;
+    }
+}
+static void script_graph_end(void) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/assets/scripts/demo.yscript", project_folder);
+    b8 removed = false;
+    if (filesystem_exists(path)) {
+        filesystem_remove(path);
+        removed = true;
+    }
+    snprintf(path, sizeof(path), "%s/assets/scripts", project_folder);
+    if (filesystem_exists(path)) filesystem_remove(path);
+    if (removed) asset_registry_scan(resource_system_registry(), false, 0);
+}
+#endif
+
 static void export_begin(void) {
     panes_show(EDITOR_PANE_EXPORT, EDITOR_PANE_EXPORT, 0.0f);
     PANEL_EXPORT_STATE* state = &editor->export_panel;
@@ -610,6 +645,10 @@ static const SCREEN screens[] = {
     {"export-touch", 960, 1460, TOUCH, export_begin},
     {"anim-graph-compact", 1100, 680, COMPACT, anim_graph_begin},
     {"anim-graph-touch", 1280, 860, TOUCH, anim_graph_begin},
+#if defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
+    {"script-graph-compact", 1100, 680, COMPACT, script_graph_begin},
+    {"script-graph-touch", 1280, 860, TOUCH, script_graph_begin},
+#endif
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},
     {"help-search-touch", 700, 340, TOUCH, help_begin, help_search_use},
     {"profiler-compact", 640, 480, COMPACT, profiler_begin},
@@ -783,6 +822,9 @@ static void editor_end(void) {
     editor = 0;
     code_end();
     anim_graph_end();
+#if defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
+    script_graph_end();
+#endif
     work_wait();
 }
 

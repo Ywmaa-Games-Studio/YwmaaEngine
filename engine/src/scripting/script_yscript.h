@@ -35,6 +35,9 @@ YAPI E_YSCRIPT_STATUS script_yscript_backend_register(YSCRIPT_RUNTIME* runtime, 
 /** @brief Returns the bytecode instruction fuel consumed by the most recent lifecycle call on `instance`. */
 YAPI u64 script_yscript_instance_last_fuel_used(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance);
 
+/** @brief Copies deduplicated source line numbers executed during the most recent call on `instance`. */
+YAPI u32 script_yscript_instance_exec_trace(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, u32* out_lines, u32 max_lines, u64* out_seq);
+
 /** @brief Returns the lowered flat CFG YSCRIPT_IR for a loaded YScript module, or NULL if unavailable. */
 YAPI const struct YSCRIPT_IR* script_yscript_module_ir(const YSCRIPT_RUNTIME* runtime, YSCRIPT_MODULE_HANDLE module);
 

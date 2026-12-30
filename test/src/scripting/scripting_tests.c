@@ -1,5 +1,6 @@
 #include "scripting_tests.h"
 #include "mod_tests.h"
+#include "script_graph_tests.h"
 #include "wasm_tests.h"
 #include "yscript_tests.h"
 
@@ -1206,5 +1207,6 @@ void scripting_register_tests(void) {
     test_manager_register_test(test_c_umbrella_auto_dirty_helpers, "scripting: ywmaa.h umbrella header and auto-dirty helpers");
     wasm_register_tests();
     yscript_register_tests();
+    script_graph_register_tests();
     mod_register_tests();
 }

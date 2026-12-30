@@ -908,6 +908,10 @@ E_YSCRIPT_STATUS yscript_vm_exec(
         if (pr < entry->reg_count) regs[pr] = args[p];
     }
 
+    inst->exec_trace_count = 0;
+    inst->exec_last_line = 0;
+    ++inst->exec_call_seq;
+
     E_YSCRIPT_STATUS status = YSCRIPT_OK;
     YSCRIPT_VAL final_ret = {.type = YSCRIPT_TYPE_VOID};
 
@@ -927,6 +931,19 @@ E_YSCRIPT_STATUS yscript_vm_exec(
             break;
         }
         const YSCRIPT_BC_INST* ins = &bc->code[fr->pc++];
+        if (ins->line != 0 && ins->line != inst->exec_last_line) {
+            inst->exec_last_line = ins->line;
+            b8 seen = false;
+            for (u32 ti = 0; ti < inst->exec_trace_count; ++ti) {
+                if (inst->exec_trace_lines[ti] == ins->line) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen && inst->exec_trace_count < YSCRIPT_EXEC_TRACE_MAX) {
+                inst->exec_trace_lines[inst->exec_trace_count++] = ins->line;
+            }
+        }
         YSCRIPT_VAL* fregs = regs + fr->reg_base;
 
         switch ((E_YSCRIPT_BC_OP)ins->op) {

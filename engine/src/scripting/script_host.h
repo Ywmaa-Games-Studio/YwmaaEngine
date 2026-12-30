@@ -72,3 +72,5 @@ YAPI b8 script_host_file_changed(SCRIPT_HOST* host, u32 watch);
 YAPI YSCRIPT_RUNTIME* script_host_runtime(SCRIPT_HOST* host);
 /** @brief Instances that are running. */
 YAPI u32 script_host_active_count(const SCRIPT_HOST* host);
+/** @brief Copies deduplicated source lines executed recently by active instances of `script`. */
+YAPI u32 script_host_exec_trace(const SCRIPT_HOST* host, ASSET_ID script, u32* out_lines, u32 max_lines, u64* out_seq);

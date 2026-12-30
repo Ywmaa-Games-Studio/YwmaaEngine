@@ -1309,6 +1309,8 @@ static void file_menu_build(EDITOR* editor, UI_BOX* box, const MENU_FILE* file, 
         if (ui_menu_item_ex("New Inherited Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_PLUS})) editor_request(editor, EDITOR_REQUEST_SCENE_INHERIT, path);
     } else if (file->type == ASSET_TYPE_ANIM_GRAPH) {
         if (ui_menu_item_ex("Open in Animation Graph", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_GIT_BRANCH})) panel_anim_graph_open_path(editor, path);
+    } else if (file->type == ASSET_TYPE_SCRIPT && is_yscript_path(path) && yscript_graph_is_available()) {
+        if (ui_menu_item_ex("Open in Script Graph", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_GIT_BRANCH})) panel_script_graph_open_path(editor, path);
     }
     if (file->type == ASSET_TYPE_SCENE || file->type == ASSET_TYPE_MODEL || file->type == ASSET_TYPE_PREFAB) {
         if (ui_menu_item_ex("Add to the Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLUS, .is_disabled = !editor->edit.tree || file->is_copy})) snprintf(actions->add, sizeof(actions->add), "%s", path);
@@ -1524,6 +1526,7 @@ static void row_open(EDITOR* editor, const ASSET_ROW* row, const char* path, ACT
     else if (row->type == ASSET_TYPE_SCENE && editor->is_embedded) ui_toast(UI_TOAST_INFO, "The game opens its scenes itself. Drag this one into the Scene Tree to add it to the scene.", 6.0f);
     else if (row->type == ASSET_TYPE_SCENE) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
     else if (row->type == ASSET_TYPE_ANIM_GRAPH) panel_anim_graph_open_path(editor, path);
+    else if (row->type == ASSET_TYPE_SCRIPT && is_yscript_path(path) && yscript_graph_is_available()) panel_script_graph_open_path(editor, path);
     else if (is_text(row->type, row->is_folder, path)) snprintf(actions->edit, sizeof(actions->edit), "%s", path);
 }
 

@@ -70,4 +70,15 @@ No C or Zig `game_lib` is required to attach and run `.yscript` (or `.wasm`) scr
 - **Live hot-reload:** In the Editor, `file_watch` reloads reflected property schemas on file save without executing script code. If a save fails to parse or lower, the previous schema stays active and the error is shown above the fields and in the Console. While playing, changed `.yscript` files reload automatically with live state migration.
 - **Run everywhere:** Play scenes directly via Editor Play (`F5`/`F6`), `ywmaa --run`, exported `.ypak` bundles, or headless `GAME_RUN` (`core/game_run.h`). Script execution pauses automatically when `game->is_paused` is set.
 
+## Visual Script Graph
+
+Visual Scripting (`-Dscript-graph=true|false`) is a **live bi-directional node-graph view** over the exact same `.yscript` file — there is never a separate logic format.
+
+- **Single source of truth:** Wiring, adding, moving, or editing nodes in the **Script Graph** pane (`ui_graph.c`) immediately emits canonical formatted `.yscript` text. Editing the text in the split **Code View** or an external editor immediately rebuilds/diffs the graph live.
+- **Lossless fallback nodes:** Any hand-written syntax without a dedicated visual node (`for`, `break`, `continue`, array literals, indexing, field expressions, attributes, or recovered parse errors) renders as an inline **`Code`** or **`Expression`** node so comments, unknown syntax, and formatting are never dropped.
+- **Compact `# @layout` metadata:** Explicit canvas positions and collapsed state are stored in deterministic `# @layout x=<int> y=<int>` comments (plus optional `collapsed=1` and `d<k>=<x>,<y>` for attached data sub-nodes). Untouched hand-written statements stay clean without spurious layout comments, and new hand-written statements auto-layout deterministically.
+- **Color-coded sockets & safety:** Execution **Flow** wires (white) are strictly separated from typed **Data** wires (color-coded by `bool`, `int`, `float`, `Vector`, `Color`, `string`, `Entity`, `Name`, and `any`), rejecting incompatible links and Flow/Data cycles.
+- **Live execution highlighting & Undo:** Clicking **Test** runs one sandboxed VM tick with a fuel budget and highlights executed nodes and connecting wires using `script_yscript_instance_exec_trace`. Connected `SCRIPT_HOST` instances drive the same live trace highlights via `script_host_exec_trace`. All graph and text edits integrate with **`yundo`** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`).
+- **Opt-out:** Pass `-Dscript-graph=false` (also automatically off when `-Dscript-yscript=false` or freestanding) to compile out `yscript_graph_bridge.c` and the Editor panel cleanly, leaving only the `yscript_graph_is_available()` stub.
+
 Back to the [overview](README.md).

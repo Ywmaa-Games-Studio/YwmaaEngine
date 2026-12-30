@@ -214,3 +214,44 @@ Wired `SCRIPT_COMP`, `YSCRIPT_RUNTIME`, `yhost_world_register`, and `SCRIPT_WORL
 
 ### Next
 - **Step 6 (`Live Bi-Directional Visual Scripting — -Dscript-graph, ui_graph.c ⇄ .yscript`)** fits cleanly in the next session.
+
+## Step 6: Live Bi-Directional Visual Scripting (`-Dscript-graph`, `ui_graph.c` ⇄ `.yscript`) (2026-12-30)
+
+Built the opt-outable live bi-directional visual scripting graph bridge and Editor **Script Graph** panel directly over `.yscript` (no separate logic file format).
+
+### What was added
+- **Build option & opt-out checks (`build.zig`):**
+  - Added `-Dscript-graph=true|false` (default `true` when `-Dscript-yscript=true` and non-freestanding; defines `YSCRIPT_GRAPH_ENABLED=1`).
+  - Wired `engine/src/scripting/yscript_graph_bridge.c` and `test/src/scripting/script_graph_tests.c` into `addScriptingProgram`, added `scripting_test_no_graph`, and added ELF symbol checks on `libengine.so`, `scripting_test_no_graph`, and `scripting_test_no_yscript` verifying only `yscript_graph_is_available` remains when disabled.
+- **Live execution line tracing:**
+  - `script_yscript/src/yscript_vm.{h,c}`: zero-allocation deduplicated per-call executed line buffer (`YSCRIPT_EXEC_TRACE_MAX = 64`) and sequence counter (`exec_call_seq`).
+  - `script_yscript/src/script_yscript_internal.h`, `script_yscript/src/script_yscript_backend.c`, `engine/src/scripting/script_yscript.{h,c}`: exported `script_yscript_instance_exec_trace(...)` (stub returns `0` when `-Dscript-yscript=false`).
+  - `engine/src/scripting/script_host.{h,c}`: added `script_host_exec_trace(...)` aggregating executed lines across active instances of an asset.
+- **Pure-C graph bridge (`engine/src/scripting/yscript_graph_bridge.{h,c}`):**
+  - Zero `ywmaa_ui` dependency (keeps `-Dui=none` and standalone `test-scripting` green) and keeps `yscript_ast.h` private to the `.c` file.
+  - Lossless AST ⇄ Graph ⇄ canonical `.yscript` round-trip preserving comments, blank lines, trailing inline comments, block-end/EOF trivia, `@attributes`, `else if` chains, grouping parens, exact literal spans, and recovered error slices.
+  - Dedicated Flow/Entry nodes (`Event`, `Branch`, `While`, `Return`, `Call`, `Set Var`, `Local Var`) and Data nodes (`Get Var`, `Const`, `Math`, `Make Vec`, `Pure Call`), plus lossless **`Code`** and **`Expression`** fallback nodes for arbitrary/unrecognized syntax (`for`, `break`, `continue`, array literals, indexing, fields, errors).
+  - Compact deterministic `# @layout x=<int> y=<int>[ collapsed=1][ d<k>=<x>,<y>...]` metadata emitted only when explicit or collapsed (untouched hand-written statements stay clean), plus deterministic auto-layout for new hand-written statements (`yscript_graph_sync_from_source` preserves matched UI state and existing positions).
+  - Strict Flow vs. Data socket compatibility checking and Flow/Data cycle rejection in `yscript_graph_link_connect`, plus `visited[]` guards during emission/layout.
+  - Live execution highlighting helpers (`yscript_graph_mark_active_lines`, `yscript_graph_highlight_decay`, `yscript_graph_link_is_active`).
+  - Compiles to a single `yscript_graph_is_available() == false` stub when `-Dscript-graph=false`.
+- **Editor panel & wiring (`editor_lib/src/panel_script_graph.{h,c}`):**
+  - Built on `ywmaa_ui/src/ui/ui_graph.c` with `#else` inline stubs for `-Dui=none`, `-Dscript-graph=false`, and `-Dscript-yscript=false`.
+  - Toolbar (`+ Add`, `Auto Layout`, `Frame`, `Code View` toggle, `Test`, `Undo`, `Redo`, `Save`), Variables & Events sidebar, color-coded Flow (white) vs. typed Data bezier wires, active emerald execution highlight, Node Inspector, live split **Code View** text area, external `file_watch` reload, sandboxed **Test** tick with fuel guard (`50,000`), and `yundo` integration (including single-step node dragging).
+  - Wired into `editor_lib/src/{editor_internal.h,editor.c,panel_asset_browser.c,panel_asset_inspector.c,editor_scripts.c}` (`EDITOR_PANE_SCRIPT_GRAPH`, View menu entry hidden when disabled, double-click/context menu/Asset Inspector/`Inspector → Open Graph` buttons, `Ctrl+S`/`Ctrl+Z`/`Ctrl+Y` shortcuts).
+- **Tests, pictures & docs:**
+  - `test/src/scripting/script_graph_tests.{h,c}` (registered in `scripting_tests.c`): lossless `text → graph → text` round-trip & error recovery, `# @layout` & live sync auto-layout, visual authoring (`on_update` + `on_trigger_enter`) executed in the VM, socket type/cycle rejection + `While(true)` fuel abort, live execution trace highlighting & decay, and disabled stub.
+  - `test/src/editor/editor_script_graph_tests.{h,c}` (registered in `test/src/main.c`): open, render, live text sync with `Code` fallback node, `yundo` undo/redo, save, sandboxed test tick highlight, and external file reload.
+  - Added `script-graph-compact` and `script-graph-touch` screens to `test/editor_pictures/screens.c` and updated `menu-theme-compact.png` and `menu-density-touch.png` in `test/editor_pictures/saved/`. Tuned auto-layout spacing and Touch `frame_all_nodes` zoom floor (`1.0f`) after visually inspecting both renders.
+  - Updated `docs/scripting/yscript.md`, `docs/scripting/README.md`, `docs/roadmap-scripting.md`, and `docs/Features.MD`.
+
+### Verification
+- `zig build test-scripting`: passed (all 7 binaries incl. `no_wasm`, `no_yscript`, `no_graph` + all 3 ELF symbol checks; zero leaks).
+- `zig build test -Dui=ywmaa,imgui`: passed (exit 0; `test-unit` shards `166 + 253 + 224 + 229 = 872 passed, 0 failed, 1 skipped`; `test-docs`: `All examples of docs/scripting work.`; `ui-pictures`: `60 screens look as saved.`; `editor-pictures`: `21/22/22/22 screens look as saved.`; `Schedule`: `10/10` across all 4 targets; `Memory`: `22–25 passed`).
+- Opt-out builds & ELF symbol checks: `-Dscript-graph=false` (both `test-scripting` and full build; `nm -D libengine.so | grep yscript_graph` returned only `yscript_graph_is_available`), `-Dscript-yscript=false` (both `test-scripting` and full build), and `-Dui=none` all passed (exit 0).
+- `zig build pictures -Doptimize=ReleaseFast` and Debug: both passed (`PICTURES: all the same` across `vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`).
+- Stress runs (`.zig-cache/out-stress/bin/testbed`): `STRESS_SWAP_RESULT count=2 failures=0 max_leaked=0` and `STRESS_REBUILD_RESULT count=2 failures=0 max_leaked=0`.
+- Cross-builds: Windows (`x86_64-windows-gnu`), Web (`wasm32-emscripten` + `emcc` link via `nix-shell`), Android (`aarch64-linux-android`, ReleaseFast), and Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast) all passed (exit 0).
+
+### Next
+- **Step 7 (`YSCRIPT_IR → C / Zig Auto-Transpiler & Export Compiler Detection`)** fits cleanly in the next session.

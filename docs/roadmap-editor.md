@@ -235,7 +235,7 @@ Chosen by the owner on 2026-12-28, for later. The camera itself is done ([editor
 - **Asset Browser Thumbnail Renderer** caching previews into `.ywmaa/cache/thumbs/<uuid>.png`.
 - **Unified Profiler Dock** plotting CPU, GPU pass timestamps (`VkQueryPool` / WebGPU), and per-tag memory over time.
 - **GPU times of the Viewport in parts:** the performance overlay shows only the whole in the editor, because pictures for textures aren't measured by shadows, world and effects.
-- **Scripting Editor Integration** as additional scripting backends (`YScript` / WASM / visual graph) land in [roadmap-scripting.md](roadmap-scripting.md) (Steps 1–2 done). Each one gets its pages in [docs/scripting](scripting/README.md).
+- **Scripting Editor Integration** as additional scripting backends (`YScript` / WASM / visual graph) land in [roadmap-scripting.md](roadmap-scripting.md) (Steps 1–5 done; runtime & Inspector wiring tracked in Scripting Step 5.5). Each one gets its pages in [docs/scripting](scripting/README.md).
 - **More for Help:** pages for shaders and materials, pages of plugins, and opening web addresses with a click.
 - **Plugin Manager Panel:** the list of step 11 for all plugins of the plugin system: browse, toggle, inspect deps/`YHEAP` memory, and hot-reload native source or prebuilt plugins ([roadmap-plugins.md](roadmap-plugins.md)).
 

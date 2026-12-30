@@ -178,4 +178,4 @@ Ported and upgraded the early `y_script` branch prototype (`fc8b047`, `engine/pl
 - Cross-builds: Windows (`x86_64-windows-gnu`), Web (`wasm32-emscripten` with `emcc` link), Android (`aarch64-linux-android`, ReleaseFast), and Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast) all passed (exit 0).
 
 ### Next
-- **Step 6 (`Live Bi-Directional Visual Scripting (-Dscript-graph, ui_graph.c ⇄ .yscript)`)** fits cleanly in the next session.
+- **Step 5.5 (`game_run` & Editor Inspector Integration — `.yscript` / `.wasm` Live Play & Hot-Reload)** fits cleanly in the next session.

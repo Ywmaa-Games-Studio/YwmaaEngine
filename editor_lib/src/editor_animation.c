@@ -243,6 +243,9 @@ void editor_animation_build(EDITOR* editor) {
     } else {
         editor_muted(ui_label("Preview"));
     }
+    if (uses_graph && editor_icon_button("##edit_graph", UI_ICON_GIT_BRANCH, "Edit in Animation Graph")) {
+        panel_anim_graph_open_id(editor, animator->graph);
+    }
     ui_row_end();
 
     if (uses_graph && is_shown) {

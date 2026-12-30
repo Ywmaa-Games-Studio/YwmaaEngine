@@ -50,12 +50,13 @@ Finished: the `Animator` component, events in clips, poses and clips for own pro
 | [scene_animation.h](../engine/src/scene/scene_animation.h) | Runs `Animator` (single-clip, `extra_clips`, `graph`, `clip_overrides`, root motion pull & auto-apply to `Transform`/`CharacterController`/`RigidBody`, distance/frustum URO LOD throttling with `CullPose`/`CullCompletely` & skipped-frame pose interpolation), `JointAttachment` (named sockets with joint fallback & immediate `WorldTransform` propagation), and `TimelinePlayer` components beside a scene tree |
 | Model sockets & rigid parts | Authored named sockets in `.import` (`skel:<name>.sockets`) cooked backwards-compatibly into `SKELETON_SOCKET`, plus model-internal rigid parts following their attached joint with zero GPU skinning cost (`render_scene_instance_pose_matrices_set`) |
 | `.import` files of models | The events of each clip (`anim:Walk.events`) and named sockets (`skel:<name>.sockets`), edited in the Inspector of the model and cooked into its `.y_model` |
-| `editor_lib/src/editor_animation.{h,c}` | Previews an Animator (single-clip scrubber or live graph parameters, active states, and one-shot slot controls) in the Viewport |
+| `editor_lib/src/editor_animation.{h,c}` | Previews an Animator (single-clip scrubber or live graph parameters, active states, and one-shot slot controls) in the Viewport, with a button to open the graph in the Animation Graph Panel |
+| `editor_lib/src/anim_graph_doc.{h,c}` + `panel_anim_graph.{h,c}` | Visual `.y_anim_graph` Editor panel built on `ui_graph.c` (Pose DAG + State Machine views, Parameters/Masks/Graph sidebar, Context Inspector with 1D/2D blend visualizers, live active-state highlighting & preview controls, `yundo` undo/redo, canonical `ytext` save + hot-reload, Compact & Touch) |
 | `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
 | `mesh_loader.c` | Loads skeletons and animation clips of glTF files, cooked into `.y_model` files ([assets](roadmap-assets.md)) |
 | `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
 
-**Missing today:** procedural IK, morph targets (blend shapes), animation compression & retargeting, motion matching pose-database search, and Editor node-graph/timeline authoring panels.
+**Missing today:** procedural IK, morph targets (blend shapes), animation compression & retargeting, motion matching pose-database search, and the Editor Timeline/Curve Editor panel.
 
 ## Core Design
 
@@ -114,12 +115,10 @@ Each step fits roughly one session.
 - **Watch out:** Measure max positional/angular error before and after compression so feet never slide noticeably.
 - **Done when:** Cooked clips shrink substantially (reported in `ASSET_MEMORY_FOOTPRINT`) with visually identical playback, and one clip retargets cleanly onto a differently proportioned skeleton.
 
-### 7. Editor Animation Graph & Timeline / Curve Editor Panels
-- **Scope:** Build two Editor panels ([roadmap-editor.md](roadmap-editor.md)) on existing `ywmaa_ui` widgets:
-  - **Animation Graph Panel (`ui_graph.c`):** edit states, transitions, blend trees, masks, and live parameters with active-state highlighting.
-  - **Timeline & Curve Editor Panel (mockup curve canvas):** keyframe dopesheet, Bezier tangent handles, property tracks (`YPROPERTY_DESC`), event markers, scrubbing, live viewport preview, and `yundo` integration.
-- **Files:** `editor_lib/src/{panel_anim_graph,panel_timeline}.{h,c}`.
-- **Done when:** Users can visually author a camera/light/character timeline and edit a character state machine live with undo/redo and canonical `.y_anim` / `.y_anim_graph` saving.
+### 7. Editor Timeline / Curve Editor Panel (Animation Graph Panel done)
+- **Done:** **Animation Graph Panel (`editor_lib/src/panel_anim_graph.{h,c}`, `anim_graph_doc.{h,c}`)** built on `ui_graph.c` ([animation-history.md](animation-history.md)) — Pose DAG & State Machine views, Parameters/Masks/Graph sidebar, Context Inspector with 1D/2D blend visualizers, live preview controls & active-state highlighting, `yundo` undo/redo, canonical `.y_anim_graph` saving + hot-reload, and Compact/Touch layouts.
+- **Remaining:** **Timeline & Curve Editor Panel (`editor_lib/src/panel_timeline.{h,c}`)** on the mockup curve canvas — keyframe dopesheet, Bezier tangent handles, property tracks (`YPROPERTY_DESC`), event markers, scrubbing, live viewport preview, and `yundo` integration (best built after Step 5 Morph Targets).
+- **Done when:** Users can visually author a camera/light/character timeline live with undo/redo and canonical `.y_anim` saving.
 
 ## Later / Backlog (Post-v1)
 

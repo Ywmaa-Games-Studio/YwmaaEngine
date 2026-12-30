@@ -21,6 +21,7 @@
 #include "editor_settings.h"
 #include "editor_text_editor.h"
 #include "editor_theme.h"
+#include "panel_anim_graph.h"
 #include "panel_asset_browser.h"
 #include "panel_asset_inspector.h"
 #include "panel_export.h"
@@ -48,6 +49,7 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_ASSETS,
     EDITOR_PANE_HELP,
     EDITOR_PANE_EXPORT,
+    EDITOR_PANE_ANIM_GRAPH,
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
@@ -131,6 +133,7 @@ struct EDITOR {
     PANEL_VIEWPORT_STATE viewport;
     PANEL_HELP_STATE help;
     PANEL_EXPORT_STATE export_panel;
+    PANEL_ANIM_GRAPH_STATE anim_graph;
     EDITOR_GIZMO gizmo;
     b8 about_open;
     struct {

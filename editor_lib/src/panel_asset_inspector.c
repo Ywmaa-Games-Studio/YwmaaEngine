@@ -724,6 +724,9 @@ void panel_asset_inspector_build(EDITOR* editor) {
         if (!is_ball_fixed) editor_material_ball_build(editor, state->id);
         editor_material_build(editor, state->id);
         ui_separator(0);
+    } else if (state->type == ASSET_TYPE_ANIM_GRAPH) {
+        if (ui_button(UI_ICON_GIT_BRANCH " Edit in Animation Graph")) panel_anim_graph_open_id(editor, state->id);
+        ui_separator(0);
     }
     buttons_build(editor, is_readonly);
     settings_build(editor, is_readonly);

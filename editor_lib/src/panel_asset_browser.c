@@ -669,6 +669,14 @@ b8 panel_asset_browser_material_new(EDITOR* editor) {
     return true;
 }
 
+b8 panel_asset_browser_anim_graph_new(EDITOR* editor) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    char path[VFS_PATH_MAX];
+    if (!can_change(editor, state->folder) || editor_code_is_path(state->folder) || !panel_anim_graph_file_new(editor, state->folder, path)) return false;
+    new_begin(editor, path);
+    return true;
+}
+
 b8 panel_asset_browser_scene_new(EDITOR* editor) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     if (!can_change(editor, state->folder) || editor_code_is_path(state->folder)) return false;
@@ -1030,7 +1038,7 @@ typedef struct ACTIONS {
     char expand[VFS_PATH_MAX];
     b8 expands;
     i32 step;
-    b8 copies, pastes, duplicates, renames, moves, deletes, makes_folder, makes_code, makes_material, makes_scene, asks_twins;
+    b8 copies, pastes, duplicates, renames, moves, deletes, makes_folder, makes_code, makes_material, makes_anim_graph, makes_scene, asks_twins;
     E_EDITOR_CODE_FILE code;
 } ACTIONS;
 
@@ -1222,9 +1230,10 @@ static void new_menu_build(EDITOR* editor, const char* folder, ACTIONS* actions)
     if (!editor_code_is_path(folder)) {
         if (ui_menu_item_ex("New Scene", &(UI_MENU_ITEM_CONFIG){.icon = editor_assets_icon(ASSET_TYPE_SCENE), .is_disabled = !is_changeable})) actions->makes_scene = true;
         if (ui_menu_item_ex("New Material", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PALETTE, .is_disabled = !is_changeable})) actions->makes_material = true;
+        if (ui_menu_item_ex("New Animation Graph", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_GIT_BRANCH, .is_disabled = !is_changeable})) actions->makes_anim_graph = true;
     }
     if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !is_changeable})) actions->makes_folder = true;
-    if (actions->makes_code || actions->makes_scene || actions->makes_material || actions->makes_folder) snprintf(actions->place, sizeof(actions->place), "%s", folder);
+    if (actions->makes_code || actions->makes_scene || actions->makes_material || actions->makes_anim_graph || actions->makes_folder) snprintf(actions->place, sizeof(actions->place), "%s", folder);
 }
 
 static void more_menu_build(const char* path, b8 is_folder, ACTIONS* actions) {
@@ -1276,6 +1285,8 @@ static void file_menu_build(EDITOR* editor, UI_BOX* box, const MENU_FILE* file, 
     } else if (file->type == ASSET_TYPE_SCENE && !editor->is_embedded) {
         if (ui_menu_item_ex("Open Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN})) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
         if (ui_menu_item_ex("New Inherited Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_PLUS})) editor_request(editor, EDITOR_REQUEST_SCENE_INHERIT, path);
+    } else if (file->type == ASSET_TYPE_ANIM_GRAPH) {
+        if (ui_menu_item_ex("Open in Animation Graph", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_GIT_BRANCH})) panel_anim_graph_open_path(editor, path);
     }
     if (file->type == ASSET_TYPE_SCENE || file->type == ASSET_TYPE_MODEL || file->type == ASSET_TYPE_PREFAB) {
         if (ui_menu_item_ex("Add to the Scene", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PLUS, .is_disabled = !editor->edit.tree || file->is_copy})) snprintf(actions->add, sizeof(actions->add), "%s", path);
@@ -1490,6 +1501,7 @@ static void row_open(EDITOR* editor, const ASSET_ROW* row, const char* path, ACT
     if (row->is_folder) snprintf(actions->open_folder, sizeof(actions->open_folder), "%s", path);
     else if (row->type == ASSET_TYPE_SCENE && editor->is_embedded) ui_toast(UI_TOAST_INFO, "The game opens its scenes itself. Drag this one into the Scene Tree to add it to the scene.", 6.0f);
     else if (row->type == ASSET_TYPE_SCENE) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, path);
+    else if (row->type == ASSET_TYPE_ANIM_GRAPH) panel_anim_graph_open_path(editor, path);
     else if (is_text(row->type, row->is_folder, path)) snprintf(actions->edit, sizeof(actions->edit), "%s", path);
 }
 
@@ -1555,7 +1567,7 @@ static void row_build(EDITOR* editor, u32 index, ACTIONS* actions) {
         }
         if (!is_renaming) {
             const b8 control = input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL), shift = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT);
-            const b8 can_open = row.is_folder || row.type == ASSET_TYPE_SCENE || is_text(row.type, row.is_folder, path);
+            const b8 can_open = row.is_folder || row.type == ASSET_TYPE_SCENE || row.type == ASSET_TYPE_ANIM_GRAPH || is_text(row.type, row.is_folder, path);
             if (signal.double_clicked && can_open) row_open(editor, &row, path, actions);
             else if (signal.clicked && shift) range_select(editor, index);
             else if (signal.clicked && control) editor_assets_select_toggle(editor, path);
@@ -1737,6 +1749,7 @@ static void actions_do(EDITOR* editor, const ACTIONS* actions) {
     if (actions->makes_code) panel_asset_browser_code_new(editor, actions->code);
     if (actions->makes_scene) panel_asset_browser_scene_new(editor);
     if (actions->makes_material) panel_asset_browser_material_new(editor);
+    if (actions->makes_anim_graph) panel_asset_browser_anim_graph_new(editor);
     if (actions->makes_folder) panel_asset_browser_folder_new(editor);
     if (actions->copies) editor_copy(editor);
     if (actions->pastes) editor_paste(editor);

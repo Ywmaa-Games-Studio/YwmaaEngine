@@ -133,6 +133,8 @@ b8 panel_asset_browser_folder_new(struct EDITOR* editor);
 b8 panel_asset_browser_code_new(struct EDITOR* editor, E_EDITOR_CODE_FILE kind);
 /** @brief A new material in the folder that is shown. */
 b8 panel_asset_browser_material_new(struct EDITOR* editor);
+/** @brief A new animation graph (.y_anim_graph) in the folder that is shown. */
+b8 panel_asset_browser_anim_graph_new(struct EDITOR* editor);
 /** @brief A new scene with one entity in the folder that is shown. */
 b8 panel_asset_browser_scene_new(struct EDITOR* editor);
 /** @brief Opens what someone typed into the path. Says it in a toast if it isn't there. */

@@ -4,11 +4,43 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 
+#include <math.h>
+
 #define UI_GRAPH_HEADER_HEIGHT 26.0f
 #define UI_GRAPH_ROW_HEIGHT 22.0f
 #define UI_GRAPH_BODY_PAD_TOP 4.0f
 #define UI_GRAPH_BODY_PAD_BOT 6.0f
 #define UI_GRAPH_SOCKET_SIZE 10.0f
+#define UI_GRAPH_TOUCH_MIN 44.0f
+
+static b8 graph_is_touch(void) {
+    const UI_THEME* theme = ui_theme_get();
+    return theme && theme->control_height >= UI_GRAPH_TOUCH_MIN;
+}
+
+static f32 graph_header_height(void) {
+    return graph_is_touch() ? UI_GRAPH_TOUCH_MIN : UI_GRAPH_HEADER_HEIGHT;
+}
+
+static f32 graph_row_height(void) {
+    return graph_is_touch() ? UI_GRAPH_TOUCH_MIN : UI_GRAPH_ROW_HEIGHT;
+}
+
+f32 ui_graph_socket_anchor_y(const UI_GRAPH_STATE* state, f32 node_y, b8 collapsed, u32 row_idx) {
+    const f32 z = state && state->zoom > 0.0f ? state->zoom : 1.0f;
+    if (!graph_is_touch()) {
+        return collapsed
+                   ? (node_y + UI_GRAPH_HEADER_HEIGHT * 0.5f)
+                   : (node_y + UI_GRAPH_HEADER_HEIGHT + UI_GRAPH_BODY_PAD_TOP + ((f32)row_idx + 0.5f) * UI_GRAPH_ROW_HEIGHT);
+    }
+    const f32 hdr_h = graph_header_height();
+    const f32 row_h = graph_row_height();
+    const f32 hdr_eff = hdr_h * z < UI_GRAPH_TOUCH_MIN ? UI_GRAPH_TOUCH_MIN / z : hdr_h;
+    const f32 row_eff = row_h * z < UI_GRAPH_TOUCH_MIN ? UI_GRAPH_TOUCH_MIN / z : row_h;
+    return collapsed
+               ? (node_y + hdr_eff * 0.5f)
+               : (node_y + hdr_eff + UI_GRAPH_BODY_PAD_TOP + ((f32)row_idx + 0.5f) * row_eff);
+}
 
 static f32 abs_f32(f32 x) {
     return x < 0.0f ? -x : x;
@@ -382,6 +414,51 @@ void ui_graph_wire(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 fr
     ui_paint_bezier(paint, x0, y0, x0 + handle, y0, x3 - handle, y3, x3, y3, thickness * z, color);
 }
 
+void ui_graph_arrow(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color, f32 curve_offset) {
+    if (!paint) return;
+    f32 z = state && state->zoom > 0.0f ? state->zoom : 1.0f;
+    f32 px = state ? state->pan.x : 0.0f;
+    f32 py = state ? state->pan.y : 0.0f;
+    f32 x0 = from_world.x * z + px, y0 = from_world.y * z + py;
+    f32 x3 = to_world.x * z + px, y3 = to_world.y * z + py;
+    f32 dx = x3 - x0, dy = y3 - y0;
+    f32 len = sqrtf(dx * dx + dy * dy);
+    if (len < 1.0f) return;
+    f32 ux = dx / len, uy = dy / len;
+    f32 nx = -uy, ny = ux;
+    f32 off = curve_offset * z;
+    f32 tip_x, tip_y;
+    if (abs_f32(off) > 0.5f) {
+        f32 cx1 = x0 + dx * 0.33f + nx * off;
+        f32 cy1 = y0 + dy * 0.33f + ny * off;
+        f32 cx2 = x0 + dx * 0.67f + nx * off;
+        f32 cy2 = y0 + dy * 0.67f + ny * off;
+        ui_paint_bezier(paint, x0, y0, cx1, cy1, cx2, cy2, x3, y3, thickness * z, color);
+        // Evaluate cubic Bezier at t = 0.5.
+        tip_x = 0.125f * x0 + 0.375f * cx1 + 0.375f * cx2 + 0.125f * x3;
+        tip_y = 0.125f * y0 + 0.375f * cy1 + 0.375f * cy2 + 0.125f * y3;
+        // Tangent at t = 0.5.
+        f32 tx = 0.75f * (cx1 - x0) + 1.5f * (cx2 - cx1) + 0.75f * (x3 - cx2);
+        f32 ty = 0.75f * (cy1 - y0) + 1.5f * (cy2 - cy1) + 0.75f * (y3 - cy2);
+        f32 tlen = sqrtf(tx * tx + ty * ty);
+        if (tlen > 0.001f) {
+            ux = tx / tlen;
+            uy = ty / tlen;
+            nx = -uy;
+            ny = ux;
+        }
+    } else {
+        ui_paint_line(paint, x0, y0, x3, y3, thickness * z, color);
+        tip_x = (x0 + x3) * 0.5f;
+        tip_y = (y0 + y3) * 0.5f;
+    }
+    f32 head = (7.5f + thickness) * z;
+    f32 wing = head * 0.58f;
+    f32 bx = tip_x - ux * head, by = tip_y - uy * head;
+    ui_paint_line(paint, bx + nx * wing, by + ny * wing, tip_x, tip_y, thickness * z, color);
+    ui_paint_line(paint, bx - nx * wing, by - ny * wing, tip_x, tip_y, thickness * z, color);
+}
+
 void ui_graph_link_draw_preview(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state) {
     if (!paint || !state || !state->linking) return;
     UI_CONTEXT* context = ui_context_get_current();
@@ -434,15 +511,17 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
     node->style.corner_radius = 6.0f * z;
 
     // Colored header bar (draggable on both RENDERED and HTML).
+    const b8 is_touch = graph_is_touch();
+    const f32 hdr_px = is_touch ? ((graph_header_height() * z < UI_GRAPH_TOUCH_MIN) ? UI_GRAPH_TOUCH_MIN : graph_header_height() * z) : (UI_GRAPH_HEADER_HEIGHT * z);
     UI_BOX* header = ui_box_begin("##gheader", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
     if (header) {
         UI_SIGNAL hsig = ui_box_signal(header);
         header->layout.axis = UI_AXIS_X;
         header->layout.cross_align = UI_ALIGN_CENTER;
         header->layout.gap = 4.0f * z;
-        header->layout.padding = (UI_EDGES){6.0f * z, 2.0f * z, 6.0f * z, 2.0f * z};
+        header->layout.padding = (UI_EDGES){6.0f * z, is_touch ? 0.0f : 2.0f * z, 6.0f * z, is_touch ? 0.0f : 2.0f * z};
         header->size[UI_AXIS_X] = UI_GROW(1);
-        header->size[UI_AXIS_Y] = UI_FIXED(UI_GRAPH_HEADER_HEIGHT * z);
+        header->size[UI_AXIS_Y] = UI_FIXED(hdr_px);
         header->style.background = header_color;
         header->style.corner_radius = is_collapsed ? 5.0f * z : 4.0f * z;
 
@@ -453,8 +532,8 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
                 toggle->role = UI_ROLE_BUTTON;
                 toggle->aria_label = title ? title : "Node";
                 toggle->aria_state = UI_ARIA_CAN_EXPAND | (is_collapsed ? 0 : UI_ARIA_EXPANDED);
-                toggle->size[UI_AXIS_X] = UI_FIXED(16.0f * z);
-                toggle->size[UI_AXIS_Y] = UI_FIXED(18.0f * z);
+                toggle->size[UI_AXIS_X] = UI_FIXED(is_touch ? 36.0f * z : 16.0f * z);
+                toggle->size[UI_AXIS_Y] = UI_FIXED(is_touch ? hdr_px : 18.0f * z);
                 toggle->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.18f}}};
                 toggle->style.corner_radius = 3.0f * z;
                 toggle->style.text_color = (Color){{{0.95f, 0.95f, 0.95f, 1.0f}}};
@@ -543,9 +622,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
     Color col = type == UI_SOCKET_CUSTOM ? custom_color : ui_socket_type_color(type);
 
     f32 anchor_x = is_output ? (state->current_node_world_pos.x + state->current_node_world_w) : state->current_node_world_pos.x;
-    f32 anchor_y = state->current_node_collapsed
-                       ? (state->current_node_world_pos.y + UI_GRAPH_HEADER_HEIGHT * 0.5f)
-                       : (state->current_node_world_pos.y + UI_GRAPH_HEADER_HEIGHT + UI_GRAPH_BODY_PAD_TOP + ((f32)row_idx + 0.5f) * UI_GRAPH_ROW_HEIGHT);
+    f32 anchor_y = ui_graph_socket_anchor_y(state, state->current_node_world_pos.y, state->current_node_collapsed, row_idx);
     Vector2 anchor_world = {{{anchor_x, anchor_y}}};
     if (out_world_pos) *out_world_pos = anchor_world;
 
@@ -555,15 +632,22 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
 
     UI_CONTEXT* context = ui_context_get_current();
     b8 interacted = false;
+    const b8 is_touch = graph_is_touch();
+    const f32 row_px = is_touch ? ((graph_row_height() * z < UI_GRAPH_TOUCH_MIN) ? UI_GRAPH_TOUCH_MIN : graph_row_height() * z) : (UI_GRAPH_ROW_HEIGHT * z);
 
     ui_push_id_u64(((u64)socket_id << 1) | (is_output ? 1u : 0u));
-    UI_BOX* row = ui_box_begin("##gsock_row", 0);
+    UI_BOX* row = ui_box_begin("##gsock_row", is_touch ? (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE) : 0);
     if (row) {
         row->layout.axis = UI_AXIS_X;
         row->layout.cross_align = UI_ALIGN_CENTER;
         row->layout.gap = 6.0f * z;
         row->size[UI_AXIS_X] = UI_GROW(1);
-        row->size[UI_AXIS_Y] = UI_FIXED(UI_GRAPH_ROW_HEIGHT * z);
+        row->size[UI_AXIS_Y] = UI_FIXED(row_px);
+        if (is_touch) {
+            row->role = UI_ROLE_BUTTON;
+            row->aria_label = label ? label : is_output ? "Out" : "In";
+        }
+        UI_SIGNAL row_sig = is_touch ? ui_box_signal(row) : (UI_SIGNAL){0};
 
         if (is_output) {
             UI_BOX* text = ui_box_make("##gslbl", 0);
@@ -571,17 +655,19 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 text->role = UI_ROLE_TEXT;
                 text->size[UI_AXIS_X] = UI_GROW(1);
                 text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = quantize_font_size(11.0f * z);
+                text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
                 ui_box_text_set(text, label ? label : "Out");
             }
         }
 
-        UI_BOX* dot = ui_box_make("##gsdot", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+        UI_BOX* dot = ui_box_make("##gsdot", is_touch ? 0 : (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE));
         if (dot) {
-            UI_SIGNAL sig = ui_box_signal(dot);
-            f32 sz = UI_GRAPH_SOCKET_SIZE * z;
-            dot->role = UI_ROLE_BUTTON;
-            dot->aria_label = label ? label : is_output ? "Out" : "In";
+            UI_SIGNAL sig = is_touch ? row_sig : ui_box_signal(dot);
+            f32 sz = (is_touch ? 14.0f : UI_GRAPH_SOCKET_SIZE) * z;
+            if (!is_touch) {
+                dot->role = UI_ROLE_BUTTON;
+                dot->aria_label = label ? label : is_output ? "Out" : "In";
+            }
             dot->size[UI_AXIS_X] = UI_FIXED(sz);
             dot->size[UI_AXIS_Y] = UI_FIXED(sz);
             dot->style.corner_radius = sz * 0.5f;
@@ -678,7 +764,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 text->role = UI_ROLE_TEXT;
                 text->size[UI_AXIS_X] = UI_GROW(1);
                 text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = quantize_font_size(11.0f * z);
+                text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
                 ui_box_text_set(text, label ? label : "In");
             }
         }

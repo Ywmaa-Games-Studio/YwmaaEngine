@@ -62,6 +62,20 @@ static const char walk_text[] =
     "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[0],\"max\":[1]},{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},"
     "{\"bufferView\":0,\"byteOffset\":32,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}]}\n";
 static const char walk_import[] = "!version = 1\nid = \"31111111-0000-4000-8000-000000000005\"\nimporter = \"gltf\"\ntype = \"model\"\n\n[settings]\nscale = 1.0\n";
+static const char loco_graph_text[] =
+    "!version = 1\n"
+    "id = \"31111111-0000-4000-8000-000000000006\"\n"
+    "output = \"upper_slot\"\n"
+    "output_pos = [760, 120]\n"
+    "\n[param name=\"speed\"]\nmax = 6\nmin = 0\ntype = \"float\"\n"
+    "\n[param name=\"in_air\"]\ntype = \"bool\"\n"
+    "\n[mask name=\"UpperBody\"]\nrules = [{ fade_depth = 1, include_children = true, joint = \"spine\", weight = 1 }]\n"
+    "\n[node name=\"locomotion\" type=\"blend_1d\"]\neditor_pos = [30, 100]\nparam = \"speed\"\nsamples = [{ clip = \"Idle\", x = 0 }, { clip = \"Walk\", x = 1.5 }, { clip = \"Run\", x = 4 }]\n"
+    "\n[node name=\"main_sm\" type=\"state_machine\"]\neditor_pos = [270, 100]\nentry = \"ground\"\n"
+    "\n[node name=\"upper_slot\" type=\"slot\"]\nblend_in = 0.1\nblend_out = 0.15\neditor_pos = [510, 120]\nmask = \"UpperBody\"\nslot = \"UpperBody\"\nsource = \"main_sm\"\n"
+    "\n[state machine=\"main_sm\" name=\"ground\"]\nnode = \"locomotion\"\n"
+    "\n[state machine=\"main_sm\" name=\"jump\"]\nclip = \"Jump\"\nloop = false\n"
+    "\n[transition machine=\"main_sm\" from=\"ground\" to=\"jump\"]\nconditions = [{ op = \"is_true\", param = \"in_air\" }]\nduration = 0.12\n";
 // Not those of docs/scripting: a change there would change the pictures.
 static const char* const help_texts[][2] = {
     {"README", "# Scripting\n\nWhat a game does is written in **C** or **Zig**. Start with [First steps](first-steps.md).\n\n- [First steps](first-steps.md): a cube that turns\n"
@@ -337,6 +351,31 @@ static void console_begin(void) {
 
 static void help_begin(void) { panes_show(EDITOR_PANE_HELP, EDITOR_PANE_HELP, 0.0f); }
 
+static void anim_graph_begin(void) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/assets/animations/locomotion.y_anim_graph", project_folder);
+    text_write(path, loco_graph_text);
+    asset_registry_scan(resource_system_registry(), false, 0);
+    panes_show(EDITOR_PANE_ANIM_GRAPH, EDITOR_PANE_ANIM_GRAPH, 0.0f);
+    panel_anim_graph_open_path(editor, "res://animations/locomotion.y_anim_graph");
+    if (editor->anim_graph.doc && editor->anim_graph.doc->node_count) {
+        editor->anim_graph.doc->nodes[0].selected = true;
+        editor->anim_graph.selected_node = 0;
+    }
+}
+static void anim_graph_end(void) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/assets/animations/locomotion.y_anim_graph", project_folder);
+    b8 removed = false;
+    if (filesystem_exists(path)) {
+        filesystem_remove(path);
+        removed = true;
+    }
+    snprintf(path, sizeof(path), "%s/assets/animations", project_folder);
+    if (filesystem_exists(path)) filesystem_remove(path);
+    if (removed) asset_registry_scan(resource_system_registry(), false, 0);
+}
+
 static void export_begin(void) {
     panes_show(EDITOR_PANE_EXPORT, EDITOR_PANE_EXPORT, 0.0f);
     PANEL_EXPORT_STATE* state = &editor->export_panel;
@@ -569,6 +608,8 @@ static const SCREEN screens[] = {
     {"help-touch", 900, 1000, TOUCH, help_begin},
     {"export-compact", 820, 880, COMPACT, export_begin},
     {"export-touch", 960, 1460, TOUCH, export_begin},
+    {"anim-graph-compact", 1100, 680, COMPACT, anim_graph_begin},
+    {"anim-graph-touch", 1280, 860, TOUCH, anim_graph_begin},
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},
     {"help-search-touch", 700, 340, TOUCH, help_begin, help_search_use},
     {"profiler-compact", 640, 480, COMPACT, profiler_begin},
@@ -741,6 +782,7 @@ static void editor_end(void) {
     editor_destroy(editor);
     editor = 0;
     code_end();
+    anim_graph_end();
     work_wait();
 }
 

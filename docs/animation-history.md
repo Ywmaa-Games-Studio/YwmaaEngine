@@ -134,3 +134,23 @@ Finished steps of the animation system. For what comes next, see [roadmap-animat
 | `zig build test-unit` (4 parts: 151/0/0, 150/0/1, 208/0/0, 220/0/0) | **729 passed, 0 failed, 1 skipped** (incl. `timeline_and_attachments_and_lod` & updated `property_tests.c`) |
 | `editor-pictures`, `ui-pictures` (60 screens), `test-games`, `test-scene`, `test-physics`, `test-schedule`, `test-render-extract`, `test-audio`, `test-memory` | Passed |
 | Cross-platform & flag builds (`-Dphysics=none`, `-Dui=none`, `x86_64-windows`, `aarch64-linux-android`, `wasm32-emscripten -Doptimize=ReleaseSmall`) | All 5 passed (Emscripten `emcc` link verified with `EMSDK_PYTHON`) |
+
+## Step 7 (part 1): Editor Animation Graph Panel (2026-12-30)
+
+- **`ui_graph.c` Touch & Arrow Support ([ui_graph.h](../ywmaa_ui/src/ui/ui_graph.h)):** Added `ui_graph_socket_anchor_y` and `ui_graph_arrow` (curved bidirectional transition arrows with tangent arrowheads), plus Touch-density sizing (`theme->control_height >= 44.0f`) on node headers, collapse buttons, and socket rows while keeping Compact mode pixel-identical (60/60 `ui-pictures` unchanged).
+- **Document Model & Canonical Codec ([anim_graph_doc.h](../editor_lib/src/anim_graph_doc.h)):** Heap-allocated editable document covering all `.y_anim_graph` constructs (root motion, params, bone masks, all 7 node types, state machines, transitions, conditions), canonical `ytext` parse/write (with optional `editor_pos`/`output_pos` layout hints ignored by the runtime parser), deterministic Pose DAG & State Machine auto-layout, cycle/compile validation via `yanim_graph_parse`, and reference-safe add/duplicate/rename/delete/wire mutations.
+- **Animation Graph Panel ([panel_anim_graph.h](../editor_lib/src/panel_anim_graph.h)):** Dockable `EDITOR_PANE_ANIM_GRAPH` built on `ui_graph.c` with Pose DAG and State Machine views, left sidebar (`Params` / `Masks` / `Graph` with live preview parameter controls), right context inspector (including `Blend 1D`/`Blend 2D` `UI_PAINT_LIST` visualizers with live marker/crosshair), active-state emerald highlighting, per-panel `yundo` undo/redo, canonical save + `asset_system_reload`, `Ctrl+S`/`Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y` routing, Compact & Touch layouts, and `#ifdef YUI_YWMAA` no-op stubs.
+- **Editor Integration:** Added `EDITOR_PANE_ANIM_GRAPH` to `editor_internal.h` / `editor.c` (`View → Animation Graph`), `"New Animation Graph"` / double-click / context menu in `panel_asset_browser.{h,c}`, `"Edit in Animation Graph"` in `panel_asset_inspector.c`, and an edit-graph button on the `Animator` preview toolbar in `editor_animation.c`.
+- **Tests:** Added `anim_graph_doc_roundtrip_and_mutations` and `anim_graph_panel_edit_undo_save_reload` in `test/src/editor/editor_asset_tests.c`, plus `anim-graph-compact` and `anim-graph-touch` in `test/editor_pictures/screens.c` (with temporary asset isolation so unrelated screenshots stay identical).
+
+**Checked (2026-12-30, branch `anim-graph-panel`):**
+
+| What | Result |
+|---|---|
+| `zig build test-unit` (4 parts: 242/0/0, 221/0/0, 176/0/0, 208/0/1) | **847 passed, 0 failed, 1 skipped** (incl. both new Animation Graph tests) |
+| `zig build test-animation` (threaded & `-DYMEMORY_NO_THREADS`) | **20/20** on both variants |
+| `zig build ui-pictures` | **60/60** screens look as saved (100% unchanged) |
+| `zig build editor-pictures` | **85/85** screens look as saved (only `menu-theme-compact`, `menu-density-touch`, and new `anim-graph-{compact,touch}` updated; 0 touch-size violations) |
+| `zig build test -Dui=ywmaa,imgui`, `zig build editor`, `zig build -Dui=none` | All exited 0 cleanly |
+| `zig build pictures -Doptimize=ReleaseFast` (`vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`) | **`PICTURES: all the same`** |
+| Cross-platform builds (`x86_64-windows`, `aarch64-linux-android`, `aarch64-linux-android -Dopenxr=true`) | All 3 succeeded (`wasm32-emscripten` skipped: `deps/emsdk` submodule empty inside worktree) |

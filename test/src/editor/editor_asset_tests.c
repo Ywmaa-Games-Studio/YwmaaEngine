@@ -1208,9 +1208,177 @@ static u8 graph_preview_in_editor(void) {
     return true;
 }
 
+static u8 anim_graph_doc_roundtrip_and_mutations(void) {
+    u64 src_size = 0;
+    char* src = filesystem_read_file("assets/animations/character_locomotion.y_anim_graph", &src_size);
+    expect_to_be_true(src != 0 && src_size > 0);
+    ANIM_GRAPH_DOC* doc = anim_graph_doc_parse(src, src_size, "character_locomotion.y_anim_graph");
+    yfree(src);
+    expect_to_be_true(doc != 0);
+    expect_to_be_true(doc->node_count >= 3 && doc->param_count >= 3 && doc->mask_count >= 1);
+
+    char msg[160] = {0};
+    expect_to_be_true(anim_graph_doc_validate(doc, msg, sizeof(msg)));
+
+    // Canonical round-trip idempotency.
+    u64 len1 = 0, len2 = 0;
+    char* w1 = anim_graph_doc_write(doc, true, &len1);
+    expect_to_be_true(w1 != 0 && len1 > 0);
+    ANIM_GRAPH_DOC* doc2 = anim_graph_doc_parse(w1, len1, "rt.y_anim_graph");
+    expect_to_be_true(doc2 != 0);
+    char* w2 = anim_graph_doc_write(doc2, true, &len2);
+    expect_to_be_true(w2 != 0 && len1 == len2 && strcmp(w1, w2) == 0);
+    yfree(w1);
+    yfree(w2);
+    anim_graph_doc_destroy(doc2);
+
+    // Reference-safe node rename updates output & slot/state refs.
+    const i32 loco_idx = anim_graph_doc_node_find(doc, "locomotion");
+    expect_to_be_true(loco_idx >= 0);
+    expect_to_be_true(anim_graph_doc_node_rename(doc, (u32)loco_idx, "loco_renamed"));
+    const i32 sm_idx = anim_graph_doc_node_find(doc, "main_sm");
+    expect_to_be_true(sm_idx >= 0);
+    expect_string_to_be("loco_renamed", doc->nodes[sm_idx].sm.states[0].node);
+
+    // Param rename updates blend1d and transition conditions.
+    const i32 speed_idx = anim_graph_doc_param_find(doc, "speed");
+    expect_to_be_true(speed_idx >= 0);
+    expect_to_be_true(anim_graph_doc_param_rename(doc, (u32)speed_idx, "move_speed"));
+    expect_string_to_be("move_speed", doc->nodes[loco_idx].blend1d.param);
+    expect_to_be_true(anim_graph_doc_validate(doc, msg, sizeof(msg)));
+
+    // State rename & delete keeps transitions clean.
+    const i32 g_idx = anim_graph_doc_sm_state_find(&doc->nodes[sm_idx], "ground");
+    expect_to_be_true(g_idx >= 0);
+    expect_to_be_true(anim_graph_doc_sm_state_rename(&doc->nodes[sm_idx], (u32)g_idx, "loco_state"));
+    expect_string_to_be("loco_state", doc->nodes[sm_idx].sm.entry_state);
+
+    // Duplicate + wire + cycle detection.
+    const i32 l1 = anim_graph_doc_node_add(doc, YANIM_NODE_SLOT, "cyc_a", (Vector2){{{0, 0}}});
+    const i32 l2 = anim_graph_doc_node_add(doc, YANIM_NODE_SLOT, "cyc_b", (Vector2){{{100, 0}}});
+    expect_to_be_true(l1 >= 0 && l2 >= 0);
+    expect_to_be_true(anim_graph_doc_wire_connect(doc, (u32)l1, (u32)l2, 0));
+    expect_to_be_true(anim_graph_doc_wire_connect(doc, (u32)l2, (u32)l1, 0));
+    expect_to_be_false(anim_graph_doc_validate(doc, msg, sizeof(msg)));
+    expect_to_be_true(anim_graph_doc_node_delete(doc, (u32)l2));
+    expect_to_be_true(anim_graph_doc_node_delete(doc, (u32)l1));
+
+    // Duplicate node & mask rename.
+    const i32 dup = anim_graph_doc_node_duplicate(doc, (u32)loco_idx);
+    expect_to_be_true(dup >= 0);
+    expect_to_be_true(anim_graph_doc_mask_rename(doc, 0, "Torso"));
+    expect_to_be_true(anim_graph_doc_validate(doc, msg, sizeof(msg)));
+    expect_to_be_true(anim_graph_doc_node_delete(doc, (u32)dup));
+
+    // Auto-layout sets output_pos & node positions.
+    anim_graph_doc_auto_layout(doc);
+    expect_to_be_true(doc->has_output_pos);
+
+    anim_graph_doc_destroy(doc);
+    return true;
+}
+
+static u8 anim_graph_panel_edit_undo_save_reload(void) {
+    TEST_ASSETS test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    u64 size = 0;
+    void* bytes = filesystem_read_file("assets/models/Fox.glb", &size);
+    const char* graph_path = "res://animations/panel_test.y_anim_graph";
+    const char* graph_text =
+        "!version = 1\n"
+        "id = \"21111111-0000-4000-8000-0000000000aa\"\n"
+        "output = \"sm\"\n"
+        "\n[param name=\"speed\"]\ntype = \"float\"\nmin = 0\nmax = 4\n"
+        "\n[node name=\"loco\" type=\"blend_1d\"]\nparam = \"speed\"\nsamples = [{ clip = \"Survey\", x = 0 }, { clip = \"Walk\", x = 1 }]\n"
+        "\n[node name=\"sm\" type=\"state_machine\"]\nentry = \"ground\"\n"
+        "\n[state machine=\"sm\" name=\"ground\"]\nnode = \"loco\"\n";
+    expect_to_be_true(bytes && filesystem_write_file("res://models/fox.glb", bytes, size));
+    yfree(bytes);
+    expect_to_be_true(text_write(FOLDER "/assets/animations/panel_test.y_anim_graph", graph_text));
+    expect_to_be_true(editor_scene_open(editor, MAIN) && asset_registry_scan(resource_system_registry(), true, 0));
+    model_system_init();
+    anim_graph_system_init();
+
+    // Open in Animation Graph panel & verify initial clean/valid state.
+    expect_to_be_true(panel_anim_graph_open_path(editor, graph_path));
+    PANEL_ANIM_GRAPH_STATE* st = &editor->anim_graph;
+    expect_to_be_true(st->doc != 0 && st->is_valid && !panel_anim_graph_is_unsaved(editor));
+
+    // Attach to entity & start live preview.
+    SCENE_TREE* tree = editor->edit.tree;
+    const ENTITY_HANDLE crate = named(editor, "Crate");
+    ((MESH_INSTANCE_COMP*)yworld_get(tree->world, crate, tree->mesh_instance))->mesh = id_of("res://models/fox.glb");
+    ANIMATOR_COMP anim = ANIMATOR_COMP_DEFAULT;
+    anim.graph = id_of(graph_path);
+    yworld_add(tree->world, crate, tree->animator, &anim);
+    scene_tree_update(tree);
+    edit_selection_set(&editor->edit, crate);
+    expect_to_be_true(editor_animation_show(editor, crate));
+    editor_animation_step(editor, 0.0f);
+    work_wait();
+    editor_animation_step(editor, 0.05f);
+
+    // Edit: add a Slot node, wire sm -> slot -> output, verify dirty + undo/redo.
+    const u32 orig_nodes = st->doc->node_count;
+    u64 before_len = 0;
+    char* before = anim_graph_doc_write(st->doc, true, &before_len);
+    const i32 slot_i = anim_graph_doc_node_add(st->doc, YANIM_NODE_SLOT, "upper", (Vector2){{{420, 120}}});
+    const i32 sm_i = anim_graph_doc_node_find(st->doc, "sm");
+    expect_to_be_true(slot_i >= 0 && sm_i >= 0);
+    expect_to_be_true(anim_graph_doc_wire_connect(st->doc, (u32)sm_i, (u32)slot_i, 0));
+    expect_to_be_true(anim_graph_doc_wire_connect(st->doc, (u32)slot_i, ANIM_DOC_OUTPUT_NODE_ID, 0));
+    // Push via panel undo machinery by simulating a save-free edit with undo group.
+    yundo_group_begin(st->undo, "Add slot");
+    const u64 blen = strlen(before) + 1;
+    void* step_mem = yundo_push(st->undo, st->undo_type, 1U, 0, blen);
+    if (step_mem) memcpy(step_mem, before, blen);
+    yundo_group_end(st->undo);
+    yfree(before);
+    u64 after_len = 0;
+    char* after = anim_graph_doc_write(st->doc, true, &after_len);
+    string_free(st->current_text);
+    st->current_text = string_duplicate(after);
+    yfree(after);
+    st->is_dirty = strcmp(st->current_text, st->saved_text) != 0;
+    expect_to_be_true(panel_anim_graph_is_unsaved(editor));
+    expect_to_be_true(st->doc->node_count == orig_nodes + 1);
+
+    // Build both Pose Graph and State Machine views.
+    st->selected_node = sm_i;
+    frame(&test);
+    st->in_sm_view = true;
+    st->active_sm_node = (u32)sm_i;
+    st->selected_state = 0;
+    frame(&test);
+    st->in_sm_view = false;
+
+    // Undo and redo.
+    expect_to_be_true(panel_anim_graph_undo(editor));
+    expect_to_be_true(st->doc->node_count == orig_nodes);
+    expect_to_be_false(panel_anim_graph_is_unsaved(editor));
+    expect_to_be_true(panel_anim_graph_redo(editor));
+    expect_to_be_true(st->doc->node_count == orig_nodes + 1);
+    expect_to_be_true(panel_anim_graph_is_unsaved(editor));
+
+    // Save & verify reload.
+    expect_to_be_true(panel_anim_graph_save(editor));
+    expect_to_be_false(panel_anim_graph_is_unsaved(editor));
+    work_wait();
+    editor_animation_step(editor, 0.05f);
+    expect_to_be_true(scene_animation_graph_get(editor->animation.scene, crate) != 0);
+
+    editor_animation_hide(editor);
+    panel_anim_graph_reset(st);
+    end(&test);
+    return true;
+}
+
 void editor_asset_register_tests(void) {
     test_manager_register_test(places_are_kept, "Asset Browser: typed paths, back and forward, favorites and the look are kept");
     test_manager_register_test(files_are_sorted_and_made, "Asset Browser: the order of files, new scenes, renaming in the tree, and who uses what");
+    test_manager_register_test(anim_graph_doc_roundtrip_and_mutations, "Animation Graph Doc: canonical round-trip, ref-safe mutations and cycle validation");
+    test_manager_register_test(anim_graph_panel_edit_undo_save_reload, "Animation Graph Panel: open, edit, Pose/SM views, undo/redo, save and live reload");
     test_manager_register_test(folders_are_shown, "Asset Browser: folders, files, search and filters, without what is ignored");
     test_manager_register_test(open_scenes_follow_files, "Asset Browser: files are renamed and moved while the open scene uses them");
     test_manager_register_test(import_settings_are_kept, "Asset Inspector: settings wait for the import, and without a change the .import file stays");

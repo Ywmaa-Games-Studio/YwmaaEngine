@@ -28,6 +28,8 @@ Read it in this order the first time. Each page has a whole program that you can
 
 [WebAssembly (C, Zig, Rust)](wasm.md): sandboxed `.wasm` gameplay scripts with WAMR on native/Android/Quest and native `WebAssembly` on Web.
 
+[Mods](mods.md): `mod.yproj` manifests, capability sandboxing, dependency resolution, and priority-stacked `.ypak` asset overrides.
+
 ## Reference
 
 [All components, functions and types](reference/README.md), to look something up. In the Inspector, the **?** of a component opens its page.

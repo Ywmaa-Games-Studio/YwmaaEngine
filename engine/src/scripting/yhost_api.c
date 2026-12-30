@@ -1,6 +1,10 @@
 #include "scripting/yhost_api.h"
 
 #include "core/logger.h"
+#include "core/ymemory.h"
+#include "io/filesystem.h"
+#include "io/vfs.h"
+#include "io/vfs_pak.h"
 #include "math/ymath.h"
 
 #ifndef YSCRIPT_STANDALONE
@@ -11,6 +15,7 @@
 #ifndef YMEMORY_NO_THREADS
 #include <stdatomic.h>
 #endif
+#include <stdio.h>
 #include <string.h>
 
 #define YHOST_MAX_WORLDS 64U
@@ -786,5 +791,201 @@ b8 yhost_log(YSCRIPT_WORLD_HANDLE world, E_YSCRIPT_LOG_LEVEL level, const char* 
     }
     log_output(engine_level, "[script] %s", message);
     return true;
+}
+
+// ---- Sandboxed VFS, user storage & network gates ----
+
+static b8 has_dot_dot_segment(const char* rest) {
+    const char* p = rest;
+    while (*p) {
+        while (*p == '/') ++p;
+        if (!*p) break;
+        const char* start = p;
+        while (*p && *p != '/') ++p;
+        u64 len = (u64)(p - start);
+        if (len == 2U && start[0] == '.' && start[1] == '.') return true;
+    }
+    return false;
+}
+
+static b8 is_clean_user_rel_path(const char* rel_path) {
+    if (!rel_path || !rel_path[0]) return false;
+    u64 len = 0;
+    const char* p = rel_path;
+    if (*p == '/') return false;
+    while (*p) {
+        if ((u8)*p < 0x20U || *p == '\\' || *p == ':') return false;
+        ++len;
+        if (len >= VFS_PATH_MAX - 8U) return false;
+        ++p;
+    }
+    // Reject empty segments, "." and ".." segments, and trailing slash.
+    p = rel_path;
+    while (*p) {
+        const char* start = p;
+        while (*p && *p != '/') ++p;
+        u64 seg = (u64)(p - start);
+        if (seg == 0U) return false;
+        if (seg == 1U && start[0] == '.') return false;
+        if (seg == 2U && start[0] == '.' && start[1] == '.') return false;
+        if (*p == '/') {
+            ++p;
+            if (!*p) return false;  // trailing slash
+        }
+    }
+    return true;
+}
+
+b8 yhost_vfs_path_is_safe(const char* vfs_path, b8 allow_user_mount) {
+    if (!vfs_path || !vfs_path[0]) return false;
+    u64 len = 0;
+    for (const char* p = vfs_path; *p; ++p) {
+        if ((u8)*p < 0x20U || *p == '\\') return false;
+        ++len;
+        if (len >= VFS_PATH_MAX) return false;
+    }
+    if (!vfs_path_is(vfs_path)) return false;
+
+    const char* sep = strstr(vfs_path, "://");
+    if (!sep) return false;
+    if (has_dot_dot_segment(sep + 3)) return false;
+
+    char normal[VFS_PATH_MAX];
+    if (!vfs_path_normalize(vfs_path, normal, sizeof(normal))) return false;
+    const char* nsep = strstr(normal, "://");
+    if (!nsep) return false;
+    if (has_dot_dot_segment(nsep + 3)) return false;
+
+    u64 mount_len = (u64)(nsep - normal);
+    if (!allow_user_mount) {
+        return mount_len == 3U && memcmp(normal, "res", 3) == 0;
+    }
+    return mount_len == 4U && memcmp(normal, "user", 4) == 0;
+}
+
+b8 yhost_asset_resolve_id(YSCRIPT_WORLD_HANDLE world, ASSET_ID id, char* out_vfs_path, u32 path_cap) {
+    if (!out_vfs_path || path_cap == 0) return false;
+    out_vfs_path[0] = 0;
+    YHOST_WORLD_SLOT* slot = world_require(world, YSCRIPT_CAP_WORLD_READ, "yhost_asset_resolve_id");
+    if (!slot) return false;
+    if (!asset_id_is_valid(id)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    char resolved[VFS_PATH_MAX];
+    if (!vfs_pak_find_by_id("res", id, resolved)) return false;
+    u64 len = strlen(resolved);
+    if (len + 1U > (u64)path_cap) {
+        slot->last_error = YSCRIPT_ERR_NO_MEMORY;
+        return false;
+    }
+    memcpy(out_vfs_path, resolved, (size_t)(len + 1U));
+    return true;
+}
+
+b8 yhost_asset_read(YSCRIPT_WORLD_HANDLE world, const char* vfs_path, void* out_buf, u64 buf_cap, u64* out_size) {
+    if (out_size) *out_size = 0;
+    YHOST_WORLD_SLOT* slot = world_require(world, YSCRIPT_CAP_WORLD_READ, "yhost_asset_read");
+    if (!slot) return false;
+    if (!yhost_vfs_path_is_safe(vfs_path, false)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        PRINT_WARNING("yhost: 'yhost_asset_read' rejected unsafe path '%s'.", vfs_path ? vfs_path : "(null)");
+        return false;
+    }
+    char normal[VFS_PATH_MAX];
+    if (!vfs_path_normalize(vfs_path, normal, sizeof(normal))) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    u64 file_size = 0;
+    void* data = filesystem_read_file(normal, &file_size);
+    if (!data) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    if (out_size) *out_size = file_size;
+    if (file_size > buf_cap || (file_size > 0 && !out_buf)) {
+        yfree(data);
+        slot->last_error = YSCRIPT_ERR_NO_MEMORY;
+        return false;
+    }
+    if (file_size > 0) memcpy(out_buf, data, (size_t)file_size);
+    yfree(data);
+    return true;
+}
+
+b8 yhost_fs_user_read(YSCRIPT_WORLD_HANDLE world, const char* rel_path, void* out_buf, u64 buf_cap, u64* out_size) {
+    if (out_size) *out_size = 0;
+    YHOST_WORLD_SLOT* slot = world_require(world, YSCRIPT_CAP_FS_USER_READ, "yhost_fs_user_read");
+    if (!slot) return false;
+    if (!is_clean_user_rel_path(rel_path)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        PRINT_WARNING("yhost: 'yhost_fs_user_read' rejected unsafe path '%s'.", rel_path ? rel_path : "(null)");
+        return false;
+    }
+    char full[VFS_PATH_MAX];
+    int n = snprintf(full, sizeof(full), "user://%s", rel_path);
+    if (n <= 0 || (u64)n >= sizeof(full) || !yhost_vfs_path_is_safe(full, true)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    if (slot->binding.fs_ops && slot->binding.fs_ops->user_read) {
+        return slot->binding.fs_ops->user_read(slot->binding.fs_ops_ctx, rel_path, out_buf, buf_cap, out_size);
+    }
+    u64 file_size = 0;
+    void* data = filesystem_read_file(full, &file_size);
+    if (!data) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    if (out_size) *out_size = file_size;
+    if (file_size > buf_cap || (file_size > 0 && !out_buf)) {
+        yfree(data);
+        slot->last_error = YSCRIPT_ERR_NO_MEMORY;
+        return false;
+    }
+    if (file_size > 0) memcpy(out_buf, data, (size_t)file_size);
+    yfree(data);
+    return true;
+}
+
+b8 yhost_fs_user_write(YSCRIPT_WORLD_HANDLE world, const char* rel_path, const void* data, u64 size) {
+    YHOST_WORLD_SLOT* slot = world_require(world, YSCRIPT_CAP_FS_USER_WRITE, "yhost_fs_user_write");
+    if (!slot) return false;
+    if (size > 0 && !data) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    if (!is_clean_user_rel_path(rel_path)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        PRINT_WARNING("yhost: 'yhost_fs_user_write' rejected unsafe path '%s'.", rel_path ? rel_path : "(null)");
+        return false;
+    }
+    char full[VFS_PATH_MAX];
+    int n = snprintf(full, sizeof(full), "user://%s", rel_path);
+    if (n <= 0 || (u64)n >= sizeof(full) || !yhost_vfs_path_is_safe(full, true)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        return false;
+    }
+    if (slot->binding.fs_ops && slot->binding.fs_ops->user_write) {
+        return slot->binding.fs_ops->user_write(slot->binding.fs_ops_ctx, rel_path, data, size);
+    }
+    return filesystem_write_file(full, data, size);
+}
+
+b8 yhost_net_http_get(YSCRIPT_WORLD_HANDLE world, const char* url, void* out_buf, u64 buf_cap, u64* out_size) {
+    if (out_size) *out_size = 0;
+    YHOST_WORLD_SLOT* slot = world_require(world, YSCRIPT_CAP_NET_HTTP, "yhost_net_http_get");
+    if (!slot) return false;
+    if (!url || (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)) {
+        slot->last_error = YSCRIPT_ERR_INVALID_ARG;
+        PRINT_WARNING("yhost: 'yhost_net_http_get' rejected invalid URL '%s'.", url ? url : "(null)");
+        return false;
+    }
+    if (slot->binding.net_ops && slot->binding.net_ops->http_get) {
+        return slot->binding.net_ops->http_get(slot->binding.net_ops_ctx, url, out_buf, buf_cap, out_size);
+    }
+    slot->last_error = YSCRIPT_ERR_NOT_SUPPORTED;
+    return false;
 }
 

@@ -51,6 +51,15 @@ typedef struct YHOST_AUDIO_OPS {
     b8 (*is_playing)(void* ctx, ENTITY_HANDLE entity);
 } YHOST_AUDIO_OPS;
 
+typedef struct YHOST_FS_OPS {
+    b8 (*user_read)(void* ctx, const char* rel_path, void* out_buf, u64 buf_cap, u64* out_size);
+    b8 (*user_write)(void* ctx, const char* rel_path, const void* data, u64 size);
+} YHOST_FS_OPS;
+
+typedef struct YHOST_NET_OPS {
+    b8 (*http_get)(void* ctx, const char* url, void* out_buf, u64 buf_cap, u64* out_size);
+} YHOST_NET_OPS;
+
 typedef struct YHOST_WORLD_BINDING {
     YWORLD* world;                         // Required (or inferred from tree->world).
     SCENE_TREE* tree;                      // Optional: enables hierarchy, naming, and auto-dirty transforms.
@@ -62,6 +71,10 @@ typedef struct YHOST_WORLD_BINDING {
     void* physics_ops_ctx;
     const YHOST_AUDIO_OPS* audio_ops;      // Optional override.
     void* audio_ops_ctx;
+    const YHOST_FS_OPS* fs_ops;            // Optional override for user:// reads/writes.
+    void* fs_ops_ctx;
+    const YHOST_NET_OPS* net_ops;          // Optional override for http GET requests.
+    void* net_ops_ctx;
 } YHOST_WORLD_BINDING;
 
 // ---- Host world registration & capability stack (for engine / runtime) ----
@@ -148,4 +161,27 @@ YAPI b8 yhost_event_pop(YSCRIPT_WORLD_HANDLE world, YSCRIPT_EVENT* out_event);
 // ---- Logging (requires YSCRIPT_CAP_LOG) ----
 
 YAPI b8 yhost_log(YSCRIPT_WORLD_HANDLE world, E_YSCRIPT_LOG_LEVEL level, const char* message);
+
+// ---- Sandboxed VFS, user storage & network gates ----
+
+/**
+ * @brief Validates that `vfs_path` is strictly sandboxed to `res://` (or `user://` when
+ *        `allow_user_mount` is true), with no control characters, backslashes, or `..` segments.
+ */
+YAPI b8 yhost_vfs_path_is_safe(const char* vfs_path, b8 allow_user_mount);
+
+/** @brief Resolves an ASSET_ID inside the active `res://` `.ypak` stack (requires YSCRIPT_CAP_WORLD_READ). */
+YAPI b8 yhost_asset_resolve_id(YSCRIPT_WORLD_HANDLE world, ASSET_ID id, char* out_vfs_path, u32 path_cap);
+
+/** @brief Reads a read-only asset strictly inside `res://` (requires YSCRIPT_CAP_WORLD_READ). */
+YAPI b8 yhost_asset_read(YSCRIPT_WORLD_HANDLE world, const char* vfs_path, void* out_buf, u64 buf_cap, u64* out_size);
+
+/** @brief Reads a relative path strictly inside `user://` (requires YSCRIPT_CAP_FS_USER_READ). */
+YAPI b8 yhost_fs_user_read(YSCRIPT_WORLD_HANDLE world, const char* rel_path, void* out_buf, u64 buf_cap, u64* out_size);
+
+/** @brief Writes a relative path strictly inside `user://` (requires YSCRIPT_CAP_FS_USER_WRITE). */
+YAPI b8 yhost_fs_user_write(YSCRIPT_WORLD_HANDLE world, const char* rel_path, const void* data, u64 size);
+
+/** @brief Performs an HTTP/HTTPS GET via bound net_ops (requires YSCRIPT_CAP_NET_HTTP). */
+YAPI b8 yhost_net_http_get(YSCRIPT_WORLD_HANDLE world, const char* url, void* out_buf, u64 buf_cap, u64* out_size);
 

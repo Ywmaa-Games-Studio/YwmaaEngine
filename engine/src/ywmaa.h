@@ -25,6 +25,7 @@
 #include "scripting/script_native.h"
 #include "scripting/script_wasm.h"
 #include "scripting/yhost_api.h"
+#include "scripting/ymod_loader.h"
 #include "scripting/yscript_backend.h"
 
 #ifndef YSCRIPT_STANDALONE

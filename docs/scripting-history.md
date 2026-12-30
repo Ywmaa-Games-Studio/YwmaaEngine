@@ -112,3 +112,32 @@ Implemented the opt-outable WebAssembly `SCRIPT_BACKEND` (`-Dscript-wasm=true|fa
 
 ### Next
 - **Step 4 (`Capability-Based Mod Loader (mod.yproj & .ypak Overlays)`)** fits cleanly in the next session.
+
+## Step 4: Capability-Based Mod Loader (`mod.yproj` & `.ypak` Overlays) (2026-12-30)
+
+Implemented the capability-based mod loader and sandboxed VFS / user-FS / HTTP host gates in an isolated git worktree (`scripting-step4`).
+
+### What was added
+- **`engine/src/scripting/yhost_api.{h,c}`:**
+  - Added optional injectable `YHOST_FS_OPS` (`user_read`, `user_write`) and `YHOST_NET_OPS` (`http_get`) appended to `YHOST_WORLD_BINDING` (preserving compatibility with existing callers).
+  - Added `yhost_vfs_path_is_safe` (strictly sandboxing reads to `res://` or `user://` when `allow_user_mount` is true; rejecting control chars, backslashes, host paths, and `..` segments before/after normalization), `yhost_asset_resolve_id`, `yhost_asset_read` (`YSCRIPT_CAP_WORLD_READ`), `yhost_fs_user_read` (`YSCRIPT_CAP_FS_USER_READ`), `yhost_fs_user_write` (`YSCRIPT_CAP_FS_USER_WRITE`), and `yhost_net_http_get` (`YSCRIPT_CAP_NET_HTTP`).
+- **`engine/src/scripting/ymod_loader.{h,c}`** (included from `engine/src/ywmaa.h`):
+  - Parses `mod.yproj` (`ytext`) manifests from text, file, `.ypak` file (`vfs_pak_peek_file`), or in-memory `.ypak` buffers (temporary private mount unmounted immediately). Validates required UUID `id`, non-empty `name`, SemVer `version`, optional `engine_version` (rejects `YVERSION_COMPAT_NEWER_ENGINE`), safe relative `entry.script` (`ymod_rel_path_is_safe`), `[dependencies]` (UUID or name, string or `{ version, optional }` table), least-privilege `[capabilities]`, and `[limits]`.
+  - Zero-global `YMOD_LOADER` supporting staging from `.ypak` files, copied in-memory `.ypak` buffers, directories, and `ymod_loader_scan_directory` (sorted `*.ypak` and subdirectories containing `mod.yproj`), rejecting duplicate IDs.
+  - Deterministic Kahn topological dependency sort (`ymod_loader_resolve_order`) checking missing required dependencies, SemVer constraints (`""`, `*`, `=`, `==`, `>=`, `>`, `<=`, `<`, `^`), self-dependencies, and cycles, with tie-breaking on `(priority, name, id)`.
+  - Least-privilege capability enforcement: `YMOD_CAP_DANGEROUS` (`fs_user_read | fs_user_write | net_http`) is never granted silently under default policy; supports optional `PFN_YMOD_CAPABILITY_APPROVE` callback; logs denied capabilities; clamps `memory_mib` (default max 64 MiB) and `tick_fuel` (default max 5,000,000).
+  - Mounts `.ypak` overlays onto `res://` at `YMOD_OVERLAY_PRIORITY_BASE + load_order_index` only when `YSCRIPT_CAP_ASSETS_OVERRIDE` is granted, mounts directory mods read-only under private `mod_<slot>` mounts, reads `entry.script` from the mod's own archive/folder (preventing script hijacking by higher-priority overlays), rolls back cleanly on script load errors, and supports safe `ymod_loader_unload` (`YMOD_ERR_HAS_DEPENDENTS` or `cascade = true`) and `ymod_loader_unload_all` restoring base game assets.
+- **Tests, build & docs:**
+  - Added `test/src/scripting/mod_tests.{h,c}` (registered in `test/src/scripting/scripting_tests.c` and linked in `addScriptingProgram` alongside `ymod_loader.c` and `vfs_pak.c`): manifest parsing/validation/path-safety/SemVer, diamond DAG topo sort & cycle detection, `.ypak` overlay `ASSET_ID` override & read-only VFS & unload restore, dangerous capability denial & limit clamping & explicit approval, end-to-end asset-only + WASM code mod (with mock fallback when `-Dscript-wasm=false`) + hostile sandbox (capability denial & fuel abort), and disk directory + `scan_directory`.
+  - Added `docs/scripting/mods.md` and linked it from `docs/scripting/README.md`.
+
+### Verification
+- `zig build test-scripting`: passed all 5 binaries (`ReleaseSafe`, `Debug`+`YMEMORY_DEBUG=1`, `NoThreads ReleaseSafe`, `NoThreads Debug`+`YMEMORY_DEBUG=1`, `scripting_test_no_wasm`) + ELF symbol check; zero leaks.
+- `zig build test-scripting -Dscript-wasm=false`: passed.
+- `zig build test-docs`: passed (`All examples of docs/scripting work.`).
+- `zig build test -Dui=ywmaa,imgui`: passed (exit 0; `test-unit` shards `233 + 239 + 210 + 162 = 844 passed, 0 failed, 1 skipped`; all standalone suites incl. `test-physics` 36/36, `test-determinism` 3/3, `test-scripting`, `test-docs` passed).
+- `zig build -Dscript-wasm=false`, `zig build -Dui=none`: passed (exit 0).
+- Cross-builds: Windows (`x86_64-windows-gnu`), Web (`wasm32-emscripten` with `emcc` link), Android (`aarch64-linux-android`, ReleaseFast), and Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast) all passed (exit 0).
+
+### Next
+- **Step 5 (`Optional YScript Plugin (-Dscript-yscript, from y_script Branch)`)** fits cleanly in the next session.

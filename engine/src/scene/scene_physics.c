@@ -1494,4 +1494,429 @@ ENTITY_HANDLE scene_physics_entity_get(const SCENE_PHYSICS* physics, u64 user_da
     return physics->bodies[index].entity;
 }
 
+//START Snapshots
+
+#define SCENE_PHYS_SNAP_MAGIC 0x31505359U  // "YSP1"
+#define SCENE_PHYS_SNAP_VERSION 1U
+
+typedef struct SP_BUF_WRITER {
+    u8* dst;
+    u64 cap;
+    u64 pos;
+    b8 overflow;
+} SP_BUF_WRITER;
+
+typedef struct SP_BUF_READER {
+    const u8* src;
+    u64 size;
+    u64 pos;
+} SP_BUF_READER;
+
+static void sp_write(SP_BUF_WRITER* w, const void* data, u64 len) {
+    if (w->dst && !w->overflow && w->pos + len <= w->cap) {
+        if (len) memcpy(w->dst + w->pos, data, (size_t)len);
+    } else if (w->dst) {
+        w->overflow = true;
+    }
+    w->pos += len;
+}
+
+static b8 sp_read(SP_BUF_READER* r, void* out, u64 len) {
+    if (r->pos > r->size || len > r->size - r->pos) return false;
+    if (len && out) memcpy(out, r->src + r->pos, (size_t)len);
+    r->pos += len;
+    return true;
+}
+
+static u64 sp_fnv(u64 h, const void* data, u64 len) {
+    const u8* p = (const u8*)data;
+    for (u64 i = 0; i < len; ++i) {
+        h ^= (u64)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+typedef struct SP_SNAP_HEADER {
+    u32 magic;
+    u32 version;
+    u64 step;
+    YFIXED_STEPPER stepper;
+    u8 has_world;
+    u8 is_drawing;
+    u8 followers_unsorted;
+    u8 is_new_frame;
+    u8 had_step;
+    u8 _pad[3];
+    u32 pairs_now;
+    u32 area_events_step;
+    u32 contact_events_step;
+    u32 body_count;
+    u32 live_body_count;
+    u32 list_counts[LIST_COUNT];
+    u32 pair_counts[2];
+    u32 area_event_count;
+    u32 contact_event_count;
+    u32 carried_count;
+    u64 jolt_size;
+} SP_SNAP_HEADER;
+
+typedef struct SP_SNAP_BODY_RECORD {
+    u32 index;
+    u32 serial;
+    ENTITY_HANDLE entity;
+    u8 kind;
+    u8 has_target;
+    u8 is_teleport;
+    u8 is_resting;
+    u8 has_parent;
+    u8 is_parent_mirrored;
+    u8 reports_stay;
+    u8 detects_static;
+    u8 warnings;
+    u8 has_character;
+    u8 _pad[2];
+    u32 depth;
+    u64 awake_step;
+    YPHYS_BODY_HANDLE body;
+    BODY_SETTINGS settings;
+    Vector3 constant_force;
+    TRANSFORM_COMP seen;
+    Vector3 seen_linear;
+    Vector3 seen_angular;
+    PLACE place;
+    PLACE from;
+    PLACE to;
+    Matrice4 parent;
+    Matrice4 parent_inverse;
+    Quaternion parent_rotation;
+} SP_SNAP_BODY_RECORD;
+
+typedef struct SP_SNAP_CHAR_RECORD {
+    YPHYS_CHARACTER_HANDLE handle;
+    YPHYS_CHARACTER_DESC desc;
+    Matrice4 scale;
+    YPHYS_CHARACTER_STATE state;
+    u32 first_carried;
+} SP_SNAP_CHAR_RECORD;
+
+b8 scene_physics_snapshot_save(const SCENE_PHYSICS* physics, void* out_buffer, u64 buffer_capacity, u64* out_size) {
+    if (!physics || !out_size) return false;
+
+    u32 live_count = 0U;
+    for (u32 i = 0; i < physics->body_capacity; ++i) {
+        if (entity_handle_is_valid(physics->bodies[i].entity)) ++live_count;
+    }
+
+    u64 jolt_size = 0ULL;
+    if (physics->has_world) {
+        if (!yphysics_world_snapshot_save(physics->shapes.world, 0, 0, &jolt_size)) return false;
+    }
+
+    SP_SNAP_HEADER hdr = {0};
+    hdr.magic = SCENE_PHYS_SNAP_MAGIC;
+    hdr.version = SCENE_PHYS_SNAP_VERSION;
+    hdr.step = physics->step;
+    hdr.stepper = physics->stepper;
+    hdr.has_world = physics->has_world ? 1U : 0U;
+    hdr.is_drawing = physics->is_drawing ? 1U : 0U;
+    hdr.followers_unsorted = physics->followers_unsorted ? 1U : 0U;
+    hdr.is_new_frame = physics->is_new_frame ? 1U : 0U;
+    hdr.had_step = physics->had_step ? 1U : 0U;
+    hdr.pairs_now = physics->pairs_now;
+    hdr.area_events_step = physics->area_events_step;
+    hdr.contact_events_step = physics->contact_events_step;
+    hdr.body_count = physics->body_count;
+    hdr.live_body_count = live_count;
+    for (u32 i = 0; i < LIST_COUNT; ++i) hdr.list_counts[i] = physics->lists[i].count;
+    hdr.pair_counts[0] = physics->pairs[0].count;
+    hdr.pair_counts[1] = physics->pairs[1].count;
+    hdr.area_event_count = physics->area_events.count;
+    hdr.contact_event_count = physics->contact_events.count;
+    hdr.carried_count = physics->carried.count;
+    hdr.jolt_size = jolt_size;
+
+    SP_BUF_WRITER w = {.dst = (u8*)out_buffer, .cap = buffer_capacity, .pos = 0ULL, .overflow = false};
+    sp_write(&w, &hdr, sizeof(hdr));
+
+    for (u32 i = 0; i < physics->body_capacity; ++i) {
+        const BODY* b = &physics->bodies[i];
+        if (!entity_handle_is_valid(b->entity)) continue;
+        SP_SNAP_BODY_RECORD rec = {0};
+        rec.index = i;
+        rec.serial = b->serial;
+        rec.entity = b->entity;
+        rec.kind = b->kind;
+        rec.has_target = b->has_target;
+        rec.is_teleport = b->is_teleport;
+        rec.is_resting = b->is_resting;
+        rec.has_parent = b->has_parent;
+        rec.is_parent_mirrored = b->is_parent_mirrored;
+        rec.reports_stay = b->reports_stay;
+        rec.detects_static = b->detects_static;
+        rec.warnings = b->warnings;
+        rec.has_character = b->character ? 1U : 0U;
+        rec.depth = b->depth;
+        rec.awake_step = b->awake_step;
+        rec.body = b->body;
+        rec.settings = b->settings;
+        rec.constant_force = b->constant_force;
+        rec.seen = b->seen;
+        rec.seen_linear = b->seen_linear;
+        rec.seen_angular = b->seen_angular;
+        rec.place = b->place;
+        rec.from = b->from;
+        rec.to = b->to;
+        rec.parent = b->parent;
+        rec.parent_inverse = b->parent_inverse;
+        rec.parent_rotation = b->parent_rotation;
+        sp_write(&w, &rec, sizeof(rec));
+        if (b->character) {
+            SP_SNAP_CHAR_RECORD cr = {
+                .handle = b->character->handle,
+                .desc = b->character->desc,
+                .scale = b->character->scale,
+                .state = b->character->state,
+                .first_carried = b->character->first_carried,
+            };
+            sp_write(&w, &cr, sizeof(cr));
+        }
+    }
+
+    for (u32 i = 0; i < LIST_COUNT; ++i) {
+        if (physics->lists[i].count) sp_write(&w, physics->lists[i].items, (u64)physics->lists[i].count * sizeof(u32));
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        if (physics->pairs[i].count) sp_write(&w, physics->pairs[i].items, (u64)physics->pairs[i].count * sizeof(PAIR));
+    }
+    if (physics->area_events.count) sp_write(&w, physics->area_events.items, (u64)physics->area_events.count * sizeof(PHYSICS_AREA_EVENT));
+    if (physics->contact_events.count) sp_write(&w, physics->contact_events.items, (u64)physics->contact_events.count * sizeof(PHYSICS_CONTACT_EVENT));
+    if (physics->carried.count) sp_write(&w, physics->carried.items, (u64)physics->carried.count * sizeof(CARRIED));
+
+    if (physics->has_world && jolt_size) {
+        if (out_buffer && !w.overflow && w.pos + jolt_size <= w.cap) {
+            u64 written = 0ULL;
+            if (!yphysics_world_snapshot_save(physics->shapes.world, w.dst + w.pos, w.cap - w.pos, &written) || written != jolt_size) {
+                return false;
+            }
+        } else if (out_buffer) {
+            w.overflow = true;
+        }
+        w.pos += jolt_size;
+    }
+
+    *out_size = w.pos;
+    return !out_buffer || !w.overflow;
+}
+
+static b8 sp_buffer_ensure(BUFFER* buf, u32 count, u32 item_size) {
+    if (count <= buf->capacity) return true;
+    u32 cap = buf->capacity ? buf->capacity : 64U;
+    while (cap < count) cap *= 2U;
+    void* grown = yreallocate(buf->items, (u64)buf->capacity * item_size, (u64)cap * item_size, MEMORY_TAG_PHYSICS);
+    if (!grown) return false;
+    buf->items = grown;
+    buf->capacity = cap;
+    return true;
+}
+
+b8 scene_physics_snapshot_restore(SCENE_PHYSICS* physics, const void* buffer, u64 size) {
+    if (!physics || !buffer || size < sizeof(SP_SNAP_HEADER)) return false;
+
+    SP_BUF_READER r = {.src = (const u8*)buffer, .size = size, .pos = 0ULL};
+    SP_SNAP_HEADER hdr;
+    if (!sp_read(&r, &hdr, sizeof(hdr))) return false;
+    if (hdr.magic != SCENE_PHYS_SNAP_MAGIC || hdr.version != SCENE_PHYS_SNAP_VERSION) return false;
+    if (hdr.pairs_now > 1U || (hdr.has_world != 0U) != (physics->has_world != 0U)) return false;
+    if (hdr.live_body_count > physics->body_capacity) return false;
+    for (u32 i = 0; i < LIST_COUNT; ++i) {
+        if (hdr.list_counts[i] > physics->body_capacity) return false;
+    }
+
+    // Pass 1: validate body records & compute section offsets without mutating state.
+    const u64 bodies_pos = r.pos;
+    for (u32 k = 0; k < hdr.live_body_count; ++k) {
+        SP_SNAP_BODY_RECORD rec;
+        if (!sp_read(&r, &rec, sizeof(rec))) return false;
+        if (rec.index >= physics->body_capacity) return false;
+        const BODY* b = &physics->bodies[rec.index];
+        if (!entity_handle_is_valid(b->entity) || b->serial != rec.serial) return false;
+        if ((b->character != 0) != (rec.has_character != 0U)) return false;
+        if (rec.has_character) {
+            SP_SNAP_CHAR_RECORD cr;
+            if (!sp_read(&r, &cr, sizeof(cr))) return false;
+        }
+    }
+
+    const u64 lists_pos = r.pos;
+    for (u32 i = 0; i < LIST_COUNT; ++i) {
+        if (!sp_read(&r, 0, (u64)hdr.list_counts[i] * sizeof(u32))) return false;
+    }
+    const u64 pairs0_pos = r.pos;
+    if (!sp_read(&r, 0, (u64)hdr.pair_counts[0] * sizeof(PAIR))) return false;
+    const u64 pairs1_pos = r.pos;
+    if (!sp_read(&r, 0, (u64)hdr.pair_counts[1] * sizeof(PAIR))) return false;
+    const u64 area_pos = r.pos;
+    if (!sp_read(&r, 0, (u64)hdr.area_event_count * sizeof(PHYSICS_AREA_EVENT))) return false;
+    const u64 contact_pos = r.pos;
+    if (!sp_read(&r, 0, (u64)hdr.contact_event_count * sizeof(PHYSICS_CONTACT_EVENT))) return false;
+    const u64 carried_pos = r.pos;
+    if (!sp_read(&r, 0, (u64)hdr.carried_count * sizeof(CARRIED))) return false;
+    const u64 jolt_pos = r.pos;
+    if (!sp_read(&r, 0, hdr.jolt_size)) return false;
+    if (r.pos != size) return false;
+
+    // Pre-grow dynamic buffers before mutating physics state.
+    if (!sp_buffer_ensure(&physics->pairs[0], hdr.pair_counts[0], sizeof(PAIR)) ||
+        !sp_buffer_ensure(&physics->pairs[1], hdr.pair_counts[1], sizeof(PAIR)) ||
+        !sp_buffer_ensure(&physics->area_events, hdr.area_event_count, sizeof(PHYSICS_AREA_EVENT)) ||
+        !sp_buffer_ensure(&physics->contact_events, hdr.contact_event_count, sizeof(PHYSICS_CONTACT_EVENT)) ||
+        !sp_buffer_ensure(&physics->carried, hdr.carried_count, sizeof(CARRIED))) {
+        return false;
+    }
+
+    // Restore underlying Jolt world first; abort cleanly if rejected.
+    if (physics->has_world && hdr.jolt_size) {
+        if (!yphysics_world_snapshot_restore(physics->shapes.world, r.src + jolt_pos, hdr.jolt_size)) {
+            return false;
+        }
+    }
+
+    // Pass 2: restore global state & bodies.
+    physics->step = hdr.step;
+    physics->stepper = hdr.stepper;
+    physics->is_drawing = hdr.is_drawing != 0U;
+    physics->followers_unsorted = hdr.followers_unsorted != 0U;
+    physics->is_new_frame = hdr.is_new_frame != 0U;
+    physics->had_step = hdr.had_step != 0U;
+    physics->pairs_now = hdr.pairs_now;
+    physics->area_events_step = hdr.area_events_step;
+    physics->contact_events_step = hdr.contact_events_step;
+    physics->body_count = hdr.body_count;
+
+    r.pos = bodies_pos;
+    for (u32 k = 0; k < hdr.live_body_count; ++k) {
+        SP_SNAP_BODY_RECORD rec;
+        sp_read(&r, &rec, sizeof(rec));
+        BODY* b = &physics->bodies[rec.index];
+        b->entity = rec.entity;
+        b->serial = rec.serial;
+        b->kind = rec.kind;
+        b->has_target = rec.has_target;
+        b->is_teleport = rec.is_teleport;
+        b->is_resting = rec.is_resting;
+        b->has_parent = rec.has_parent;
+        b->is_parent_mirrored = rec.is_parent_mirrored;
+        b->reports_stay = rec.reports_stay;
+        b->detects_static = rec.detects_static;
+        b->warnings = rec.warnings;
+        b->depth = rec.depth;
+        b->awake_step = rec.awake_step;
+        b->body = rec.body;
+        b->settings = rec.settings;
+        b->constant_force = rec.constant_force;
+        b->seen = rec.seen;
+        b->seen_linear = rec.seen_linear;
+        b->seen_angular = rec.seen_angular;
+        b->place = rec.place;
+        b->from = rec.from;
+        b->to = rec.to;
+        b->parent = rec.parent;
+        b->parent_inverse = rec.parent_inverse;
+        b->parent_rotation = rec.parent_rotation;
+        for (u32 l = 0; l < LIST_COUNT; ++l) b->at[l] = NOT_IN_LIST;
+        if (rec.has_character) {
+            SP_SNAP_CHAR_RECORD cr;
+            sp_read(&r, &cr, sizeof(cr));
+            b->character->handle = cr.handle;
+            b->character->desc = cr.desc;
+            b->character->scale = cr.scale;
+            b->character->state = cr.state;
+            b->character->first_carried = cr.first_carried;
+        }
+    }
+
+    r.pos = lists_pos;
+    for (u32 i = 0; i < LIST_COUNT; ++i) {
+        physics->lists[i].count = hdr.list_counts[i];
+        if (hdr.list_counts[i]) {
+            sp_read(&r, physics->lists[i].items, (u64)hdr.list_counts[i] * sizeof(u32));
+            const u32* items = (const u32*)physics->lists[i].items;
+            for (u32 k = 0; k < hdr.list_counts[i]; ++k) {
+                physics->bodies[items[k]].at[i] = k;
+            }
+        }
+    }
+    r.pos = pairs0_pos;
+    physics->pairs[0].count = hdr.pair_counts[0];
+    if (hdr.pair_counts[0]) sp_read(&r, physics->pairs[0].items, (u64)hdr.pair_counts[0] * sizeof(PAIR));
+    r.pos = pairs1_pos;
+    physics->pairs[1].count = hdr.pair_counts[1];
+    if (hdr.pair_counts[1]) sp_read(&r, physics->pairs[1].items, (u64)hdr.pair_counts[1] * sizeof(PAIR));
+    r.pos = area_pos;
+    physics->area_events.count = hdr.area_event_count;
+    if (hdr.area_event_count) sp_read(&r, physics->area_events.items, (u64)hdr.area_event_count * sizeof(PHYSICS_AREA_EVENT));
+    r.pos = contact_pos;
+    physics->contact_events.count = hdr.contact_event_count;
+    if (hdr.contact_event_count) sp_read(&r, physics->contact_events.items, (u64)hdr.contact_event_count * sizeof(PHYSICS_CONTACT_EVENT));
+    r.pos = carried_pos;
+    physics->carried.count = hdr.carried_count;
+    if (hdr.carried_count) sp_read(&r, physics->carried.items, (u64)hdr.carried_count * sizeof(CARRIED));
+    return true;
+}
+
+b8 scene_physics_snapshot_hash(const SCENE_PHYSICS* physics, u64* out_hash) {
+    if (!physics || !out_hash) return false;
+    u64 h = 14695981039346656037ULL;
+    h = sp_fnv(h, &physics->step, sizeof(physics->step));
+    h = sp_fnv(h, &physics->pairs_now, sizeof(physics->pairs_now));
+    for (u32 i = 0; i < physics->body_capacity; ++i) {
+        const BODY* b = &physics->bodies[i];
+        if (!entity_handle_is_valid(b->entity)) continue;
+        h = sp_fnv(h, &i, sizeof(i));
+        h = sp_fnv(h, &b->serial, sizeof(b->serial));
+        h = sp_fnv(h, &b->place, sizeof(b->place));
+        h = sp_fnv(h, &b->seen_linear, sizeof(b->seen_linear));
+        h = sp_fnv(h, &b->seen_angular, sizeof(b->seen_angular));
+        if (b->character) {
+            h = sp_fnv(h, &b->character->state, sizeof(b->character->state));
+        }
+    }
+    const BUFFER* p = &physics->pairs[physics->pairs_now];
+    if (p->count) h = sp_fnv(h, p->items, (u64)p->count * sizeof(PAIR));
+    if (physics->area_events.count) h = sp_fnv(h, physics->area_events.items, (u64)physics->area_events.count * sizeof(PHYSICS_AREA_EVENT));
+    if (physics->contact_events.count) h = sp_fnv(h, physics->contact_events.items, (u64)physics->contact_events.count * sizeof(PHYSICS_CONTACT_EVENT));
+    if (physics->has_world) {
+        u64 jh = 0ULL;
+        if (!yphysics_world_snapshot_hash(physics->shapes.world, &jh)) return false;
+        h = sp_fnv(h, &jh, sizeof(jh));
+    }
+    *out_hash = h;
+    return true;
+}
+
+static b8 sp_hook_save(void* user_data, void* out_buf, u64 capacity, u64* out_size) {
+    return scene_physics_snapshot_save((const SCENE_PHYSICS*)user_data, out_buf, capacity, out_size);
+}
+
+static b8 sp_hook_restore(void* user_data, const void* buf, u64 size) {
+    return scene_physics_snapshot_restore((SCENE_PHYSICS*)user_data, buf, size);
+}
+
+static b8 sp_hook_hash(void* user_data, u64* out_hash) {
+    return scene_physics_snapshot_hash((const SCENE_PHYSICS*)user_data, out_hash);
+}
+
+YWORLD_SNAPSHOT_HOOK scene_physics_snapshot_hook(SCENE_PHYSICS* physics) {
+    return (YWORLD_SNAPSHOT_HOOK){
+        .name = "scene_physics",
+        .user_data = physics,
+        .save = sp_hook_save,
+        .restore = sp_hook_restore,
+        .hash = sp_hook_hash,
+    };
+}
+
+//END Snapshots
+
 //END What others ask

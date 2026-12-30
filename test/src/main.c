@@ -72,6 +72,7 @@
 #include "core/yundo_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_jobs_tests.h"
+#include "scene/yworld_snapshot_tests.h"
 #include "scene/yworld_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/render_extract_tests.h"
@@ -197,6 +198,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(ui_nav_register_tests);
     test_manager_group(yworld_register_tests);
     test_manager_group(yworld_jobs_register_tests);
+    test_manager_group(yworld_snapshot_register_tests);
     test_manager_group(scene_tree_register_tests);
     test_manager_group(scene_file_register_tests);
     test_manager_group(scene_inherit_register_tests);

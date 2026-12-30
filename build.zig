@@ -200,6 +200,7 @@ pub fn build(b: *std.Build) !void {
     try engine_flags.append("-Werror");
     try engine_flags.append("-Wno-gnu");
     try engine_flags.append("-Wno-missing-braces");
+    try engine_flags.append("-ffp-contract=off");
     if (is_web) {
         try engine_flags.append("-fno-sanitize=undefined");
     }
@@ -1682,6 +1683,7 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
         "engine/src/io/vfs_pak.c",
         "engine/src/math/geometry_utils.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/resources/cgltf.c",
         "engine/src/resources/image_decode.c",
@@ -2039,6 +2041,7 @@ fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2091,6 +2094,7 @@ fn addRenderExtractProgram(b: *std.Build, name: []const u8, target: std.Build.Re
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -2121,7 +2125,7 @@ fn addScheduleProgram(b: *std.Build, name: []const u8, target: std.Build.Resolve
     program.root_module.addIncludePath(b.path("engine/src"));
     program.root_module.addIncludePath(b.path("test/src"));
     var flags_list: std.ArrayList([]const u8) = .empty;
-    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off" }) catch @panic("OOM");
     if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
@@ -2134,6 +2138,8 @@ fn addScheduleProgram(b: *std.Build, name: []const u8, target: std.Build.Resolve
         "engine/src/core/plugin_schedule.c",
         "engine/src/core/yname.c",
         "engine/src/core/yreflect.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/scene/yecs.c",
         "engine/src/scene/yworld.c",
         "engine/src/scene/yworld_jobs.c",
@@ -2210,6 +2216,7 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
         "engine/src/core/ymemory.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/data_structures/darray.c",
         "engine/src/core/clock.c",
@@ -2374,6 +2381,7 @@ fn addNetProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/data_structures/darray.c",
         "engine/src/memory/tlsf.c",
@@ -3017,6 +3025,7 @@ fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/ymemory.c",
         "engine/src/memory/tlsf.c",
@@ -3213,6 +3222,7 @@ fn addPhysicsBenchmark(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarg
         "engine/src/data_structures/darray.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/tlsf.c",
@@ -3239,7 +3249,7 @@ fn addDeterminismTests(b: *std.Build, test_step: *std.Build.Step, target: std.Bu
     }
 }
 
-const determinism_c_tests = [_][]const u8{ "test/determinism/main.c", "test/src/core/threading_determinism_tests.c" };
+const determinism_c_tests = [_][]const u8{ "test/determinism/main.c", "test/src/core/threading_determinism_tests.c", "test/src/scene/yworld_snapshot_tests.c" };
 
 const scene_physics_c_tests = [_][]const u8{
     "test/physics/scene_main.c",
@@ -3269,6 +3279,8 @@ const determinism_c_base = [_][]const u8{
     "engine/src/io/filesystem.c",
     "engine/src/io/vfs.c",
     "engine/src/math/transform.c",
+    "engine/src/math/ymath.c",
+    "engine/src/math/ysim_math.c",
     "engine/src/renderer/camera.c",
     "engine/src/renderer/render_extract.c",
     "engine/src/renderer/render_objects.c",
@@ -3276,6 +3288,7 @@ const determinism_c_base = [_][]const u8{
     "engine/src/scene/yecs.c",
     "engine/src/scene/yworld.c",
     "engine/src/scene/yworld_jobs.c",
+    "engine/src/scene/yworld_snapshot.c",
     "engine/src/scene/builtin_components.c",
     "engine/src/scene/scene_tree.c",
     "engine/src/scene/scene_sync.c",
@@ -3330,7 +3343,7 @@ fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const
     } else {
         try shared.append(b.allocator, "-DYPHYSICS_NONE");
     }
-    try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces" });
+    try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off" });
     for (tests) |path| module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
     for (determinismCSources(no_threads)) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
@@ -3350,7 +3363,7 @@ fn addTsanRunBinary(
     jolt_deterministic: bool,
 ) void {
     const compile = b.addSystemCommand(&.{ b.graph.zig_exe, if (use_cpp) "c++" else "cc" });
-    compile.addArgs(&.{ "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
+    compile.addArgs(&.{ "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off", "-Iengine/src", "-Itest/src" });
     if (use_cpp) {
         compile.addArgs(&.{ "-Iphysics_jolt/src", "-Iphysics_jolt/thirdparty/jolt" });
     }
@@ -3411,6 +3424,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/ymemory.c",
         "engine/src/memory/tlsf.c",
@@ -3452,6 +3466,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -3476,6 +3491,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/memory/tlsf.c",
         "engine/src/memory/yheap.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
@@ -3491,6 +3507,8 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/core/plugin_schedule.c",
         "engine/src/core/yname.c",
         "engine/src/core/yreflect.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/scene/yecs.c",
         "engine/src/scene/yworld.c",
         "engine/src/scene/yworld_jobs.c",
@@ -3533,6 +3551,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/core/ymemory.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/data_structures/darray.c",
         "engine/src/core/clock.c",
@@ -3619,6 +3638,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/core/clock.c",
         "engine/src/core/ystring.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/data_structures/darray.c",
         "engine/src/memory/tlsf.c",
@@ -3652,11 +3672,15 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
     reload_v2.addArg("-o");
     const reload_v2_obj = reload_v2.addOutputFileArg("reload_v2_tsan.o");
 
-    const scene_compile = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DRELOAD_STATIC", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
+    const scene_compile = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DRELOAD_STATIC", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off", "-Iengine/src", "-Itest/src" });
     const scene_tsan_srcs = [_][]const u8{
         "engine/src/scene/yecs.c",
         "engine/src/scene/yworld.c",
         "engine/src/scene/yworld_jobs.c",
+        "engine/src/scene/yworld_snapshot.c",
+        "engine/src/math/ysim_math.c",
+        "engine/src/math/ymath.c",
+        "engine/src/core/clock.c",
         "engine/src/scene/builtin_components.c",
         "engine/src/scene/scene_tree.c",
         "engine/src/scene/scene_sync.c",
@@ -3697,6 +3721,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "test/src/core/yreflect_tests.c",
         "test/src/scene/yworld_tests.c",
         "test/src/scene/yworld_jobs_tests.c",
+        "test/src/scene/yworld_snapshot_tests.c",
         "test/src/scene/property_tests.c",
         "test/src/scene/scene_tree_tests.c",
         "test/src/scene/scene_file_tests.c",
@@ -3755,6 +3780,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/data_structures/darray.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/tlsf.c",
@@ -3805,6 +3831,7 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
         "engine/src/data_structures/darray.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/math/ymath.c",
+        "engine/src/math/ysim_math.c",
         "engine/src/math/transform.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/memory/tlsf.c",
@@ -3834,6 +3861,10 @@ fn addSceneTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.Re
     const run_benchmark = b.addRunArtifact(addSceneProgram(b, "scene_benchmark", "benchmark.c", target, .ReleaseFast, false, false));
     run_benchmark.has_side_effects = true;
     benchmark_step.dependOn(&run_benchmark.step);
+    const snap_bench_step = b.step("snapshot-benchmark", "Measure CoW snapshot time and memory for 10,000 entities (1%, 10%, 100% dirty)");
+    const run_snap_bench = b.addRunArtifact(addSceneProgram(b, "snapshot_benchmark", "snapshot_benchmark.c", target, .ReleaseFast, false, false));
+    run_snap_bench.has_side_effects = true;
+    snap_bench_step.dependOn(&run_snap_bench.step);
 }
 
 /// Runs the tests, with two versions of a game's library that they load one after the other (test/scene/reload_tests.c).
@@ -3870,13 +3901,17 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
     program.root_module.addIncludePath(b.path("engine/src"));
     program.root_module.addIncludePath(b.path("test/src"));
     var flags_list: std.ArrayList([]const u8) = .empty;
-    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", "-ffp-contract=off", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
         "scene/yecs.c",
         "scene/yworld.c",
         "scene/yworld_jobs.c",
+        "scene/yworld_snapshot.c",
+        "math/ysim_math.c",
+        "math/ymath.c",
+        "core/clock.c",
         "scene/builtin_components.c",
         "scene/scene_tree.c",
         "scene/scene_sync.c",
@@ -3920,7 +3955,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
     program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path("test/scene/engine_mock.c"), .flags = flags });
     if (std.mem.eql(u8, main, "main.c")) {
-        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/yworld_jobs_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/src/scene/scene_file_tests.c", "test/src/scene/scene_inherit_tests.c", "test/src/scene/scene_undo_tests.c", "test/src/core/yundo_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
+        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/yworld_jobs_tests.c", "test/src/scene/yworld_snapshot_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/src/scene/scene_file_tests.c", "test/src/scene/scene_inherit_tests.c", "test/src/scene/scene_undo_tests.c", "test/src/core/yundo_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
             program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
         }
     }

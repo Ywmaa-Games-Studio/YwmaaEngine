@@ -14,6 +14,7 @@
 
 #include "../platform.h"
 #include "../platform_window.h"
+#include "math/ysim_math.h"
 
 // Web platform layer
 #if defined(YPLATFORM_WEB)
@@ -767,6 +768,7 @@ void platform_console_write(const char* message, u8 colour) {
 }
 
 f64 platform_get_absolute_time(void){
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     return emscripten_get_now() * 0.001;
 }
 

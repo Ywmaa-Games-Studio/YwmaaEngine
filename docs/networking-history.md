@@ -301,3 +301,69 @@ Added Layer 3 spatial/relevance interest filtering (`net_interest`), client-side
 | `zig build -Dtarget=aarch64-linux-android` & `-Dopenxr=true` | Passed (exit 0) |
 | `zig build -Dtarget=wasm32-emscripten` & `-Dnet=false` (`app.js` 554 KB, `app.wasm` 35 MB, 0 `net_interest_is_available` refs) | Passed (exit 0) |
 | `zig build memory-library` | Passed (exit 0) |
+
+---
+
+### Step 7 — Repeatable Worlds: CoW Snapshots, Cross-Platform Sim Math/PRNG, Double-Tick Checker & Forbidden-Call Guard
+
+Added copy-on-write `YWORLD` snapshots with pooled metadata blobs and Debug integrity hashing, pure-C cross-platform simulation math (`ysim_math`) + per-`YWORLD` PCG32 PRNG (`YSIM_RNG`), a Debug forbidden-call guard hooked into clock/random APIs, `SCENE_PHYSICS` snapshot/restore/hash hooks, canonical property-aware world hashing (`yworld_hash`), and a run-each-tick-twice determinism checker (`YWORLD_DET_CHECKER`) with thread-count alternation.
+
+- **Pure-C simulation math, PRNG & Debug forbidden-call guard ([ysim_math.h](../engine/src/math/ysim_math.h), [ysim_math.c](../engine/src/math/ysim_math.c)):**
+  - `#pragma STDC FP_CONTRACT OFF`, zero `<math.h>` libm transcendentals, strict-aliasing-safe `memcpy` bit casts, and canonical quiet NaN (`0x7FC00000U` / `0x7FF8000000000000ULL`) and `-0.0 -> +0.0` outputs across `ysim_abs`, `floor`, `ceil`, `trunc`, `round`, `fmod` (exact binary long division), `sqrt` (exact integer-bit IEEE-754 round-to-nearest-even), `sincos`/`sin`/`cos`/`tan` (Cody-Waite 3-term split for `|x| <= 2^19`, 320-bit Payne-Hanek `2/pi` reduction for `|x| > 2^19`), `atan`/`atan2`/`asin`/`acos`, `exp2`/`exp`/`log2`/`log`/`pow`, `ysim_vec3_normalize`, `ysim_quat_from_axis_angle`, and `ysim_quat_slerp`.
+  - Per-world deterministic **PCG-XSH-RR-32** PRNG (`YSIM_RNG`), stored directly inside `YWORLD` and snapshotted/restored automatically (`yworld_rng_{seed,state,state_set}`, `yworld_rand_{u32,range_i32,f32,range_f32}`).
+  - Debug forbidden-call guard (`_DEBUG || YMEMORY_DEBUG`, no-op in Release) using atomic global depth (covering parallel workers) and `_Thread_local` suspend depth. Hooked into `yrandom`, `yrandom_in_range`, `fyrandom`, `fyrandom_in_range` ([ymath.c](../engine/src/math/ymath.c)), `clock_start`/`clock_update` ([clock.c](../engine/src/core/clock.c)), and `platform_get_absolute_time()` (all 5 platforms + `test/scene/engine_mock.c`), with suspend/resume around internal profiling in [thread_profiler.c](../engine/src/core/thread_profiler.c).
+  - Enabled `-ffp-contract=off` uniformly across `engine_flags`, `addScheduleProgram`, `addDeterminismProgram`, `addSceneProgram`, and TSan builds in [build.zig](../build.zig).
+- **Copy-on-write chunks & TSan-clean parallel detach ([yecs.h](../engine/src/scene/yecs.h), [yecs.c](../engine/src/scene/yecs.c), [yworld.h](../engine/src/scene/yworld.h), [yworld.c](../engine/src/scene/yworld.c), [yworld_jobs.c](../engine/src/scene/yworld_jobs.c), [plugin_schedule.c](../engine/src/core/plugin_schedule.c)):**
+  - Added 64-byte aligned `ECS_CHUNK_HEADER` (`STATIC_ASSERT(sizeof == 64)`) holding `refcount`, `chunk_size`, monotonic `version`, `debug_hash`, `dirty_flag`, and `next_free` before every chunk payload.
+  - Added `slot_version`, `chunk_version_seq`, and `tag_versions[]` on `ECS_STORAGE`, plus `ecs_chunk_{alloc,retain,release,release_with_allocator,prepare_write,prewarm}` and `ecs_storage_detach_shared_chunks`.
+  - Added read-only `yworld_get_const` and `yquery_column_const` (never trigger CoW or dirty chunks); mutable `yworld_get`, `yquery_column`, `values_add`, `ecs_row_add`, `row_fill`, and `components_cut` detach shared chunks before mutating.
+  - Parallel queries (`yworld_query_parallel`) and schedule stages (`yworld_schedule_begin_writes` from `plugin_schedule.c`) pre-detach shared chunks and mark `dirty_flag = 1` on the **launcher thread** before dispatching workers — zero concurrent writes to `ECS_CHUNK_HEADER` (TSan-clean by construction).
+  - Added `job_system_set_force_single_threaded` ([job_system.h](../engine/src/systems/job_system.h), [job_system.c](../engine/src/systems/job_system.c)) to toggle 1T vs NT execution without destroying worker threads.
+- **CoW snapshot ring, per-component hash & double-tick checker ([yworld_snapshot.h](../engine/src/scene/yworld_snapshot.h), [yworld_snapshot.c](../engine/src/scene/yworld_snapshot.c)):**
+  - Fixed-capacity `YWORLD_SNAPSHOT_RING` with refcounted pooled `YWORLD_SNAP_BLOB`s for slot pages & sparse tag bitsets (zero steady-state heap allocations on ring wrap-around), per-archetype chunk retention, `YWORLD_SNAP_COMP_EXCLUDE` / `YWORLD_SNAP_COMP_CUSTOM` policies (with `on_post_restore` fixups and one-time Debug warning for components with `drop()` and no `YSTRUCT_DESC`), external subsystem hooks (`YWORLD_SNAPSHOT_HOOK`), and Debug per-chunk FNV-1a integrity verification (`yworld_snapshot_ring_verify_integrity`).
+  - Canonical property-aware `yworld_hash` & `yworld_hash_diff` (read-only, never triggers CoW; skips padding/excluded components, canonicalizes floats/bools/strings/lists, folds RNG, alive entities, sparse tags, and live external hook state).
+  - `YWORLD_DET_CHECKER` runs each tick twice from the same snapshot (optionally alternating NT vs forced 1T) and pinpoints the exact tick, divergence kind (`RNG`, `ENTITY_SET`, `SPARSE_TAG`, `COMPONENT_PROPERTY`, `COMPONENT_BYTES`, `EXTERNAL`), entity handle, component name, and nested property path (e.g. `health`, `stats.mana`, `worker_id`).
+- **`SCENE_PHYSICS` snapshot integration ([scene_physics.h](../engine/src/scene/scene_physics.h), [scene_physics.c](../engine/src/scene/scene_physics.c)):**
+  - Added `scene_physics_snapshot_{save,restore,hash,hook}` with `"YSP1"` binary layout, pre-validation before mutating state, full body/character/list/pair/event restoration, and underlying `yphysics_world_snapshot_{save,restore,hash}` integration.
+- **Cross-architecture determinism probe ([cross_arch_probe.c](../test/determinism/cross_arch_probe.c)):**
+
+| Architecture / Runtime | `math_hash` | `rng_hash` | `world_hash` | `combined_hash` | Replay |
+|---|---|---|---|---|---|
+| `x86_64` (Linux native) | `7a32620a7943cf3f` | `3e3328a8c030c344` | `9f8e607627653687` | `d22c21a41a731617` | `1` |
+| `ARM64` (`aarch64-linux-musl` via `qemu-aarch64`) | `7a32620a7943cf3f` | `3e3328a8c030c344` | `9f8e607627653687` | `d22c21a41a731617` | `1` |
+| `wasm32-wasi` (Node.js `22.16.0`) | `7a32620a7943cf3f` | `3e3328a8c030c344` | `9f8e607627653687` | `d22c21a41a731617` | `1` |
+
+  Golden hash `0x7a32620a7943cf3fULL` is locked into `test_ysim_math_accuracy_and_edges` in [yworld_snapshot_tests.c](../test/src/scene/yworld_snapshot_tests.c).
+- **10,000-entity CoW snapshot benchmark (`zig build snapshot-benchmark`, [snapshot_benchmark.c](../test/scene/snapshot_benchmark.c), 64-slot ring, ReleaseFast):**
+
+| Workload | Dirty Chunks | Delta / Snapshot | Ring Memory | Save (med / p99) | Restore (med) | Hash (med) | Steady Allocs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `0% dirty` | 0 / 25 | 120.0 KiB\* | 7.89 MiB | 6.3 / 11.3 µs | 3.8 µs | 480.2 µs | `0` |
+| `1% clustered` | 1 / 25 | 136.1 KiB | 8.88 MiB | 5.7 / 18.5 µs | 3.8 µs | 475.1 µs | `0` |
+| `1% scattered` | 25 / 25 | 521.6 KiB | 32.60 MiB | 11.5 / 79.8 µs | 3.8 µs | 492.2 µs | `0` |
+| `10% clustered` | 3 / 25 | 168.2 KiB | 10.86 MiB | 9.6 / 25.4 µs | 3.8 µs | 497.8 µs | `0` |
+| `10% scattered` | 25 / 25 | 521.6 KiB | 32.60 MiB | 11.1 / 79.7 µs | 3.8 µs | 494.1 µs | `0` |
+| `100% dirty` | 25 / 25 | 521.6 KiB | 32.60 MiB | 11.0 / 67.3 µs | 3.8 µs | 496.1 µs | `0` |
+
+  \*The benchmark calls `yworld_snapshot_ring_restore` every iteration, which bumps `slot_version` and copies slot page metadata (120 KiB); in forward play with no restore/spawn, `0% dirty` copies `0.0 KiB` (asserted in `test_cow_snapshot_sharing_and_zero_allocs`).
+- **Bugs caught & fixed during Step 7:**
+  - `ysim_sqrt_f64_pos` shifted `m << 1` before the 54-iteration digit-by-digit loop, dropping bit 54 on odd exponents (off by √2 in `asin`/`acos`); fixed to `u64 src = m;`.
+  - `yworld_snapshot_ring_save` only checked `!hook->save(...)`, missing size-query hooks like `scene_physics_snapshot_save` that return `true` when `out_buffer == NULL`; fixed to also trigger buffer growth on `(needed > 0 && (!eb->data || needed > eb->capacity))`.
+  - `yworld_hash` hashed the previously saved snapshot blob instead of live external hook state when `hook->hash == NULL`; fixed to invoke `hook->save` into a 1,024 B stack buffer (with allocator fallback).
+  - `ecs_chunk_prewarm` released each chunk back onto `storage->free_chunks` inside the loop so subsequent iterations reused the same single chunk; fixed to batch all `count` chunks into a linked list before pushing to `free_chunks`.
+  - Removed 6 duplicate math stub functions (`yabs`/`ysqrt`/`ysin`/`ycos`/`ytan`/`yacos`) from `test/scene/engine_mock.c` so standalone targets link `engine/src/math/ymath.c` directly.
+- **API docs regenerated:** `zig build docs` updated [world.md](scripting/reference/world.md) and [physics.md](scripting/reference/physics.md) (`zig build test-docs` passing).
+
+**Verified (2026-12-30):**
+
+| Suite / Build | Result |
+|---|---|
+| `zig build test-scene` (64-bit, Debug, no-threads × 2, 32-bit × 2) | **101/101, 103/103, 100/100, 102/102, 101/101, 103/103** |
+| `zig build test-determinism` (ReleaseSafe, Debug, no-threads × 2) | **8/8, 10/10, 7/7, 9/9** (catches thread-count `worker_id` bug) |
+| `zig build test-scene-physics` (ReleaseSafe, Debug, no-threads × 2, `none`) | **26/26 × 4, 2/2** (incl. `snapshot_rollback_bit_exact` + double-tick checker) |
+| `zig build test-physics` (4 variants + `none`), `test-schedule` (4 variants), `test-net` (5 variants) | **36/36 × 4 + 2/2**, **10/10 × 4**, **57/57+** |
+| `zig build snapshot-benchmark` (ReleaseFast, standalone) | Passed (`allocs=0 ok=1` across all 6 cases) |
+| `zig build test-tsan` (all suites incl. `scene_test_tsan`, `determinism_test_tsan`, `scene_physics_test_tsan`, `schedule_test_tsan`, `net_test_tsan`) | Passed (exit 0, 0 warnings, 0 data races) |
+| `zig build test -Dui=ywmaa,imgui` (4 unit parts + suites) | All **845 passed, 0 failed, 1 skipped** (`240 + 215 + 208 + 182`); `test-docs` passed after `zig build docs` |
+| `zig build -Dnet=false`, `-Dphysics=none`, `memory-library` | Passed (exit 0) |
+| `zig build -Dtarget=x86_64-windows`, `wasm32-emscripten`, `aarch64-linux-android`, `aarch64-linux-android -Dopenxr=true` | Passed (exit 0) |

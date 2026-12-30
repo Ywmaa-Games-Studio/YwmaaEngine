@@ -328,6 +328,11 @@ b8 job_system_is_single_threaded(void) {
     return true;
 }
 
+b8 job_system_set_force_single_threaded(b8 force_single_threaded) {
+    (void)force_single_threaded;
+    return true;
+}
+
 b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config) {
     (void)config;
     *job_system_memory_requirement = sizeof(JOB_SYSTEM_STATE);
@@ -1016,8 +1021,10 @@ static void complete_io_desc(const YJOB_DESC* desc) {
     maybe_wake_drain_waiters();
 }
 
+static _Atomic u32 s_force_single_threaded = 0U;
+
 static void frame_submit_desc(const YJOB_DESC* desc) {
-    if (!state_ptr || state_ptr->single_threaded) {
+    if (job_system_is_single_threaded()) {
         YJOB_DESC local = *desc;
         execute_desc(&local, 0);
         return;
@@ -1577,7 +1584,7 @@ void job_parallel_for(u32 count, u32 grain, PFN_JOB_RANGE fn, void* ctx, u32 own
         return;
     }
     u32 g = grain ? grain : 1U;
-    if (count <= g || !state_ptr || state_ptr->single_threaded ||
+    if (count <= g || job_system_is_single_threaded() ||
         atomic_load_explicit(&state_ptr->stopping, memory_order_acquire)) {
         fn(0, count, ctx, job_system_worker_index());
         return;
@@ -1623,6 +1630,7 @@ void job_parallel_for(u32 count, u32 grain, PFN_JOB_RANGE fn, void* ctx, u32 own
 }
 
 u32 job_system_worker_count(void) {
+    if (job_system_is_single_threaded()) return 0U;
     return state_ptr ? state_ptr->frame_worker_count : 0U;
 }
 
@@ -1636,7 +1644,11 @@ u32 job_system_worker_index(void) {
 }
 
 b8 job_system_is_single_threaded(void) {
-    return !state_ptr || state_ptr->single_threaded;
+    return !state_ptr || state_ptr->single_threaded || atomic_load_explicit(&s_force_single_threaded, memory_order_acquire) != 0U;
+}
+
+b8 job_system_set_force_single_threaded(b8 force_single_threaded) {
+    return atomic_exchange_explicit(&s_force_single_threaded, force_single_threaded ? 1U : 0U, memory_order_acq_rel) != 0U;
 }
 
 // --- Lifecycle & Legacy API ---

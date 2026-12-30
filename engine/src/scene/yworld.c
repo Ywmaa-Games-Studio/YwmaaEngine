@@ -192,6 +192,7 @@ struct YWORLD {
     COMMAND_BUFFER after_query;
     COMMAND_BUFFER after_flush;
     u64 skipped_command_count;
+    YSIM_RNG rng;
     YWORLD_PARALLEL_STATE* parallel;   // Allocated lazily on first parallel query.
     YWORLD_SCHEDULE_STATE* schedule;   // Allocated lazily on first parallel schedule stage.
 };
@@ -437,6 +438,7 @@ static b8 values_add(YWORLD* world, ENTITY_HANDLE entity, const COMPONENT_VALUE*
     if (added_count) target = added_count == 1 ? ecs_archetype_toggle(storage, source, added) : ecs_archetype_get(storage, &wanted);
     if (!target) return false;
     if (is_new ? !ecs_row_add(storage, target, entity) : !ecs_row_move(storage, target, entity)) return false;
+    if (!is_new && !added_count && !ecs_chunk_prepare_write(storage, target, slot->row / target->chunk_capacity)) return false;
 
     // First all zeros: init and drop can look at the entity's other components.
     if (added_count) {
@@ -812,6 +814,10 @@ ECS_STORAGE* yworld_storage(YWORLD* world) {
     return &world->storage;
 }
 
+const ECS_STORAGE* yworld_storage_const(const YWORLD* world) {
+    return &world->storage;
+}
+
 void yworld_tag_clear(YWORLD* world, COMPONENT_ID tag) {
     if (yworld_atomic_load(&world->parallel_depth) != 0U || yworld_atomic_load(&world->schedule_depth) != 0U) {
         PRINT_ERROR("yworld_tag_clear can't be called while a parallel query or schedule stage runs.");
@@ -823,6 +829,7 @@ void yworld_tag_clear(YWORLD* world, COMPONENT_ID tag) {
         return;
     }
     memset(world->storage.tags[tag].bits, 0, (size_t)world->storage.page_count * ECS_PAGE_WORDS * sizeof(u64));
+    ++world->storage.tag_versions[tag];
 }
 
 // ---- Looking at entities ----
@@ -845,7 +852,7 @@ b8 yworld_has(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component)
     return ecs_column(world->storage.archetypes[slot->archetype], component) != 0;
 }
 
-void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component) {
+const void* yworld_get_const(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component) {
     const ECS_SLOT* slot = alive_slot(world, entity);
     if (!component_check(world, component)) return 0;
     yworld_debug_check_component_access(world, component, false);
@@ -853,6 +860,74 @@ void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID compone
     const ECS_ARCHETYPE* archetype = world->storage.archetypes[slot->archetype];
     const ECS_COLUMN* column = ecs_column(archetype, component);
     return column && column->size ? ecs_component_at(archetype, column, slot->row) : 0;
+}
+
+void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component) {
+    const ECS_SLOT* slot = alive_slot(world, entity);
+    if (!component_check(world, component)) return 0;
+    yworld_debug_check_component_access(world, component, false);
+    if (!slot) return 0;
+    ECS_ARCHETYPE* archetype = world->storage.archetypes[slot->archetype];
+    const ECS_COLUMN* column = ecs_column(archetype, component);
+    if (!column || !column->size) return 0;
+    if (yworld_atomic_load(&world->parallel_depth) == 0U && yworld_atomic_load(&world->schedule_depth) == 0U) {
+        if (!ecs_chunk_prepare_write(&((YWORLD*)world)->storage, archetype, slot->row / archetype->chunk_capacity)) {
+            PRINT_ERROR("yworld_get: no memory to detach shared snapshot chunk.");
+            return 0;
+        }
+    }
+    return ecs_component_at(archetype, column, slot->row);
+}
+
+// ---- Per-world deterministic PRNG ----
+
+#define YWORLD_DEFAULT_RNG_SEED 0x59574D4141ULL
+
+void yworld_rng_seed(YWORLD* world, u64 seed) {
+    if (!world) return;
+    if (yworld_atomic_load(&world->parallel_depth) != 0U || yworld_atomic_load(&world->schedule_depth) != 0U) {
+        PRINT_ERROR("yworld_rng_seed can't be called while a parallel query or schedule stage runs.");
+        return;
+    }
+    ysim_rng_seed(&world->rng, seed ? seed : YWORLD_DEFAULT_RNG_SEED, 1ULL);
+}
+
+YSIM_RNG yworld_rng_state(const YWORLD* world) {
+    return world ? world->rng : (YSIM_RNG){0};
+}
+
+void yworld_rng_state_set(YWORLD* world, YSIM_RNG state) {
+    if (!world) return;
+    if (yworld_atomic_load(&world->parallel_depth) != 0U || yworld_atomic_load(&world->schedule_depth) != 0U) {
+        PRINT_ERROR("yworld_rng_state_set can't be called while a parallel query or schedule stage runs.");
+        return;
+    }
+    world->rng = state;
+}
+
+static b8 world_rng_check(const YWORLD* world, const char* fn_name) {
+    if (!world) return false;
+    if (yworld_atomic_load(&world->parallel_depth) != 0U || yworld_atomic_load(&world->schedule_depth) != 0U) {
+        PRINT_ERROR("%s can't be called while a parallel query or schedule stage runs.", fn_name);
+        return false;
+    }
+    return true;
+}
+
+u32 yworld_rand_u32(YWORLD* world) {
+    return world_rng_check(world, "yworld_rand_u32") ? ysim_rng_u32(&world->rng) : 0U;
+}
+
+i32 yworld_rand_range_i32(YWORLD* world, i32 min, i32 max) {
+    return world_rng_check(world, "yworld_rand_range_i32") ? ysim_rng_range_i32(&world->rng, min, max) : min;
+}
+
+f32 yworld_rand_f32(YWORLD* world) {
+    return world_rng_check(world, "yworld_rand_f32") ? ysim_rng_f32(&world->rng) : 0.0f;
+}
+
+f32 yworld_rand_range_f32(YWORLD* world, f32 min, f32 max) {
+    return world_rng_check(world, "yworld_rand_range_f32") ? ysim_rng_range_f32(&world->rng, min, max) : min;
 }
 
 // The default without a value.
@@ -1026,12 +1101,27 @@ b8 yquery_next(YQUERY* query) {
     return false;
 }
 
-void* yquery_column(const YQUERY* query, COMPONENT_ID component) {
+const void* yquery_column_const(const YQUERY* query, COMPONENT_ID component) {
     if (!query->count || !component_check(query->world, component)) return 0;
     yworld_debug_check_component_access(query->world, component, false);
     const ECS_ARCHETYPE* archetype = query->world->storage.archetypes[query->archetype];
     const ECS_COLUMN* column = ecs_column(archetype, component);
     if (!column || !column->size) return 0;
+    return archetype->chunks[query->chunk] + column->offset + (size_t)query->row * column->size;
+}
+
+void* yquery_column(const YQUERY* query, COMPONENT_ID component) {
+    if (!query->count || !component_check(query->world, component)) return 0;
+    yworld_debug_check_component_access(query->world, component, false);
+    ECS_ARCHETYPE* archetype = query->world->storage.archetypes[query->archetype];
+    const ECS_COLUMN* column = ecs_column(archetype, component);
+    if (!column || !column->size) return 0;
+    if (yworld_atomic_load(&query->world->parallel_depth) == 0U && yworld_atomic_load(&query->world->schedule_depth) == 0U) {
+        if (!ecs_chunk_prepare_write(&query->world->storage, archetype, query->chunk)) {
+            PRINT_ERROR("yquery_column: no memory to detach shared snapshot chunk.");
+            return 0;
+        }
+    }
     return archetype->chunks[query->chunk] + column->offset + (size_t)query->row * column->size;
 }
 
@@ -1047,7 +1137,16 @@ void yquery_tag_add(YQUERY* query, COMPONENT_ID tag) {
         return;
     }
     u64* bits = query->world->storage.tags[tag].bits;
-    for (u32 i = 0; i < query->count; ++i) bits[query->entities[i].index / 64] |= 1ULL << (query->entities[i].index % 64);
+    b8 changed = false;
+    for (u32 i = 0; i < query->count; ++i) {
+        u64* w = &bits[query->entities[i].index / 64];
+        const u64 b = 1ULL << (query->entities[i].index % 64);
+        if (!(*w & b)) {
+            *w |= b;
+            changed = true;
+        }
+    }
+    if (changed) ++query->world->storage.tag_versions[tag];
 }
 
 // ---- Component types ----
@@ -1219,9 +1318,14 @@ static b8 components_cut(YWORLD* world, COMPONENT_ID id) {
     ++world->callback_depth;
     ECS_STORAGE* storage = &world->storage;
     for (u32 i = 0; i < storage->archetype_count; ++i) {
-        const ECS_ARCHETYPE* archetype = storage->archetypes[i];
+        ECS_ARCHETYPE* archetype = storage->archetypes[i];
         const ECS_COLUMN* column = ecs_column(archetype, id);
         for (u32 row = 0; column && row < archetype->entity_count; ++row) {
+            if (!ecs_chunk_prepare_write(storage, archetype, row / archetype->chunk_capacity)) {
+                --world->callback_depth;
+                yfree(kept);
+                return false;
+            }
             void* place = ecs_component_at(archetype, column, row);
             ystruct_convert(desc->properties, place, desc->properties, kept);
             component_drop(world, *entity_at(archetype, row), id, place, 1);
@@ -1638,11 +1742,21 @@ static void apply_tag_op(YWORLD* world, const WORKER_TAG_OP* op) {
     const ENTITY_HANDLE* entities = (const ENTITY_HANDLE*)archetype->chunks[op->b] + (op->c >> 16);
     const u32 count = op->c & 0xFFFFU;
     u64* bits = world->storage.tags[op->tag].bits;
+    b8 changed = false;
     if (op->is_set) {
-        for (u32 i = 0; i < count; ++i) bits[entities[i].index / 64] |= 1ULL << (entities[i].index % 64);
+        for (u32 i = 0; i < count; ++i) {
+            u64* w = &bits[entities[i].index / 64];
+            const u64 b = 1ULL << (entities[i].index % 64);
+            if (!(*w & b)) { *w |= b; changed = true; }
+        }
     } else {
-        for (u32 i = 0; i < count; ++i) bits[entities[i].index / 64] &= ~(1ULL << (entities[i].index % 64));
+        for (u32 i = 0; i < count; ++i) {
+            u64* w = &bits[entities[i].index / 64];
+            const u64 b = 1ULL << (entities[i].index % 64);
+            if (*w & b) { *w &= ~b; changed = true; }
+        }
     }
+    if (changed) ++world->storage.tag_versions[op->tag];
 }
 
 static b8 ensure_spawn_maps(YWORLD* world, WORKER_BUFFER* slots, u32 slot_count) {
@@ -1731,11 +1845,20 @@ static void schedule_state_destroy(YWORLD* world) {
 }
 
 b8 yworld_schedule_begin(YWORLD* world, u32 system_count) {
+    return yworld_schedule_begin_writes(world, system_count, 0);
+}
+
+b8 yworld_schedule_begin_writes(YWORLD* world, u32 system_count, const COMPONENT_SET* stage_writes) {
     if (!world) return false;
     if (world->is_closing || world->is_applying || world->callback_depth ||
         yworld_atomic_load(&world->parallel_depth) != 0U ||
         yworld_atomic_load(&world->schedule_depth) != 0U) {
         PRINT_ERROR("yworld_schedule_begin: world is busy or closing.");
+        return false;
+    }
+    // Pre-detach shared snapshot chunks and mark dirty on the launcher thread before dispatching workers (TSan-clean).
+    if (!ecs_storage_detach_shared_chunks(&world->storage, stage_writes)) {
+        PRINT_ERROR("yworld_schedule_begin: no memory to detach shared snapshot chunks.");
         return false;
     }
     if (!world->schedule) {
@@ -1897,6 +2020,7 @@ YWORLD* yworld_create(const YWORLD_CONFIG* config) {
     yworld_atomic_init(&world->query_depth, 0U);
     yworld_atomic_init(&world->parallel_depth, 0U);
     yworld_atomic_init(&world->schedule_depth, 0U);
+    ysim_rng_seed(&world->rng, (config && config->rng_seed) ? config->rng_seed : YWORLD_DEFAULT_RNG_SEED, 1ULL);
     return world;
 }
 
@@ -1948,9 +2072,9 @@ void yworld_stats(const YWORLD* world, YWORLD_STATS* out_stats) {
         .allocation_count = storage->memory.allocation_count,
         .skipped_command_count = world->skipped_command_count,
     };
-    for (const ECS_FREE_CHUNK* chunk = storage->free_chunks; chunk; chunk = chunk->next) ++out_stats->free_chunk_count;
+    for (const ECS_CHUNK_HEADER* chunk = storage->free_chunks; chunk; chunk = chunk->next_free) ++out_stats->free_chunk_count;
     for (u32 i = 0; i < storage->archetype_count; ++i) {
         out_stats->chunk_count += storage->archetypes[i]->chunk_count;
-        for (const ECS_FREE_CHUNK* chunk = storage->archetypes[i]->free_large_chunks; chunk; chunk = chunk->next) ++out_stats->free_chunk_count;
+        for (const ECS_CHUNK_HEADER* chunk = storage->archetypes[i]->free_large_chunks; chunk; chunk = chunk->next_free) ++out_stats->free_chunk_count;
     }
 }

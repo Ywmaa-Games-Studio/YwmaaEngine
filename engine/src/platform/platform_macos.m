@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "math/ysim_math.h"
 #include "platform/platform_window.h"
 
 #if defined(YPLATFORM_APPLE)
@@ -690,6 +691,7 @@ void platform_console_write_error(const char *message, u8 color) {
 }
 
 f64 platform_get_absolute_time(void) {
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     mach_timebase_info_data_t clock_timebase;
     mach_timebase_info(&clock_timebase);
 

@@ -344,6 +344,18 @@ b8 yworld_query_parallel(YWORLD* world, const YQUERY_PARALLEL_DESC* desc, PFN_YQ
 
     if (!item_count) return true;
 
+    // Pre-detach shared snapshot chunks and mark dirty on the launcher thread before parallel workers run (TSan-clean).
+    if (access.has_writes || !access.has_reads) {
+        ECS_STORAGE* mut_storage = yworld_storage(world);
+        for (u32 i = 0U; i < item_count; ++i) {
+            ECS_ARCHETYPE* arch = mut_storage->archetypes[items[i].archetype];
+            if (!ecs_chunk_prepare_write(mut_storage, arch, items[i].chunk)) {
+                PRINT_ERROR("yworld_query_parallel: no memory to detach shared snapshot chunk.");
+                return false;
+            }
+        }
+    }
+
     void* token = 0;
     if (!yworld_parallel_begin(world, item_count, &token)) return false;
 
@@ -464,7 +476,9 @@ u32 yfixed_stepper_advance(YFIXED_STEPPER* stepper, f64 frame_dt, PFN_YWORLD_TIC
     while (stepper->accumulator + 1e-12 >= stepper->fixed_dt && steps < stepper->max_substeps) {
         stepper->accumulator -= stepper->fixed_dt;
         if (stepper->accumulator < 0.0) stepper->accumulator = 0.0;
+        ysim_tick_guard_begin();
         tick_fn(world, stepper->fixed_dt, stepper->tick++, user_data);
+        ysim_tick_guard_end();
         yworld_flush(world);
         ++steps;
     }

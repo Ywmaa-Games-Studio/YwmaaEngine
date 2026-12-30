@@ -19,6 +19,7 @@
 #include "core/ymutex.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "math/ysim_math.h"
 #include "platform/platform_clipboard.h"
 #include "platform/platform_pen.h"
 #include "platform/platform_touch.h"
@@ -499,6 +500,7 @@ void platform_console_write(const char* message, u8 color) {
 }
 
 f64 platform_get_absolute_time(void) {
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec + now.tv_nsec * 0.000000001;

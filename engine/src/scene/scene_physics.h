@@ -23,6 +23,7 @@
 
 #include "physics/yphysics.h"
 #include "scene_tree.h"
+#include "yworld_snapshot.h"
 
 typedef struct SCENE_PHYSICS SCENE_PHYSICS;
 
@@ -145,5 +146,12 @@ YAPI YPHYSICS_WORLD scene_physics_world_get(const SCENE_PHYSICS* physics);
 YAPI YPHYS_BODY_HANDLE scene_physics_body_get(SCENE_PHYSICS* physics, ENTITY_HANDLE entity);
 /** @brief Whose body it is, from YPHYS_HIT.user_data. */
 YAPI ENTITY_HANDLE scene_physics_entity_get(const SCENE_PHYSICS* physics, u64 user_data);
+
+// ---- Deterministic snapshot / restore / hash ----
+
+YAPI b8 scene_physics_snapshot_save(const SCENE_PHYSICS* physics, void* out_buffer, u64 buffer_capacity, u64* out_size);
+YAPI b8 scene_physics_snapshot_restore(SCENE_PHYSICS* physics, const void* buffer, u64 size);
+YAPI b8 scene_physics_snapshot_hash(const SCENE_PHYSICS* physics, u64* out_hash);
+YAPI YWORLD_SNAPSHOT_HOOK scene_physics_snapshot_hook(SCENE_PHYSICS* physics);
 
 //END Pushing and asking

@@ -10,6 +10,7 @@
 #include "core/yundo_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_jobs_tests.h"
+#include "scene/yworld_snapshot_tests.h"
 #include "scene/yworld_tests.h"
 #include "engine_mock.h"
 #include "reload_tests.h"
@@ -162,6 +163,7 @@ int main(int argc, char** argv) {
     yreflect_register_tests();
     yworld_register_tests();
     yworld_jobs_register_tests();
+    yworld_snapshot_register_tests();
     property_register_tests();
     reload_register_tests(argc > 1 ? argv[1] : 0, argc > 2 ? argv[2] : 0);
     scene_tree_register_tests();

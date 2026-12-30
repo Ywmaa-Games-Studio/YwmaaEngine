@@ -1,4 +1,5 @@
 #include "thread_profiler.h"
+#include "math/ysim_math.h"
 
 #include "core/ymemory.h"
 #include "platform/platform.h"
@@ -69,7 +70,9 @@ static u64 tp_now_ns(void) {
     }
     return (u64)(((double)counter.QuadPart * 1000000000.0) / (double)freq.QuadPart);
 #else
+    ysim_tick_guard_suspend();
     f64 t = platform_get_absolute_time();
+    ysim_tick_guard_resume();
     return t > 0.0 ? (u64)(t * 1000000000.0) : 0ULL;
 #endif
 }

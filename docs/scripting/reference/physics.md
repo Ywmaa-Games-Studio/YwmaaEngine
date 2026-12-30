@@ -239,3 +239,29 @@ ENTITY_HANDLE scene_physics_entity_get(const SCENE_PHYSICS* physics, u64 user_da
 ```
 
 Whose body it is, from `YPHYS_HIT.user_data`.
+
+## Deterministic snapshot / restore / hash
+
+### scene_physics_snapshot_save
+
+```c
+b8 scene_physics_snapshot_save(const SCENE_PHYSICS* physics, void* out_buffer, u64 buffer_capacity, u64* out_size);
+```
+
+### scene_physics_snapshot_restore
+
+```c
+b8 scene_physics_snapshot_restore(SCENE_PHYSICS* physics, const void* buffer, u64 size);
+```
+
+### scene_physics_snapshot_hash
+
+```c
+b8 scene_physics_snapshot_hash(const SCENE_PHYSICS* physics, u64* out_hash);
+```
+
+### scene_physics_snapshot_hook
+
+```c
+YWORLD_SNAPSHOT_HOOK scene_physics_snapshot_hook(SCENE_PHYSICS* physics);
+```

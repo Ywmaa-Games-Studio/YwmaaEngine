@@ -1052,8 +1052,33 @@ b8 plugin_schedule_run_stage(PLUGIN_SCHEDULE* schedule, E_PLUGIN_SCHEDULE_STAGE 
                                      job_system_worker_count() > 0U &&
                                      stage->has_worker_parallelism;
 
-    if (use_world_staging && !yworld_schedule_begin(world, n)) {
-        return false;
+    if (use_world_staging) {
+        COMPONENT_SET stage_writes = {0};
+        b8 has_unconstrained = false;
+        b8 any_write = false;
+        for (u32 i = 0; i < n; ++i) {
+            const PSCHED_COMPILED_NODE* node = &stage->nodes[i];
+            if (node->flags & PLUGIN_SCHEDULE_FLAG_EXCLUSIVE_WORLD) {
+                has_unconstrained = true;
+                break;
+            }
+            b8 node_has_decl = false;
+            for (u32 w = 0; w < PSCHED_COMP_WORDS; ++w) {
+                if (node->comp_reads.bits[w] | node->comp_writes.bits[w]) node_has_decl = true;
+                if (node->comp_writes.bits[w]) {
+                    stage_writes.bits[w] |= node->comp_writes.bits[w];
+                    any_write = true;
+                }
+            }
+            if (!node_has_decl && node->res_read_count == 0U && node->res_write_count == 0U) {
+                has_unconstrained = true;
+                break;
+            }
+        }
+        if (!yworld_schedule_begin_writes(world, n, has_unconstrained ? 0 : &stage_writes)) {
+            return false;
+        }
+        (void)any_write;
     }
 
     PSCHED_STAGE_EXEC exec = {

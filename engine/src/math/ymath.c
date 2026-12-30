@@ -1,4 +1,5 @@
 #include "ymath.h"
+#include "math/ysim_math.h"
 #include "platform/platform.h"
 
 #include <math.h>
@@ -46,28 +47,34 @@ f32 yabs(f32 x) {
     return fabsf(x);
 }
 
-i32 yrandom(void) {
+static i32 yrandom_raw(void) {
     if (!rand_seeded) {
+        ysim_tick_guard_suspend();
         srand((u32)platform_get_absolute_time());
+        ysim_tick_guard_resume();
         rand_seeded = true;
     }
     return rand();
 }
 
+i32 yrandom(void) {
+    ysim_tick_guard_check("yrandom", "yworld_rand_* or YSIM_RNG (math/ysim_math.h)");
+    return yrandom_raw();
+}
+
 i32 yrandom_in_range(i32 min, i32 max) {
-    if (!rand_seeded) {
-        srand((u32)platform_get_absolute_time());
-        rand_seeded = true;
-    }
-    return (rand() % (max - min + 1)) + min;
+    ysim_tick_guard_check("yrandom_in_range", "yworld_rand_range_i32 or ysim_rng_range_i32 (math/ysim_math.h)");
+    return (yrandom_raw() % (max - min + 1)) + min;
 }
 
 f32 fyrandom(void) {
-    return (float)yrandom() / (f32)RAND_MAX;
+    ysim_tick_guard_check("fyrandom", "yworld_rand_f32 or ysim_rng_f32 (math/ysim_math.h)");
+    return (float)yrandom_raw() / (f32)RAND_MAX;
 }
 
 f32 fyrandom_in_range(f32 min, f32 max) {
-    return min + ((float)yrandom() / ((f32)RAND_MAX / (max - min)));
+    ysim_tick_guard_check("fyrandom_in_range", "yworld_rand_range_f32 or ysim_rng_range_f32 (math/ysim_math.h)");
+    return min + ((float)yrandom_raw() / ((f32)RAND_MAX / (max - min)));
 }
 
 Plane3D plane_3d_create(Vector3 p1, Vector3 norm) {

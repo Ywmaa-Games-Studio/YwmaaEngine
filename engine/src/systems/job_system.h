@@ -107,6 +107,13 @@ YAPI u32 job_system_worker_index(void);
 /** @brief True when job_system is running in inline single-threaded mode. */
 YAPI b8 job_system_is_single_threaded(void);
 
+/**
+ * @brief Temporarily forces job_parallel_for / job_dispatch / worker_count to behave single-threaded
+ * without destroying worker threads (for double-tick determinism checking).
+ * @returns The previous forced value.
+ */
+YAPI b8 job_system_set_force_single_threaded(b8 force_single_threaded);
+
 // ============================================================================
 // Legacy Job API (routed to the isolated Background/I/O pool)
 // ============================================================================

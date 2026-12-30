@@ -23,6 +23,7 @@
 #include "../platform_file_drop.h"
 #include "../platform_text_input.h"
 #include "math/ymath.h"
+#include "math/ysim_math.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
@@ -299,6 +300,7 @@ void platform_console_write(const char* message, u8 color) {
 }
 
 f64 platform_get_absolute_time(void) {
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC_RAW, &now);
     return now.tv_sec + now.tv_nsec * 0.000000001;

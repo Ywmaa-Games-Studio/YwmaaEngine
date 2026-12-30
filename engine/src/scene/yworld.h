@@ -31,6 +31,7 @@
 #include "core/yname.h"
 #include "core/yreflect.h"
 #include "defines.h"
+#include "math/ysim_math.h"
 #include "memory/allocator.h"
 
 typedef struct YWORLD YWORLD;
@@ -120,6 +121,8 @@ typedef struct YWORLD_CONFIG {
     ALLOCATOR allocator;
     /** @brief Bytes per chunk, a multiple of 64 and at most 256 KiB. 0: 16 KiB. */
     u32 chunk_size;
+    /** @brief Initial seed for the world's deterministic PCG32 PRNG. 0: fixed default seed. */
+    u64 rng_seed;
 } YWORLD_CONFIG;
 
 typedef struct YWORLD_STATS {
@@ -218,9 +221,24 @@ YAPI b8 yworld_is_alive(const YWORLD* world, ENTITY_HANDLE entity);
 YAPI b8 yworld_has(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
 /**
  * @brief The entity's component, to read and write. 0 if it doesn't have it, and for tags.
+ * Triggers copy-on-write if the chunk is shared with a snapshot.
  * Valid until entities or components are added or removed anywhere in the world.
  */
 YAPI void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
+/**
+ * @brief Read-only access to the entity's component. Never triggers copy-on-write or marks chunks dirty.
+ */
+YAPI const void* yworld_get_const(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
+
+// ---- Per-world deterministic PRNG (snapshotted with the world) ----
+
+YAPI void yworld_rng_seed(YWORLD* world, u64 seed);
+YAPI YSIM_RNG yworld_rng_state(const YWORLD* world);
+YAPI void yworld_rng_state_set(YWORLD* world, YSIM_RNG state);
+YAPI u32 yworld_rand_u32(YWORLD* world);
+YAPI i32 yworld_rand_range_i32(YWORLD* world, i32 min, i32 max);
+YAPI f32 yworld_rand_f32(YWORLD* world);
+YAPI f32 yworld_rand_range_f32(YWORLD* world, f32 min, f32 max);
 
 /**
  * @brief Writes one property of an entity's component, at once, and calls the type's `changed`. This is how the editor
@@ -278,7 +296,9 @@ YAPI YQUERY yquery_begin(YWORLD* world, const YQUERY_DESC* desc);
 YAPI b8 yquery_next(YQUERY* query);
 /** @brief Only needed when leaving the loop before yquery_next returned false. Can be called twice. */
 YAPI void yquery_end(YQUERY* query);
-/** @brief `count` components, for the entities of the group. 0 if these entities don't have it, and for tags. */
+/** @brief `count` components, for the entities of the group. 0 if these entities don't have it, and for tags. Triggers copy-on-write if shared with a snapshot. */
 YAPI void* yquery_column(const YQUERY* query, COMPONENT_ID component);
+/** @brief Read-only `count` components, for the entities of the group. Never triggers copy-on-write or marks chunks dirty. */
+YAPI const void* yquery_column_const(const YQUERY* query, COMPONENT_ID component);
 /** @brief Sets a sparse tag for all entities of the group, much faster than one by one. */
 YAPI void yquery_tag_add(YQUERY* query, COMPONENT_ID tag);

@@ -3,6 +3,7 @@
 #endif
 
 #include "engine_mock.h"
+#include "math/ysim_math.h"
 
 #include <assets/asset_registry.h>
 #include <math.h>
@@ -23,12 +24,7 @@
 
 // ---- What scene_tree.c, camera.c and the tests need of ymath.c, the rest of which needs the platform ----
 
-f32 yabs(f32 x) { return fabsf(x); }
-f32 ysqrt(f32 x) { return sqrtf(x); }
-f32 ysin(f32 x) { return sinf(x); }
-f32 ycos(f32 x) { return cosf(x); }
-f32 ytan(f32 x) { return tanf(x); }
-f32 yacos(f32 x) { return acosf(x); }
+// Math helpers (yabs, ysqrt, ysin, ycos, ytan, yacos, yrandom*) come from engine/src/math/ymath.c.
 
 // ---- Assets ----
 
@@ -279,6 +275,7 @@ b8 render_scene_directional_light_color_set(struct RENDER_SCENE* scene, Vector4 
 // ---- Minimal thread/time shims so standalone scene tests & benchmark can drive job_system v2 ----
 
 f64 platform_get_absolute_time(void) {
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (f64)ts.tv_sec + (f64)ts.tv_nsec * 1e-9;

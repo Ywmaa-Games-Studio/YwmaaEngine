@@ -87,6 +87,7 @@ ENTITY_HANDLE ecs_slot_take(ECS_STORAGE* storage, ECS_SLOT_STATE state) {
     slot->state = (u16)state;
     slot->archetype = 0;
     slot->row = ECS_NONE;
+    ++storage->slot_version;
     return (ENTITY_HANDLE){index, slot->generation};
 }
 
@@ -94,6 +95,7 @@ void ecs_slot_free(ECS_STORAGE* storage, u32 index) {
     ECS_SLOT* slot = ecs_slot_at(storage, index);
     for (u32 i = 0; i < storage->tag_count; ++i) ecs_tag_set(storage, storage->tag_ids[i], index, false);
     slot->state = ECS_SLOT_FREE;
+    ++storage->slot_version;
     // After 4 billion entities the numbers would start again and old handles could match, so the slot is given up.
     if (++slot->generation == 0) return;
     slot->row = storage->first_free;
@@ -232,16 +234,128 @@ ECS_ARCHETYPE* ecs_archetype_toggle(ECS_STORAGE* storage, ECS_ARCHETYPE* archety
 
 // ---- Chunks ----
 
-static ECS_FREE_CHUNK** free_list(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
-    return archetype->chunk_size == storage->chunk_size ? &storage->free_chunks : &archetype->free_large_chunks;
+static ECS_CHUNK_HEADER** free_list(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
+    return (!archetype || archetype->chunk_size == storage->chunk_size) ? &storage->free_chunks : &archetype->free_large_chunks;
 }
 
-static void free_list_release(ECS_STORAGE* storage, ECS_FREE_CHUNK** list, u32 chunk_size) {
+static void free_list_release(ECS_STORAGE* storage, ECS_CHUNK_HEADER** list, u32 chunk_size) {
     while (*list) {
-        ECS_FREE_CHUNK* chunk = *list;
-        *list = chunk->next;
-        ecs_free(&storage->memory, chunk, chunk_size);
+        ECS_CHUNK_HEADER* hdr = *list;
+        *list = hdr->next_free;
+        ecs_free(&storage->memory, hdr, sizeof(ECS_CHUNK_HEADER) + chunk_size);
     }
+}
+
+u8* ecs_chunk_alloc(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
+    const u32 chunk_size = archetype ? archetype->chunk_size : storage->chunk_size;
+    ECS_CHUNK_HEADER** list = free_list(storage, archetype);
+    ECS_CHUNK_HEADER* hdr = *list;
+    if (hdr) {
+        *list = hdr->next_free;
+    } else {
+        hdr = ecs_allocate(&storage->memory, sizeof(ECS_CHUNK_HEADER) + chunk_size, ECS_CHUNK_ALIGNMENT);
+        if (!hdr) return 0;
+        if ((size_t)hdr % ECS_CHUNK_ALIGNMENT) {
+            PRINT_ERROR("The world's allocator gave memory that isn't aligned to %u bytes.", ECS_CHUNK_ALIGNMENT);
+            ecs_free(&storage->memory, hdr, sizeof(ECS_CHUNK_HEADER) + chunk_size);
+            return 0;
+        }
+    }
+    hdr->refcount = 1U;
+    hdr->chunk_size = chunk_size;
+    hdr->version = ++storage->chunk_version_seq;
+    hdr->debug_hash = 0ULL;
+    hdr->dirty_flag = 1U;
+    hdr->_reserved = 0U;
+    hdr->next_free = 0;
+    return (u8*)(hdr + 1);
+}
+
+void ecs_chunk_retain(u8* chunk_data) {
+    if (!chunk_data) return;
+    ++ecs_chunk_header(chunk_data)->refcount;
+}
+
+void ecs_chunk_release(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u8* chunk_data) {
+    if (!chunk_data) return;
+    ECS_CHUNK_HEADER* hdr = ecs_chunk_header(chunk_data);
+    if (hdr->refcount > 0U) --hdr->refcount;
+    if (hdr->refcount != 0U) return;
+    hdr->debug_hash = 0ULL;
+    hdr->dirty_flag = 0U;
+    if (storage && hdr->chunk_size == storage->chunk_size) {
+        hdr->next_free = storage->free_chunks;
+        storage->free_chunks = hdr;
+    } else if (storage && archetype && hdr->chunk_size == archetype->chunk_size) {
+        hdr->next_free = archetype->free_large_chunks;
+        archetype->free_large_chunks = hdr;
+    } else if (storage) {
+        ecs_free(&storage->memory, hdr, sizeof(ECS_CHUNK_HEADER) + hdr->chunk_size);
+    }
+}
+
+void ecs_chunk_release_with_allocator(ALLOCATOR* allocator, u8* chunk_data) {
+    if (!chunk_data) return;
+    ECS_CHUNK_HEADER* hdr = ecs_chunk_header(chunk_data);
+    if (hdr->refcount > 0U) --hdr->refcount;
+    if (hdr->refcount != 0U) return;
+    allocator_free(allocator, hdr, sizeof(ECS_CHUNK_HEADER) + hdr->chunk_size);
+}
+
+b8 ecs_chunk_prepare_write(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u32 chunk_index) {
+    u8* old_chunk = archetype->chunks[chunk_index];
+    ECS_CHUNK_HEADER* hdr = ecs_chunk_header(old_chunk);
+    if (hdr->refcount > 1U) {
+        u8* new_chunk = ecs_chunk_alloc(storage, archetype);
+        if (!new_chunk) return false;
+        memcpy(new_chunk, old_chunk, archetype->chunk_size);
+        --hdr->refcount;
+        archetype->chunks[chunk_index] = new_chunk;
+        return true;
+    }
+    hdr->version = ++storage->chunk_version_seq;
+    hdr->dirty_flag = 1U;
+    return true;
+}
+
+b8 ecs_chunk_prewarm(ECS_STORAGE* storage, u32 count) {
+    ECS_CHUNK_HEADER* batch = 0;
+    u32 allocated = 0U;
+    for (u32 i = 0; i < count; ++i) {
+        u8* chunk = ecs_chunk_alloc(storage, 0);
+        if (!chunk) break;
+        ECS_CHUNK_HEADER* hdr = ecs_chunk_header(chunk);
+        hdr->refcount = 0U;
+        hdr->dirty_flag = 0U;
+        hdr->next_free = batch;
+        batch = hdr;
+        ++allocated;
+    }
+    while (batch) {
+        ECS_CHUNK_HEADER* next = batch->next_free;
+        batch->next_free = storage->free_chunks;
+        storage->free_chunks = batch;
+        batch = next;
+    }
+    return allocated == count;
+}
+
+b8 ecs_storage_detach_shared_chunks(ECS_STORAGE* storage, const COMPONENT_SET* written_components) {
+    for (u32 a = 0; a < storage->archetype_count; ++a) {
+        ECS_ARCHETYPE* archetype = storage->archetypes[a];
+        if (!archetype->chunk_count) continue;
+        if (written_components) {
+            u64 overlap = 0ULL;
+            for (u32 w = 0; w < sizeof(written_components->bits) / sizeof(written_components->bits[0]); ++w) {
+                overlap |= archetype->components.bits[w] & written_components->bits[w];
+            }
+            if (!overlap) continue;
+        }
+        for (u32 c = 0; c < archetype->chunk_count; ++c) {
+            if (!ecs_chunk_prepare_write(storage, archetype, c)) return false;
+        }
+    }
+    return true;
 }
 
 static b8 chunk_add(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
@@ -252,28 +366,15 @@ static b8 chunk_add(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
         archetype->chunks = chunks;
         archetype->chunk_list_capacity = capacity;
     }
-    ECS_FREE_CHUNK** list = free_list(storage, archetype);
-    void* chunk = *list;
-    if (chunk) {
-        *list = (*list)->next;
-    } else {
-        chunk = ecs_allocate(&storage->memory, archetype->chunk_size, ECS_CHUNK_ALIGNMENT);
-        if (!chunk) return false;
-        if ((size_t)chunk % ECS_CHUNK_ALIGNMENT) {
-            PRINT_ERROR("The world's allocator gave memory that isn't aligned to %u bytes.", ECS_CHUNK_ALIGNMENT);
-            ecs_free(&storage->memory, chunk, archetype->chunk_size);
-            return false;
-        }
-    }
+    u8* chunk = ecs_chunk_alloc(storage, archetype);
+    if (!chunk) return false;
     archetype->chunks[archetype->chunk_count++] = chunk;
     return true;
 }
 
 static void chunk_remove_last(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
-    ECS_FREE_CHUNK** list = free_list(storage, archetype);
-    ECS_FREE_CHUNK* chunk = (ECS_FREE_CHUNK*)archetype->chunks[--archetype->chunk_count];
-    chunk->next = *list;
-    *list = chunk;
+    u8* chunk = archetype->chunks[--archetype->chunk_count];
+    ecs_chunk_release(storage, archetype, chunk);
 }
 
 static ENTITY_HANDLE* entity_at(const ECS_ARCHETYPE* archetype, u32 row) {
@@ -355,6 +456,7 @@ b8 ecs_component_convert(ECS_STORAGE* storage, COMPONENT_ID component, u32 size,
         archetype_release(storage, source);
     }
     ecs_free(&storage->memory, remade, count * sizeof(*remade));
+    if (ok) ++storage->slot_version;
     return ok;
 }
 
@@ -369,7 +471,12 @@ b8 ecs_row_reserve(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
 
 b8 ecs_row_add(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, ENTITY_HANDLE entity) {
     const u32 row = archetype->entity_count;
-    if (row / archetype->chunk_capacity == archetype->chunk_count && !chunk_add(storage, archetype)) return false;
+    const u32 chunk_index = row / archetype->chunk_capacity;
+    if (chunk_index == archetype->chunk_count) {
+        if (!chunk_add(storage, archetype)) return false;
+    } else {
+        if (!ecs_chunk_prepare_write(storage, archetype, chunk_index)) return false;
+    }
     ++archetype->entity_count;
     *entity_at(archetype, row) = entity;
     ECS_SLOT* slot = ecs_slot_at(storage, entity.index);
@@ -377,13 +484,15 @@ b8 ecs_row_add(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, ENTITY_HANDLE ent
     slot->state = ECS_SLOT_ALIVE;
     slot->archetype = (u16)archetype->index;
     slot->row = row;
+    ++storage->slot_version;
     return true;
 }
 
 // The last entity goes where one is missing, so there are no gaps.
-static void row_fill(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u32 row) {
-    const u32 last = --archetype->entity_count;
+static b8 row_fill(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u32 row) {
+    const u32 last = archetype->entity_count - 1;
     if (row != last) {
+        if (!ecs_chunk_prepare_write(storage, archetype, row / archetype->chunk_capacity)) return false;
         const ENTITY_HANDLE moved = *entity_at(archetype, last);
         *entity_at(archetype, row) = moved;
         for (u32 i = 0; i < archetype->column_count; ++i) {
@@ -391,8 +500,11 @@ static void row_fill(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u32 row) {
             if (column->size) memcpy(ecs_component_at(archetype, column, row), ecs_component_at(archetype, column, last), column->size);
         }
         ecs_slot_at(storage, moved.index)->row = row;
+        ++storage->slot_version;
     }
+    archetype->entity_count = last;
     if (last % archetype->chunk_capacity == 0) chunk_remove_last(storage, archetype);
+    return true;
 }
 
 b8 ecs_row_move(ECS_STORAGE* storage, ECS_ARCHETYPE* target, ENTITY_HANDLE entity) {
@@ -406,21 +518,38 @@ b8 ecs_row_move(ECS_STORAGE* storage, ECS_ARCHETYPE* target, ENTITY_HANDLE entit
         const ECS_COLUMN* to = ecs_column(target, from->component);
         if (to && from->size) memcpy(ecs_component_at(target, to, row), ecs_component_at(source, from, old.row), from->size);
     }
-    row_fill(storage, source, old.row);
+    if (!row_fill(storage, source, old.row)) {
+        // Ensure source chunk detach failure doesn't leave inconsistent state.
+        PRINT_ERROR("ecs_row_move: failed to detach shared source chunk.");
+        return false;
+    }
     ++storage->archetype_moves;
     return true;
 }
 
 void ecs_row_remove(ECS_STORAGE* storage, ENTITY_HANDLE entity) {
     const ECS_SLOT* slot = ecs_slot_at(storage, entity.index);
-    row_fill(storage, storage->archetypes[slot->archetype], slot->row);
+    if (!row_fill(storage, storage->archetypes[slot->archetype], slot->row)) {
+        PRINT_ERROR("ecs_row_remove: failed to detach shared chunk.");
+        return;
+    }
     --storage->alive_count;
+    ++storage->slot_version;
 }
 
 // ---- Storage ----
 
+b8 ecs_storage_ensure_pages(ECS_STORAGE* storage, u32 page_count) {
+    while (storage->page_count < page_count) {
+        if (!page_add(storage)) return false;
+    }
+    return true;
+}
+
 b8 ecs_storage_create(ECS_STORAGE* storage) {
     storage->first_free = ECS_NONE;
+    storage->slot_version = 1ULL;
+    storage->chunk_version_seq = 1ULL;
     if (ecs_archetype_get(storage, &(COMPONENT_SET){0})) return true;
     ecs_storage_destroy(storage);
     return false;
@@ -435,12 +564,14 @@ void ecs_storage_trim(ECS_STORAGE* storage) {
 
 void ecs_storage_destroy(ECS_STORAGE* storage) {
     ECS_MEMORY* memory = &storage->memory;
-    ecs_storage_trim(storage);
     for (u32 i = 0; i < storage->archetype_count; ++i) {
         ECS_ARCHETYPE* archetype = storage->archetypes[i];
-        for (u32 k = 0; k < archetype->chunk_count; ++k) ecs_free(memory, archetype->chunks[k], archetype->chunk_size);
+        for (u32 k = 0; k < archetype->chunk_count; ++k) ecs_chunk_release(storage, archetype, archetype->chunks[k]);
+        archetype->chunk_count = 0;
+        free_list_release(storage, &archetype->free_large_chunks, archetype->chunk_size);
         archetype_free(storage, archetype);
     }
+    free_list_release(storage, &storage->free_chunks, storage->chunk_size);
     ecs_free(memory, storage->archetypes, storage->archetype_capacity * sizeof(ECS_ARCHETYPE*));
     ecs_free(memory, storage->archetype_table, storage->archetype_table_capacity * sizeof(u16));
     for (u32 i = 0; i < storage->page_count; ++i) ecs_free(memory, storage->pages[i], ECS_PAGE_ENTITIES * sizeof(ECS_SLOT));

@@ -30,6 +30,7 @@ b8 yworld_is_busy(const YWORLD* world);
 ENTITY_HANDLE yworld_callback_entity(const YWORLD* world, b8* out_is_despawning);
 
 ECS_STORAGE* yworld_storage(YWORLD* world);
+const ECS_STORAGE* yworld_storage_const(const YWORLD* world);
 
 // Another number after each yworld_component_register, which can replace property tables.
 u32 yworld_registration_count(const YWORLD* world);
@@ -88,6 +89,7 @@ typedef struct YWORLD_SCHEDULE_SYSTEM_TOKEN {
 u32 yworld_schedule_depth(const YWORLD* world);
 u32 yworld_current_parallel_slot(const YWORLD* world);
 b8 yworld_schedule_begin(YWORLD* world, u32 system_count);
+b8 yworld_schedule_begin_writes(YWORLD* world, u32 system_count, const COMPONENT_SET* stage_writes);
 void yworld_schedule_system_enter(YWORLD* world, u32 system_slot, b8 staging_active, const YWORLD_ACCESS_GUARD* debug_guard, YWORLD_SCHEDULE_SYSTEM_TOKEN* out_token);
 void yworld_schedule_system_leave(YWORLD* world, const YWORLD_SCHEDULE_SYSTEM_TOKEN* token);
 b8 yworld_schedule_end(YWORLD* world, u32 system_count);

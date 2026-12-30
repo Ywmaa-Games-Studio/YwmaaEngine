@@ -1417,6 +1417,107 @@ static u8 an_editor_switches_effects(void) {
 
 //END Switches
 
+//START Snapshot Rollback
+
+typedef struct PHYS_ROLLBACK_CTX {
+    SCENE_PHYSICS* physics;
+    SCENE_TREE* tree;
+    ENTITY_HANDLE platform;
+    ENTITY_HANDLE hero;
+} PHYS_ROLLBACK_CTX;
+
+static void phys_rollback_step(YWORLD* world, u64 tick, void* user_data) {
+    (void)world;
+    PHYS_ROLLBACK_CTX* ctx = user_data;
+    TRANSFORM_COMP* plat = yworld_get(ctx->tree->world, ctx->platform, ctx->tree->transform);
+    plat->position.x = ysim_sin((f32)tick * 0.1f) * 1.5f;
+    yworld_add(ctx->tree->world, ctx->platform, ctx->tree->dirty, 0);
+
+    CHARACTER_CONTROLLER_COMP* ch = yworld_get(ctx->tree->world, ctx->hero, ctx->tree->character_controller);
+    ch->velocity.x = 2.0f * ysim_cos((f32)tick * 0.15f);
+    ch->velocity.z = 1.0f;
+    scene_physics_step(ctx->physics);
+}
+
+static u8 snapshot_rollback_bit_exact(void) {
+    STAGE stage = stage_begin(0);
+    const SCENE_TREE* tree = stage.tree;
+    YWORLD* world = tree->world;
+
+    floor_spawn(&stage);
+    const ENTITY_HANDLE b0 = box_spawn(&stage, 0.0f, 3.0f, 0.0f);
+    const ENTITY_HANDLE b1 = box_spawn(&stage, 0.2f, 4.5f, 0.1f);
+    const ENTITY_HANDLE area = area_spawn(&stage, at(0.0f, 1.0f, 0.0f), 4.0f, true);
+    (void)area;
+
+    RIGID_BODY_COMP kin = RIGID_BODY_COMP_DEFAULT;
+    kin.type = RIGID_BODY_KINEMATIC;
+    const ENTITY_HANDLE platform = body_spawn(&stage, at(0.0f, 0.5f, 3.0f), &kin, &COLLIDER_COMP_DEFAULT);
+
+    CHARACTER_CONTROLLER_COMP hero_desc = CHARACTER_CONTROLLER_COMP_DEFAULT;
+    const ENTITY_HANDLE hero = character_spawn(&stage, at(3.0f, 1.0f, 0.0f), &hero_desc);
+
+    PHYS_ROLLBACK_CTX rctx = {.physics = stage.physics, .tree = stage.tree, .platform = platform, .hero = hero};
+    YWORLD_SNAPSHOT_HOOK hook = scene_physics_snapshot_hook(stage.physics);
+    YWORLD_SNAPSHOT_RING* ring = yworld_snapshot_ring_create(world, &(YWORLD_SNAPSHOT_RING_CONFIG){.slot_count = 4U});
+    expect_to_be_true(ring != 0);
+    expect_to_be_true(yworld_snapshot_ring_add_hook(ring, &hook));
+
+    // Warm up 20 ticks so all Jolt bodies/characters are initialized before snapshot.
+    for (u64 t = 0; t < 20; ++t) phys_rollback_step(world, t, &rctx);
+    expect_to_be_true(yworld_snapshot_ring_save(ring, 20ULL, 0));
+
+    // Reference forward run (ticks 20..60).
+    u64 ref_world_h[40];
+    u64 ref_phys_h[40];
+    for (u64 t = 20; t < 60; ++t) {
+        phys_rollback_step(world, t, &rctx);
+        YWORLD_HASH wh;
+        expect_to_be_true(yworld_hash(world, ring, &wh));
+        ref_world_h[t - 20] = wh.total;
+        expect_to_be_true(scene_physics_snapshot_hash(stage.physics, &ref_phys_h[t - 20]));
+    }
+    const TRANSFORM_COMP ref_b0 = *(const TRANSFORM_COMP*)yworld_get_const(world, b0, tree->transform);
+    const TRANSFORM_COMP ref_b1 = *(const TRANSFORM_COMP*)yworld_get_const(world, b1, tree->transform);
+    const TRANSFORM_COMP ref_hero = *(const TRANSFORM_COMP*)yworld_get_const(world, hero, tree->transform);
+
+    // Restore tick 20 TWICE and replay — every single tick must match bit-for-bit.
+    for (u32 pass = 0; pass < 2U; ++pass) {
+        expect_to_be_true(yworld_snapshot_ring_restore(ring, 20ULL));
+        for (u64 t = 20; t < 60; ++t) {
+            phys_rollback_step(world, t, &rctx);
+            YWORLD_HASH wh;
+            expect_to_be_true(yworld_hash(world, ring, &wh));
+            u64 ph = 0ULL;
+            expect_to_be_true(scene_physics_snapshot_hash(stage.physics, &ph));
+            expect_should_be(ref_world_h[t - 20], wh.total);
+            expect_should_be(ref_phys_h[t - 20], ph);
+        }
+        expect_should_be(0, memcmp(&ref_b0, yworld_get_const(world, b0, tree->transform), sizeof(ref_b0)));
+        expect_should_be(0, memcmp(&ref_b1, yworld_get_const(world, b1, tree->transform), sizeof(ref_b1)));
+        expect_should_be(0, memcmp(&ref_hero, yworld_get_const(world, hero, tree->transform), sizeof(ref_hero)));
+    }
+
+    // Run double-tick determinism checker across 20 ticks (with alternate_single_threaded).
+    YWORLD_DET_CHECKER* checker = yworld_det_checker_create(world, &(YWORLD_DET_CHECK_CONFIG){
+        .enabled = true,
+        .alternate_single_threaded = true,
+    });
+    expect_to_be_true(checker != 0);
+    expect_to_be_true(yworld_det_checker_add_hook(checker, &hook));
+    for (u64 t = 60; t < 80; ++t) {
+        YWORLD_DET_MISMATCH mm = {0};
+        expect_to_be_true(yworld_det_checker_step(checker, t, phys_rollback_step, &rctx, &mm));
+    }
+    yworld_det_checker_destroy(checker);
+    yworld_snapshot_ring_destroy(ring);
+    stage_end(&stage);
+    clean();
+    return true;
+}
+
+//END Snapshot Rollback
+
 #endif
 
 void scene_physics_register_tests(void) {
@@ -1447,5 +1548,6 @@ void scene_physics_register_tests(void) {
     test_manager_register_test(areas_switch_entities, "Scene physics: areas switch entities on and off for characters");
     test_manager_register_test(an_editor_switches_effects, "Scene physics: an editor only switches effects, by its camera");
     test_manager_register_test(the_same_with_and_without_jobs, "Scene physics: the same with any number of threads");
+    test_manager_register_test(snapshot_rollback_bit_exact, "Scene physics: CoW snapshot rollback & double-tick checker");
 #endif
 }

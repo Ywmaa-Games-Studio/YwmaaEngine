@@ -47,10 +47,26 @@ typedef struct ECS_COLUMN {
     u32 offset;  // From the start of a chunk.
 } ECS_COLUMN;
 
-// An unused chunk starts with this.
-typedef struct ECS_FREE_CHUNK {
-    struct ECS_FREE_CHUNK* next;
-} ECS_FREE_CHUNK;
+// Header placed immediately before every ECS chunk payload (64-byte aligned so columns stay cache-line aligned).
+typedef struct ECS_CHUNK_HEADER {
+    _Alignas(ECS_CHUNK_ALIGNMENT)
+    u32 refcount;        // 1 = live archetype only; >1 = shared with snapshot(s); 0 = in free list.
+    u32 chunk_size;      // Payload bytes (excluding this header).
+    u64 version;         // Monotonic write counter.
+    u64 debug_hash;      // Debug-only: FNV-1a hash of payload at snapshot capture time.
+    u32 dirty_flag;      // Set to 1 on any write.
+    u32 _reserved;
+    struct ECS_CHUNK_HEADER* next_free;
+} ECS_CHUNK_HEADER;
+
+STATIC_ASSERT(sizeof(ECS_CHUNK_HEADER) == ECS_CHUNK_ALIGNMENT, "ECS_CHUNK_HEADER must be 64 bytes");
+
+static inline ECS_CHUNK_HEADER* ecs_chunk_header(u8* chunk_data) {
+    return ((ECS_CHUNK_HEADER*)chunk_data) - 1;
+}
+static inline const ECS_CHUNK_HEADER* ecs_chunk_header_const(const u8* chunk_data) {
+    return ((const ECS_CHUNK_HEADER*)chunk_data) - 1;
+}
 
 // All entities with the same components. Only the last chunk isn't full. A chunk starts with its ENTITY_HANDLEs.
 typedef struct ECS_ARCHETYPE {
@@ -62,7 +78,7 @@ typedef struct ECS_ARCHETYPE {
     u32 chunk_count;
     u32 chunk_list_capacity;
     u8** chunks;
-    ECS_FREE_CHUNK* free_large_chunks;  // Ones of the world's size are shared by all archetypes.
+    ECS_CHUNK_HEADER* free_large_chunks;  // Ones of the world's size are shared by all archetypes.
     u32 column_count;
     ECS_COLUMN* columns;  // Ordered by component.
     u8 column_of[YWORLD_MAX_COMPONENTS + 1];  // By component, ECS_NO_COLUMN without it.
@@ -112,13 +128,26 @@ typedef struct ECS_STORAGE {
     u32 archetype_table_capacity;
     u32 component_sizes[YWORLD_MAX_COMPONENTS + 1];
 
-    ECS_FREE_CHUNK* free_chunks;
+    ECS_CHUNK_HEADER* free_chunks;
     u64 archetype_moves;
+    u64 slot_version;
+    u64 chunk_version_seq;
+    u64 tag_versions[YWORLD_MAX_COMPONENTS + 1];
 } ECS_STORAGE;
 
 b8 ecs_storage_create(ECS_STORAGE* storage);  // With memory and chunk_size set.
 void ecs_storage_destroy(ECS_STORAGE* storage);
 void ecs_storage_trim(ECS_STORAGE* storage);
+b8 ecs_storage_ensure_pages(ECS_STORAGE* storage, u32 page_count);
+
+// Copy-on-write chunk lifecycle.
+u8* ecs_chunk_alloc(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype);
+void ecs_chunk_retain(u8* chunk_data);
+void ecs_chunk_release(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u8* chunk_data);
+void ecs_chunk_release_with_allocator(ALLOCATOR* allocator, u8* chunk_data);
+b8 ecs_chunk_prepare_write(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, u32 chunk_index);
+b8 ecs_chunk_prewarm(ECS_STORAGE* storage, u32 count);
+b8 ecs_storage_detach_shared_chunks(ECS_STORAGE* storage, const COMPONENT_SET* written_components);
 
 // Reserves an entity that has no row yet. ENTITY_HANDLE_INVALID without memory.
 ENTITY_HANDLE ecs_slot_take(ECS_STORAGE* storage, ECS_SLOT_STATE state);
@@ -141,7 +170,11 @@ static inline b8 ecs_tag_has(const ECS_STORAGE* storage, COMPONENT_ID tag, u32 i
 static inline void ecs_tag_set(ECS_STORAGE* storage, COMPONENT_ID tag, u32 index, b8 is_set) {
     u64* word = &storage->tags[tag].bits[index / 64];
     const u64 bit = 1ULL << (index % 64);
-    *word = is_set ? *word | bit : *word & ~bit;
+    const u64 next = is_set ? *word | bit : *word & ~bit;
+    if (next != *word) {
+        *word = next;
+        ++storage->tag_versions[tag];
+    }
 }
 
 // The archetype with exactly these components, made if it is new. 0 without memory.

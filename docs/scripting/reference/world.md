@@ -361,7 +361,59 @@ b8 yworld_has(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component)
 void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
 ```
 
-The entity's component, to read and write. 0 if it doesn't have it, and for tags. Valid until entities or components are added or removed anywhere in the world.
+The entity's component, to read and write. 0 if it doesn't have it, and for tags. Triggers copy-on-write if the chunk is shared with a snapshot. Valid until entities or components are added or removed anywhere in the world.
+
+### yworld_get_const
+
+```c
+const void* yworld_get_const(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
+```
+
+Read-only access to the entity's component. Never triggers copy-on-write or marks chunks dirty.
+
+## Per-world deterministic PRNG (snapshotted with the world)
+
+### yworld_rng_seed
+
+```c
+void yworld_rng_seed(YWORLD* world, u64 seed);
+```
+
+### yworld_rng_state
+
+```c
+YSIM_RNG yworld_rng_state(const YWORLD* world);
+```
+
+### yworld_rng_state_set
+
+```c
+void yworld_rng_state_set(YWORLD* world, YSIM_RNG state);
+```
+
+### yworld_rand_u32
+
+```c
+u32 yworld_rand_u32(YWORLD* world);
+```
+
+### yworld_rand_range_i32
+
+```c
+i32 yworld_rand_range_i32(YWORLD* world, i32 min, i32 max);
+```
+
+### yworld_rand_f32
+
+```c
+f32 yworld_rand_f32(YWORLD* world);
+```
+
+### yworld_rand_range_f32
+
+```c
+f32 yworld_rand_range_f32(YWORLD* world, f32 min, f32 max);
+```
 
 ### yworld_property_set
 
@@ -448,7 +500,15 @@ Only needed when leaving the loop before [`yquery_next`](#yquery_next) returned 
 void* yquery_column(const YQUERY* query, COMPONENT_ID component);
 ```
 
-`count` components, for the entities of the group. 0 if these entities don't have it, and for tags.
+`count` components, for the entities of the group. 0 if these entities don't have it, and for tags. Triggers copy-on-write if shared with a snapshot.
+
+### yquery_column_const
+
+```c
+const void* yquery_column_const(const YQUERY* query, COMPONENT_ID component);
+```
+
+Read-only `count` components, for the entities of the group. Never triggers copy-on-write or marks chunks dirty.
 
 ### yquery_tag_add
 

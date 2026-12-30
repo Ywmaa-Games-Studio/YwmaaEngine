@@ -1,6 +1,7 @@
 // Standalone multi-subsystem determinism, CPU topology, and combined zero-spin idle test runner.
 
 #include "../src/core/threading_determinism_tests.h"
+#include "../src/scene/yworld_snapshot_tests.h"
 #include "../src/test_manager.h"
 
 #include <core/logger.h>
@@ -31,6 +32,7 @@ int main(void) {
     if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0})) return 1;
     if (!yname_system_init()) return 1;
     threading_determinism_register_tests();
+    yworld_snapshot_register_tests();
 
     u32 failed = s_test_count > MAX_TESTS;
     for (u32 i = 0; i < s_test_count && i < MAX_TESTS; ++i) {

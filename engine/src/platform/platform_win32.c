@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "math/ysim_math.h"
 #include "platform/platform_window.h"
 
 // Windows Platform Layer.
@@ -649,6 +650,7 @@ void platform_console_write(const char *message, u8 color) {
 }
 
 f64 platform_get_absolute_time(void) {
+    ysim_tick_guard_check("platform_get_absolute_time", "the fixed tick index or fixed_dt");
     if (!clock_frequency) {
         clock_setup();
     }

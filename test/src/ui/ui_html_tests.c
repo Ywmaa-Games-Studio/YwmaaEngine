@@ -833,8 +833,9 @@ u8 ui_html_zoom() {
     html_graphs_frame(graphs, boxes, 0.0f);
     commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
     const u32 handles[2] = {(u32)(boxes[0] - g_html_context.boxes), (u32)(boxes[1] - g_html_context.boxes)};
-    // The page needs to know which elements zoom.
+    // The page needs to know which elements zoom and carry context menus.
     expect_to_be_true((g_html.nodes[handles[0]].flags & UI_HTML_FLAG_ZOOM) != 0);
+    expect_to_be_true((boxes[0]->flags & UI_BOX_FLAG_CONTEXT_MENU) != 0);
     expect_to_be_false((g_html.nodes[boxes[0]->parent].flags & UI_HTML_FLAG_ZOOM) != 0);
 
     // Over a panel nothing is reported, so nothing zooms.

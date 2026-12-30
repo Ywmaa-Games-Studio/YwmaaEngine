@@ -50,6 +50,9 @@ typedef struct PANEL_ANIM_GRAPH_STATE {
     Vector2 add_world_pos;
     b8 add_menu_requested;
     b8 add_at_pointer;
+    b8 has_pending_drop;
+    b8 pending_drop_is_sm;
+    UI_GRAPH_LINK_DROP pending_drop;
     b8 is_valid;
     char status_msg[160];
     b8 is_hovered;

@@ -87,6 +87,43 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
         .field = RGB(0x1C1C1C), .field_line = RGB(0x1C1C1C), .tab = RGB(0x292929), .title = RGB(0x141414), .tip = RGB(0x121212)},
 };
 
+typedef struct GRAPH_LOOK {
+    Color background, grid_minor, grid_major, node_bg, node_border, node_selected, selection_fill;
+    E_UI_GRAPH_STYLE style;
+    f32 wire_curvature;
+} GRAPH_LOOK;
+
+static const GRAPH_LOOK graph_looks[EDITOR_THEME_COUNT] = {
+    [EDITOR_THEME_DARK] = {
+        .background = RGB(0x191919), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.12f),
+        .node_bg = RGBA(0x131316, 0.92f), .node_border = RGBA(0x060608, 0.95f), .node_selected = RGB(0x18A0FB),
+        .selection_fill = RGBA(0x18A0FB, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.45f},
+    [EDITOR_THEME_LIGHT] = {
+        .background = RGB(0xE4E6EA), .grid_minor = RGBA(0x000000, 0.06f), .grid_major = RGBA(0x000000, 0.14f),
+        .node_bg = RGBA(0xFAFAFC, 0.97f), .node_border = RGBA(0x000000, 0.22f), .node_selected = RGB(0x1862C8),
+        .selection_fill = RGBA(0x1862C8, 0.16f), .style = UI_GRAPH_STYLE_GODOT, .wire_curvature = 0.42f},
+    [EDITOR_THEME_YWMAA] = {
+        .background = RGB(0x0D0B16), .grid_minor = RGBA(0x8D7BC8, 0.08f), .grid_major = RGBA(0x28B8E7, 0.16f),
+        .node_bg = RGBA(0x1A162B, 0.94f), .node_border = RGBA(0x8D7BC8, 0.36f), .node_selected = RGB(0x02F2FA),
+        .selection_fill = RGBA(0x28B8E7, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.48f},
+    [EDITOR_THEME_CYBERPUNK] = {
+        .background = RGB(0x07060B), .grid_minor = RGBA(0x00F0FF, 0.06f), .grid_major = RGBA(0xFF2A4D, 0.18f),
+        .node_bg = RGBA(0x100E19, 0.95f), .node_border = RGBA(0xFF2A4D, 0.48f), .node_selected = RGB(0xFCEE0A),
+        .selection_fill = RGBA(0x00F0FF, 0.16f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.30f},
+    [EDITOR_THEME_UNREAL] = {
+        .background = RGB(0x191919), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.12f),
+        .node_bg = RGBA(0x131316, 0.92f), .node_border = RGBA(0x060608, 0.95f), .node_selected = RGB(0xF0A020),
+        .selection_fill = RGBA(0x18A0FB, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.45f},
+    [EDITOR_THEME_BLENDER] = {
+        .background = RGB(0x1D1D1D), .grid_minor = RGBA(0xFFFFFF, 0.13f), .grid_major = RGBA(0xFFFFFF, 0.22f),
+        .node_bg = RGBA(0x303030, 0.96f), .node_border = RGB(0x464646), .node_selected = RGB(0xF2F2F2),
+        .selection_fill = RGBA(0x4772B3, 0.22f), .style = UI_GRAPH_STYLE_BLENDER, .wire_curvature = 0.48f},
+    [EDITOR_THEME_GODOT] = {
+        .background = RGB(0x181818), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.10f),
+        .node_bg = RGBA(0x252525, 0.96f), .node_border = RGB(0x3E3E3E), .node_selected = RGB(0x569EFF),
+        .selection_fill = RGBA(0x569EFF, 0.18f), .style = UI_GRAPH_STYLE_GODOT, .wire_curvature = 0.36f},
+};
+
 // In place of those of Compact. In Touch, fingers decide, and only the arrangement stays.
 typedef struct LOOK_SIZES {
     f32 font, padding, gap, control, small, heading, icon, icon_button, indent, gap_small, control_x, control_y;
@@ -173,6 +210,17 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
     theme.window_title_bg = from->title;
     theme.tooltip_bg = from->tip;
     theme.corner_radius = from->is_angular ? 0.0f : 4.0f;
+    const E_EDITOR_THEME resolved_look = (look == EDITOR_THEME_SYSTEM || (u32)look >= EDITOR_THEME_COUNT) ? (is_light ? EDITOR_THEME_LIGHT : EDITOR_THEME_DARK) : look;
+    const GRAPH_LOOK* gl = &graph_looks[resolved_look];
+    theme.graph_background = gl->background;
+    theme.graph_grid_minor = gl->grid_minor;
+    theme.graph_grid_major = gl->grid_major;
+    theme.graph_node_bg = gl->node_bg;
+    theme.graph_node_border = gl->node_border;
+    theme.graph_node_selected = gl->node_selected;
+    theme.graph_selection_fill = gl->selection_fill;
+    theme.graph_style = (u32)gl->style;
+    theme.graph_wire_curvature = gl->wire_curvature;
     ui_theme_density_set(&theme, density);
     const LOOK_SIZES* sizes = &look_sizes[(u32)look < EDITOR_THEME_COUNT ? look : EDITOR_THEME_SYSTEM];
     if (density == UI_DENSITY_COMPACT) {

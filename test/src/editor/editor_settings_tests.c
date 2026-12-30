@@ -70,7 +70,8 @@ static u8 editor_themes_can_be_read(void) {
                 {"numbers", theme.text, theme.number, 4.5f}, {"numbers over how far they are", theme.text, theme.number.a > 0.0f ? theme.slider_fill : theme.number, 3.5f}, {"dropdowns", theme.button_text, theme.choice, 4.5f},
                 {"items of menus", theme.button_text, theme.item_hot, 4.5f}, {"sections", theme.button_text, theme.section, 4.5f}, {"check marks", theme.checkbox_check, theme.checkbox_on, 3.0f},
                 {"text in cards", theme.text, parts->card, 4.5f}, {"text in trees", parts->row_text, parts->tree, 4.5f}, {"chosen rows of trees", theme.button_text, parts->row, 4.5f},
-                {"the name in the row of the Inspector", parts->row_name, parts->row_active, 4.5f}, {"tools", theme.button_text, parts->tool, 4.5f}, {"tabs", theme.text_muted, parts->tab_strip, 4.5f}};
+                {"the name in the row of the Inspector", parts->row_name, parts->row_active, 4.5f}, {"tools", theme.button_text, parts->tool, 4.5f}, {"tabs", theme.text_muted, parts->tab_strip, 4.5f},
+                {"text in graph nodes", theme.text, theme.graph_node_bg, 4.5f}, {"selected graph node", theme.graph_node_selected, theme.graph_background, 3.0f}};
             for (u32 i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
                 if (pairs[i].behind.a <= 0.0f) continue;
                 const f32 found = contrast(pairs[i].color, pairs[i].behind);
@@ -97,6 +98,10 @@ static u8 editor_densities_have_their_sizes(void) {
         expect_to_be_true(editor_theme_arrangement_get((E_EDITOR_THEME)look) != 0);
     }
     expect_float_to_be(20.0f, editor_theme_get(EDITOR_THEME_BLENDER, false, UI_DENSITY_COMPACT).control_height);
+    expect_should_be(UI_GRAPH_STYLE_UNREAL, editor_theme_get(EDITOR_THEME_UNREAL, false, UI_DENSITY_COMPACT).graph_style);
+    expect_should_be(UI_GRAPH_STYLE_BLENDER, editor_theme_get(EDITOR_THEME_BLENDER, false, UI_DENSITY_COMPACT).graph_style);
+    expect_should_be(UI_GRAPH_STYLE_GODOT, editor_theme_get(EDITOR_THEME_GODOT, false, UI_DENSITY_COMPACT).graph_style);
+    expect_float_to_be(0.0f, editor_theme_get(EDITOR_THEME_CYBERPUNK, false, UI_DENSITY_COMPACT).corner_radius);
     // The editor's own ones are arranged as Unreal, with lines in trees.
     const E_EDITOR_THEME own[] = {EDITOR_THEME_SYSTEM, EDITOR_THEME_LIGHT, EDITOR_THEME_DARK, EDITOR_THEME_YWMAA, EDITOR_THEME_CYBERPUNK};
     for (u32 i = 0; i < sizeof(own) / sizeof(own[0]); ++i) {

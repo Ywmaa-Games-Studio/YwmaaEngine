@@ -53,7 +53,7 @@ const EDITOR_ARRANGEMENT* editor_theme_arrangement_get(E_EDITOR_THEME look);
 /** @brief For the parts below, from now on. 0: as always. Panes in a program of its own don't need it. */
 void editor_theme_arrangement_use(const EDITOR_ARRANGEMENT* arrangement);
 
-/** @brief is_light: only for EDITOR_THEME_SYSTEM, what the system wants. */
+/** @brief is_light: only for EDITOR_THEME_SYSTEM, what the system wants. Also populates graph_* theme styling on UI_THEME. */
 UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density);
 /** @brief Behind the panes, darker than they are. */
 Color editor_theme_backdrop(E_EDITOR_THEME look, b8 is_light);

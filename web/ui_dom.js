@@ -314,7 +314,7 @@ Module['uiDom'] = (function () {
         const pressedInside = isSource ? e.target.closest('button,input,textarea,canvas,label') : null;  // it has a use of its own
         if (isSource && (!pressedInside || pressedInside.contains(sourceEl))) sourceBegin(sourceEl, e);
         const dragEl = !isSource && e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
-        const pressedButton = dragEl ? e.target.closest('.ui-button') : null;
+        const pressedButton = dragEl ? e.target.closest('.ui-button,input,textarea,label') : null;
         if (dragEl && root && root.contains(dragEl) && (!pressedButton || pressedButton === dragEl)) {
             // Where things are is only reported when their size changes, and a drag may be over any of them.
             for (const el of observed) pushRect(el);

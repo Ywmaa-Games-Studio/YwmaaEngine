@@ -27,8 +27,10 @@
 #define GRAPH_SIDEBAR_LEFT_FRAC 0.22f
 #define GRAPH_SIDEBAR_RIGHT_FRAC 0.26f
 
-static f32 pose_node_width(void) {
-    return editor_sizes()->control_height >= 44.0f ? 228.0f : GRAPH_NODE_WIDTH;
+static f32 pose_node_width(const PANEL_ANIM_GRAPH_STATE* state) {
+    const b8 is_touch = (state && state->pose_graph_ui.preset == UI_GRAPH_PRESET_TOUCH) ||
+                        ((!state || state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO) && editor_sizes()->control_height >= 44.0f);
+    return is_touch ? 228.0f : GRAPH_NODE_WIDTH;
 }
 
 static Color node_header_color(E_YANIM_NODE_TYPE type) {
@@ -50,8 +52,11 @@ static Color active_state_color(void)  { return (Color){{{0.14f, 0.62f, 0.42f, 1
 static Color entry_state_color(void)   { return (Color){{{0.68f, 0.46f, 0.16f, 1.0f}}}; }
 static Color normal_state_color(void)  { return (Color){{{0.26f, 0.34f, 0.48f, 1.0f}}}; }
 static Color pose_wire_color(void)     { return (Color){{{0.42f, 0.78f, 0.46f, 1.0f}}}; }
-static Color trans_color_normal(void)  { return (Color){{{0.72f, 0.74f, 0.80f, 0.90f}}}; }
-static Color trans_color_sel(void)     { return (Color){{{0.96f, 0.60f, 0.20f, 1.00f}}}; }
+static Color trans_color_normal(void)  { return ui_theme_get()->text_muted; }
+static Color trans_color_sel(void) {
+    const UI_THEME* theme = ui_theme_get();
+    return theme->graph_node_selected.a > 0.0f ? theme->graph_node_selected : theme->accent;
+}
 static Color trans_color_active(void)  { return (Color){{{0.24f, 0.86f, 0.56f, 1.00f}}}; }
 
 static const char* const param_type_labels[] = {"Float", "Bool", "Int", "Trigger"};
@@ -222,6 +227,8 @@ void panel_anim_graph_reset(PANEL_ANIM_GRAPH_STATE* state) {
     state->selected_mask = -1;
     state->was_dragging_pose = false;
     state->was_dragging_sm = false;
+    state->has_pending_drop = false;
+    state->pending_drop_is_sm = false;
     ui_graph_init(&state->pose_graph_ui);
     ui_graph_init(&state->sm_graph_ui);
     sync_bufs_mark_dirty(state);
@@ -1513,7 +1520,7 @@ static const char* node_input_target(const ANIM_DOC_NODE* n, u32 sock) {
 
 static void pose_graph_frame_all(PANEL_ANIM_GRAPH_STATE* state) {
     ANIM_GRAPH_DOC* doc = state->doc;
-    const f32 nw = pose_node_width();
+    const f32 nw = pose_node_width(state);
     f32 min_x = doc->output_pos.x, min_y = doc->output_pos.y;
     f32 max_x = doc->output_pos.x + nw, max_y = doc->output_pos.y + 120.0f;
     for (u32 i = 0; i < doc->node_count; ++i) {
@@ -1547,6 +1554,8 @@ static b8 ag_str_contains_ci(const char* hay, const char* needle) {
 }
 
 static void request_add_menu(PANEL_ANIM_GRAPH_STATE* state, Vector2 screen_pos, b8 at_pointer, Vector2 world_pos) {
+    state->has_pending_drop = false;
+    state->pending_drop_is_sm = false;
     state->add_menu_requested = true;
     state->add_menu_pos = screen_pos;
     state->add_at_pointer = at_pointer;
@@ -1561,10 +1570,22 @@ static b8 pointer_over_box(const UI_BOX* box) {
     return lp.x >= 0.0f && lp.y >= 0.0f && lp.x <= box->rect.w && lp.y <= box->rect.h;
 }
 
+static void request_add_menu_for_drop(PANEL_ANIM_GRAPH_STATE* state, const UI_GRAPH_LINK_DROP* drop_ev, b8 is_sm) {
+    state->has_pending_drop = true;
+    state->pending_drop_is_sm = is_sm;
+    state->pending_drop = *drop_ev;
+    state->add_menu_requested = true;
+    state->add_menu_pos = drop_ev->drop_screen_pos;
+    state->add_at_pointer = true;
+    state->add_world_pos = drop_ev->drop_world_pos;
+    state->add_filter[0] = '\0';
+    engine_request_redraw();
+}
+
 static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTITY_HANDLE preview_ent) {
     ANIM_GRAPH_DOC* doc = state->doc;
     UI_GRAPH_STATE* ui = &state->pose_graph_ui;
-    const f32 nw = pose_node_width();
+    const f32 nw = pose_node_width(state);
     UI_BOX* graph = ui_graph_begin("##ag_pose_canvas", ui, 0.0f, 0.0f);
     if (!graph) return;
     if (state->needs_frame_all && graph->rect.w > 1.0f && graph->rect.h > 1.0f) {
@@ -1572,21 +1593,30 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         state->needs_frame_all = false;
     }
 
-    // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Del, F, Home)
+    // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Del, F, Home) and box select.
     UI_GRAPH_NODE gnodes[ANIM_DOC_MAX_NODES + 1];
     for (u32 i = 0; i < doc->node_count; ++i) {
         gnodes[i] = (UI_GRAPH_NODE){.position = &doc->nodes[i].pos, .size = {{{nw, 110.0f}}}, .is_selected = &doc->nodes[i].selected};
     }
     gnodes[doc->node_count] = (UI_GRAPH_NODE){.position = &doc->output_pos, .size = {{{nw, 80.0f}}}, .is_selected = &doc->output_selected};
     const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, doc->node_count + 1);
-    Vector2 ctx_pt = {0};
+    Vector2 ctx_pt = {0}, ctx_world = {0};
     if (gkey == UI_GRAPH_KEY_ADD || (pointer_over_box(graph) && editor_pane_key_pressed(editor) == PANE_KEY_ADD)) {
         Vector2 screen_ptr = ui_box_local_pointer(graph);
         screen_ptr.x += graph->rect.x;
         screen_ptr.y += graph->rect.y;
         request_add_menu(state, screen_ptr, true, ui_graph_pointer_world(ui));
-    } else if (ui_context_menu_requested(graph, &ctx_pt)) {
-        request_add_menu(state, ctx_pt, true, ui_graph_pointer_world(ui));
+    } else if (ui_graph_context_menu_poll(ui, &ctx_pt, &ctx_world)) {
+        request_add_menu(state, ctx_pt, true, ctx_world);
+    } else if (gkey == UI_GRAPH_KEY_SELECTED) {
+        state->selected_node = -1;
+        for (u32 i = 0; i < doc->node_count; ++i) {
+            if (doc->nodes[i].selected) {
+                state->selected_node = (i32)i;
+                break;
+            }
+        }
+        sync_bufs_mark_dirty(state);
     } else if (gkey == UI_GRAPH_KEY_MOVED) {
         commit_doc_change(state, state->current_text, "Move nodes", 0);
     } else if (gkey == UI_GRAPH_KEY_DUPLICATE && state->selected_node >= 0) {
@@ -1630,7 +1660,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     state->was_dragging_pose = ui->dragging_node;
 
     // Background grid + wires layer
-    UI_PAINT_LIST* wires = ui_paint_list_begin(512);
+    UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
     ui_graph_draw_grid(wires, ui, ui->viewport_rect);
     for (u32 i = 0; i < doc->node_count; ++i) {
         const ANIM_DOC_NODE* dst = &doc->nodes[i];
@@ -1655,6 +1685,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         }
     }
     ui_graph_link_draw_preview(wires, ui);
+    ui_graph_draw_selection_box(wires, ui);
     UI_BOX* wire_layer = ui_custom_canvas("##ag_pwires", "Animation Graph Wires", 0.0f, 0.0f, wires);
     if (wire_layer) {
         wire_layer->flags = UI_BOX_FLAG_FLOATING;
@@ -1679,9 +1710,22 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         b8 clicked = false;
         if (!ui_graph_node_begin(ui, i, title, hdr, &n->pos, nw, &n->collapsed, n->selected, &clicked)) continue;
         if (clicked) {
-            for (u32 k = 0; k < doc->node_count; ++k) doc->nodes[k].selected = (k == i);
-            doc->output_selected = false;
-            state->selected_node = (i32)i;
+            UI_CONTEXT* ui_ctx = ui_context_get_current();
+            const b8 shift_held = ui_ctx && (ui_ctx->input.modifiers & UI_MODIFIER_SHIFT) != 0;
+            if (shift_held) {
+                n->selected = !n->selected;
+                if (n->selected) state->selected_node = (i32)i;
+                else if (state->selected_node == (i32)i) {
+                    state->selected_node = -1;
+                    for (u32 k = 0; k < doc->node_count; ++k) {
+                        if (doc->nodes[k].selected) { state->selected_node = (i32)k; break; }
+                    }
+                }
+            } else {
+                for (u32 k = 0; k < doc->node_count; ++k) doc->nodes[k].selected = (k == i);
+                doc->output_selected = false;
+                state->selected_node = (i32)i;
+            }
         }
         // Output pose socket (row 0)
         ui_graph_socket(ui, i, 0, true, UI_SOCKET_SHADER, (Color){0}, "Pose", strcmp(doc->output_node, n->name) == 0, 0);
@@ -1755,6 +1799,12 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         if (snap) yfree(snap);
     }
 
+    // Dragging a wire onto empty canvas opens the Add menu and auto-wires the new node.
+    UI_GRAPH_LINK_DROP drop_ev;
+    while (ui_graph_link_drop_poll(ui, &drop_ev)) {
+        request_add_menu_for_drop(state, &drop_ev, false);
+    }
+
     ui_graph_end();
 }
 //END Pose Graph Canvas
@@ -1792,14 +1842,26 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
     }
     gnodes[sc] = (UI_GRAPH_NODE){.position = &sm->sm.any_state_pos, .size = {{{GRAPH_STATE_WIDTH, 80.0f}}}, .is_selected = &any_sel};
     const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, sc + 1);
-    Vector2 ctx_pt = {0};
+    Vector2 ctx_pt = {0}, ctx_world = {0};
     if (gkey == UI_GRAPH_KEY_ADD || (pointer_over_box(graph) && editor_pane_key_pressed(editor) == PANE_KEY_ADD)) {
         Vector2 screen_ptr = ui_box_local_pointer(graph);
         screen_ptr.x += graph->rect.x;
         screen_ptr.y += graph->rect.y;
         request_add_menu(state, screen_ptr, true, ui_graph_pointer_world(ui));
-    } else if (ui_context_menu_requested(graph, &ctx_pt)) {
-        request_add_menu(state, ctx_pt, true, ui_graph_pointer_world(ui));
+    } else if (ui_graph_context_menu_poll(ui, &ctx_pt, &ctx_world)) {
+        request_add_menu(state, ctx_pt, true, ctx_world);
+    } else if (gkey == UI_GRAPH_KEY_SELECTED) {
+        state->selected_state = -1;
+        for (u32 i = 0; i < sc; ++i) {
+            if (sm->sm.states[i].selected) {
+                state->selected_state = (i32)i;
+                break;
+            }
+        }
+        state->selected_transition = -1;
+        sync_bufs_mark_dirty(state);
+    } else if (ui_box_signal(graph).clicked && !ui->panning && state->selected_transition >= 0) {
+        state->selected_transition = -1;
     } else if (gkey == UI_GRAPH_KEY_MOVED) {
         commit_doc_change(state, state->current_text, "Move states", 0);
     } else if (gkey == UI_GRAPH_KEY_DELETE && sm->sm.states) {
@@ -1837,7 +1899,7 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
     const char* live_name = live_st != YNAME_NONE ? yname_string(live_st) : 0;
 
     // Draw grid + directed transition arrows
-    UI_PAINT_LIST* wires = ui_paint_list_begin(512);
+    UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
     ui_graph_draw_grid(wires, ui, ui->viewport_rect);
     for (u32 t = 0; sm->sm.transitions && t < sm->sm.transition_count; ++t) {
         const ANIM_DOC_TRANSITION* tr = &sm->sm.transitions[t];
@@ -1868,6 +1930,7 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         ui_graph_arrow(wires, ui, from_p, to_p, thick, col, has_rev ? 28.0f : 0.0f);
     }
     ui_graph_link_draw_preview(wires, ui);
+    ui_graph_draw_selection_box(wires, ui);
     UI_BOX* wire_layer = ui_custom_canvas("##ag_swires", "State Transitions", 0.0f, 0.0f, wires);
     if (wire_layer) {
         wire_layer->flags = UI_BOX_FLAG_FLOATING;
@@ -1895,13 +1958,26 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         b8 clicked = false;
         char title[96];
         snprintf(title, sizeof(title), is_entry ? "%s (Entry)" : "%s", st->name);
-        if (!ui_graph_node_begin(ui, s, title, hdr, &st->pos, GRAPH_STATE_WIDTH, 0, state->selected_state == (i32)s, &clicked)) continue;
+        if (!ui_graph_node_begin(ui, s, title, hdr, &st->pos, GRAPH_STATE_WIDTH, 0, st->selected || state->selected_state == (i32)s, &clicked)) continue;
         if (clicked) {
-            for (u32 k = 0; k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == s);
-            state->selected_state = (i32)s;
+            UI_CONTEXT* ui_ctx = ui_context_get_current();
+            const b8 shift_held = ui_ctx && (ui_ctx->input.modifiers & UI_MODIFIER_SHIFT) != 0;
+            if (shift_held) {
+                st->selected = !st->selected;
+                if (st->selected) state->selected_state = (i32)s;
+                else if (state->selected_state == (i32)s) {
+                    state->selected_state = -1;
+                    for (u32 k = 0; k < sm->sm.state_count; ++k) {
+                        if (sm->sm.states[k].selected) { state->selected_state = (i32)k; break; }
+                    }
+                }
+            } else {
+                for (u32 k = 0; k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == s);
+                state->selected_state = (i32)s;
+            }
             state->selected_transition = -1;
         }
-        ui_graph_socket(ui, s, 0, false, UI_SOCKET_CUSTOM, hdr, "In", true, 0);
+        ui_graph_socket(ui, s, 0, false, UI_SOCKET_CUSTOM, hdr, "In", false, 0);
         ui_graph_socket(ui, s, 0, true, UI_SOCKET_CUSTOM, hdr, "Transition", false, 0);
         if (st->node[0]) editor_muted(ui_label(st->node));
         else if (st->clip[0]) editor_muted(ui_label(st->clip));
@@ -1927,15 +2003,25 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         }
     }
 
+    // Dragging a transition socket onto empty canvas opens the Add menu to create & link a new state.
+    UI_GRAPH_LINK_DROP drop_ev;
+    while (ui_graph_link_drop_poll(ui, &drop_ev)) {
+        request_add_menu_for_drop(state, &drop_ev, true);
+    }
+
     ui_graph_end();
 }
 //END State Machine Canvas
 
 //START Toolbar & Add Menu
-static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
-    if (!ui_menu_begin("##ag_add_menu", state->add_menu_pos)) return;
+static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
+    if (!ui_menu_begin("##ag_add_menu", state->add_menu_pos)) {
+        state->has_pending_drop = false;
+        state->pending_drop_is_sm = false;
+        return;
+    }
     const UI_ID filter_id = ui_id_from_label("##ag_add_filter");
-    const b8 is_new = !ui_box_from_id(filter_id);
+    const b8 is_new = just_opened || !ui_box_from_id(filter_id);
     const u32 typed = ui_text_input("##ag_add_filter", state->add_filter, sizeof(state->add_filter));
     if (is_new) ui_focus_move(filter_id);
     ui_accessible_name("Search nodes");
@@ -1962,10 +2048,32 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
                     for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
                     state->selected_state = si;
                     state->selected_transition = -1;
+                    if (state->has_pending_drop && state->pending_drop_is_sm) {
+                        const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
+                        if (d->from_is_output) {
+                            const char* from_name = d->from_node == ANIM_DOC_ANY_STATE_ID ? "*" :
+                                                    (d->from_node < sm->sm.state_count ? sm->sm.states[d->from_node].name : 0);
+                            if (from_name) {
+                                const i32 ti = anim_graph_doc_sm_transition_add(sm, from_name, sm->sm.states[si].name);
+                                if (ti >= 0) {
+                                    state->selected_transition = ti;
+                                    state->selected_state = -1;
+                                }
+                            }
+                        } else if (d->from_node < sm->sm.state_count) {
+                            const i32 ti = anim_graph_doc_sm_transition_add(sm, sm->sm.states[si].name, sm->sm.states[d->from_node].name);
+                            if (ti >= 0) {
+                                state->selected_transition = ti;
+                                state->selected_state = -1;
+                            }
+                        }
+                    }
                     commit_doc_change(state, snap, "Add state", 0);
                     sync_bufs_mark_dirty(state);
                 }
                 if (snap) yfree(snap);
+                state->has_pending_drop = false;
+                state->pending_drop_is_sm = false;
                 state->add_filter[0] = '\0';
                 if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
                 ui_popup_close();
@@ -1978,6 +2086,10 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
             YANIM_NODE_CLIP, YANIM_NODE_BLEND_1D, YANIM_NODE_BLEND_2D,
             YANIM_NODE_STATE_MACHINE, YANIM_NODE_LAYERED, YANIM_NODE_ADDITIVE, YANIM_NODE_SLOT};
         for (u32 i = 0; i < 7; ++i) {
+            // Clip nodes have no pose inputs, so hide them when dragging from an output socket.
+            if (state->has_pending_drop && !state->pending_drop_is_sm && state->pending_drop.from_is_output && types[i] == YANIM_NODE_CLIP) {
+                continue;
+            }
             const char* lbl = anim_graph_doc_node_type_label(types[i]);
             if (!ag_str_contains_ci(lbl, state->add_filter)) continue;
             any_shown = true;
@@ -1988,7 +2100,7 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
                     pos = (Vector2){{{120.0f + (f32)(state->doc->node_count * 24U), 120.0f + (f32)((state->doc->node_count % 4U) * 32U)}}};
                     if (state->pose_graph_ui.viewport_rect.w > 0.0f) {
                         const f32 z = state->pose_graph_ui.zoom > 0.0f ? state->pose_graph_ui.zoom : 1.0f;
-                        pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width() * 0.5f,
+                        pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width(state) * 0.5f,
                                           (state->pose_graph_ui.viewport_rect.h * 0.5f - state->pose_graph_ui.pan.y) / z - 40.0f}}};
                     }
                 }
@@ -1997,10 +2109,35 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
                     for (u32 k = 0; k < state->doc->node_count; ++k) state->doc->nodes[k].selected = (k == (u32)ni);
                     state->doc->output_selected = false;
                     state->selected_node = ni;
+                    if (state->has_pending_drop && !state->pending_drop_is_sm) {
+                        const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
+                        ANIM_DOC_NODE* nn = &state->doc->nodes[ni];
+                        if (d->from_is_output) {
+                            if (nn->type == YANIM_NODE_BLEND_1D && nn->blend1d.sample_count == 0) {
+                                ANIM_DOC_BLEND1D_SAMPLE* s = &nn->blend1d.samples[nn->blend1d.sample_count++];
+                                yzero_memory(s, sizeof(*s));
+                                s->x = 0.0f;
+                                s->speed = 1.0f;
+                            } else if (nn->type == YANIM_NODE_BLEND_2D && nn->blend2d.sample_count == 0) {
+                                ANIM_DOC_BLEND2D_SAMPLE* s = &nn->blend2d.samples[nn->blend2d.sample_count++];
+                                yzero_memory(s, sizeof(*s));
+                                s->x = 0.0f;
+                                s->y = 0.0f;
+                                s->speed = 1.0f;
+                            } else if (nn->type == YANIM_NODE_STATE_MACHINE && nn->sm.state_count == 0) {
+                                (void)anim_graph_doc_sm_state_add(nn, "state", (Vector2){{{220.0f, 80.0f}}});
+                            }
+                            (void)anim_graph_doc_wire_connect(state->doc, d->from_node, (u32)ni, 0);
+                        } else {
+                            (void)anim_graph_doc_wire_connect(state->doc, (u32)ni, d->from_node, d->from_socket);
+                        }
+                    }
                     commit_doc_change(state, snap, "Add node", 0);
                     sync_bufs_mark_dirty(state);
                 }
                 if (snap) yfree(snap);
+                state->has_pending_drop = false;
+                state->pending_drop_is_sm = false;
                 state->add_filter[0] = '\0';
                 if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
                 ui_popup_close();
@@ -2058,6 +2195,16 @@ static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {
         if (snap) yfree(snap);
     }
     if (editor_icon_button("##ag_frame", UI_ICON_MAXIMIZE_2, "Frame All")) state->needs_frame_all = true;
+    const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->pose_graph_ui);
+    const char* preset_tip = state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO
+                                 ? (resolved_preset == UI_GRAPH_PRESET_TOUCH ? "Input: Auto (Touch)" : "Input: Auto (Blender)")
+                                 : (state->pose_graph_ui.preset == UI_GRAPH_PRESET_TOUCH ? "Input: Touch" : "Input: Blender");
+    if (editor_icon_button("##ag_preset", resolved_preset == UI_GRAPH_PRESET_TOUCH ? UI_ICON_HAND : UI_ICON_MOUSE_POINTER, preset_tip)) {
+        const E_UI_GRAPH_PRESET next = state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO ? UI_GRAPH_PRESET_BLENDER :
+                                       state->pose_graph_ui.preset == UI_GRAPH_PRESET_BLENDER ? UI_GRAPH_PRESET_TOUCH : UI_GRAPH_PRESET_AUTO;
+        ui_graph_preset_set(&state->pose_graph_ui, next);
+        ui_graph_preset_set(&state->sm_graph_ui, next);
+    }
 
     UI_BOX* spacer = ui_box_make("##ag_sp", 0);
     if (spacer) spacer->size[UI_AXIS_X] = UI_GROW(1);
@@ -2112,12 +2259,13 @@ void panel_anim_graph_build(EDITOR* editor) {
     right_sidebar_build(editor, state, right_w, preview_ent);
     ui_row_end();
 
+    const b8 add_just_opened = state->add_menu_requested;
     if (state->add_menu_requested) {
         state->add_menu_requested = false;
         ui_popup_open(ui_id_from_label("##ag_add_menu"));
         engine_request_redraw();
     }
-    add_node_menu_build(state);
+    add_node_menu_build(state, add_just_opened);
     ui_column_end();
 }
 //END Main Build

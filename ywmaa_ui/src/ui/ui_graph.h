@@ -13,8 +13,15 @@ typedef enum E_UI_SOCKET_TYPE {
     UI_SOCKET_SHADER = 3,
     UI_SOCKET_INT = 4,
     UI_SOCKET_BOOL = 5,
-    UI_SOCKET_CUSTOM = 6
+    UI_SOCKET_CUSTOM = 6,
+    UI_SOCKET_EXEC = 7
 } E_UI_SOCKET_TYPE;
+
+typedef enum E_UI_GRAPH_PRESET {
+    UI_GRAPH_PRESET_AUTO = 0,     // TOUCH when theme->control_height >= 44 or touch/hand pointer active; else BLENDER
+    UI_GRAPH_PRESET_BLENDER,      // Desktop: MMB pan, LMB box-select on empty canvas, wheel zoom, Blender keys, drag-to-connect
+    UI_GRAPH_PRESET_TOUCH         // Android/Touch: one-finger pan, tap-to-connect, pinch zoom, long-press context menu, 44px+ targets
+} E_UI_GRAPH_PRESET;
 
 typedef struct UI_GRAPH_LINK {
     u32 from_node;
@@ -33,11 +40,32 @@ typedef struct UI_GRAPH_LINK_DROP {
 } UI_GRAPH_LINK_DROP;
 
 typedef struct UI_GRAPH_STATE {
+    E_UI_GRAPH_PRESET preset;
     Vector2 pan;
     f32 zoom;
     b8 panning;
     b8 mid_panning;
+    b8 pan_moved;
     Vector2 pan_last;
+
+    // Right-click cancel & empty-canvas deselection tracking.
+    b8 prev_right_down;
+    b8 suppress_context_menu;
+    b8 move_cancelled_by_right;
+    b8 clear_selection_requested;
+
+    // Box selection (Blender desktop preset).
+    b8 box_selecting;
+    b8 box_select_additive;
+    b8 box_select_just_finished;
+    Vector2 box_select_start;
+    Vector2 box_select_end;
+    UI_RECT box_select_world;
+
+    // Right-click / long-press / Menu-key context menu event.
+    b8 has_context_menu;
+    Vector2 context_menu_screen_pos;
+    Vector2 context_menu_world_pos;
 
     // Viewport geometry recorded in ui_graph_begin.
     UI_RECT viewport_rect;
@@ -108,6 +136,8 @@ typedef enum E_UI_GRAPH_KEY {
 #define UI_GRAPH_MAX_ZOOM 1.65f
 
 YAPI void ui_graph_init(UI_GRAPH_STATE* state);
+YAPI void ui_graph_preset_set(UI_GRAPH_STATE* state, E_UI_GRAPH_PRESET preset);
+YAPI E_UI_GRAPH_PRESET ui_graph_preset_resolve(const UI_GRAPH_STATE* state);
 YAPI Color ui_socket_type_color(E_UI_SOCKET_TYPE type);
 
 YAPI UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 height);
@@ -115,6 +145,7 @@ YAPI b8 ui_graph_node_visible(const UI_GRAPH_STATE* state, UI_RECT world_rect, U
 YAPI UI_RECT ui_graph_world_to_local(const UI_GRAPH_STATE* state, UI_RECT world_rect);
 YAPI void ui_graph_clamp_pan(UI_GRAPH_STATE* state, UI_RECT content_world_bounds);
 YAPI void ui_graph_draw_grid(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, UI_RECT viewport_rect);
+YAPI void ui_graph_draw_selection_box(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state);
 YAPI void ui_graph_wire(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color);
 YAPI void ui_graph_arrow(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color, f32 curve_offset);
 YAPI void ui_graph_link_draw_preview(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state);
@@ -147,4 +178,6 @@ YAPI void ui_graph_show(UI_GRAPH_STATE* state, UI_RECT world_rect);
 YAPI b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link);
 // Polls and clears the most recent wire release over empty canvas.
 YAPI b8 ui_graph_link_drop_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK_DROP* out_drop);
+// Polls and clears the most recent context menu request (right-click, long-press, or Menu key).
+YAPI b8 ui_graph_context_menu_poll(UI_GRAPH_STATE* state, Vector2* out_screen_pos, Vector2* out_world_pos);
 YAPI void ui_graph_end(void);

@@ -42,6 +42,15 @@ UI_THEME ui_theme_default_dark(void) {
         .popup_shadow = {.color = {{{0.0f, 0.0f, 0.0f, 0.45f}}}, .offset = {{{0.0f, 4.0f}}}, .blur = 14.0f},
         .window_shadow = {.color = {{{0.0f, 0.0f, 0.0f, 0.50f}}}, .offset = {{{0.0f, 8.0f}}}, .blur = 28.0f},
         .transition_rate = 15.0f,
+        .graph_background = {{{0.11f, 0.11f, 0.12f, 1.0f}}},
+        .graph_grid_minor = {{{1.0f, 1.0f, 1.0f, 0.12f}}},
+        .graph_grid_major = {{{1.0f, 1.0f, 1.0f, 0.20f}}},
+        .graph_node_bg = {{{0.14f, 0.14f, 0.16f, 0.94f}}},
+        .graph_node_border = {{{0.08f, 0.08f, 0.09f, 0.95f}}},
+        .graph_node_selected = {{{0.94f, 0.56f, 0.19f, 1.0f}}},
+        .graph_selection_fill = {{{0.30f, 0.56f, 0.96f, 0.18f}}},
+        .graph_style = UI_GRAPH_STYLE_BLENDER,
+        .graph_wire_curvature = 0.50f,
     };
 }
 
@@ -81,6 +90,15 @@ UI_THEME ui_theme_default_light(void) {
         .popup_shadow = {.color = {{{0.08f, 0.10f, 0.16f, 0.24f}}}, .offset = {{{0.0f, 4.0f}}}, .blur = 14.0f},
         .window_shadow = {.color = {{{0.08f, 0.10f, 0.16f, 0.28f}}}, .offset = {{{0.0f, 8.0f}}}, .blur = 28.0f},
         .transition_rate = 15.0f,
+        .graph_background = {{{0.90f, 0.91f, 0.93f, 1.0f}}},
+        .graph_grid_minor = {{{0.0f, 0.0f, 0.0f, 0.06f}}},
+        .graph_grid_major = {{{0.0f, 0.0f, 0.0f, 0.14f}}},
+        .graph_node_bg = {{{0.98f, 0.98f, 0.99f, 0.97f}}},
+        .graph_node_border = {{{0.10f, 0.12f, 0.16f, 0.24f}}},
+        .graph_node_selected = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .graph_selection_fill = {{{0.18f, 0.46f, 0.90f, 0.16f}}},
+        .graph_style = UI_GRAPH_STYLE_BLENDER,
+        .graph_wire_curvature = 0.50f,
     };
 }
 

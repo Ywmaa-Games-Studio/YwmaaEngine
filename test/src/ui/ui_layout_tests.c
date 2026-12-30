@@ -2599,6 +2599,29 @@ static u8 ui_graph_keys_as_in_blender(void) {
     expect_should_be(UI_GRAPH_KEY_NONE, graph_keys_frame(&graph, 240.0f, 180.0f, false, 0));
     expect_float_to_be(50.0f, graph_places[0].x);
     graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);  // Escape takes the focus away, the pointer gives it back
+    // Right-click during G move cancels it like Blender, reverting position without opening context menu.
+    ui_event_char('g');
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);
+    graph_keys_frame(&graph, 310.0f, 220.0f, false, 0);
+    expect_float_to_be(120.0f, graph_places[0].x);
+    UI_INPUT rclick = {.delta_time = 0.016f, .pointer_count = 1};
+    rclick.pointers[0] = (UI_POINTER){.id = 1, .type = UI_POINTER_TYPE_MOUSE, .position = {{{310.0f, 220.0f}}}, .buttons = UI_POINTER_BUTTON_RIGHT};
+    ui_input_set(&rclick);
+    ui_begin_frame(800.0f, 600.0f);
+    {
+        const UI_GRAPH_NODE nodes[] = {{&graph_places[0], {{{100.0f, 60.0f}}}, &graph_selected[0]}, {&graph_places[1], {{{100.0f, 60.0f}}}, &graph_selected[1]}, {0, {{{100.0f, 60.0f}}}, &graph_selected[2]}};
+        UI_BOX* box = ui_graph_begin("graph", &graph, 600.0f, 400.0f);
+        expect_should_be(UI_GRAPH_KEY_NONE, ui_graph_keys(&graph, box, nodes, 3));
+        ui_graph_end();
+    }
+    ui_end_frame();
+    expect_to_be_false(graph.is_moving);
+    expect_float_to_be(50.0f, graph_places[0].x);
+    expect_float_to_be(50.0f, graph_places[0].y);
+    // Releasing right button must not open context menu.
+    graph_keys_frame(&graph, 310.0f, 220.0f, false, 0);
+    expect_to_be_false(ui_graph_context_menu_poll(&graph, 0, 0));
+    graph_keys_frame(&graph, 240.0f, 180.0f, false, 0);
     // A click keeps it, and isn't for the node that is under it, nor does it move the graph.
     const Vector2 pan = graph.pan;
     ui_event_char('g');
@@ -2616,6 +2639,12 @@ static u8 ui_graph_keys_as_in_blender(void) {
     graph_keys_frame(&graph, 340.0f, 210.0f, true, &clicked);
     expect_should_be(2, clicked);  // the next one is for it
     graph_keys_frame(&graph, 340.0f, 210.0f, false, 0);
+    // Clicking the node body (below the 26px header, inside the 10px padded empty body: y=226..236) also selects/reports clicked.
+    clicked = 0;
+    graph_keys_frame(&graph, 340.0f, 231.0f, false, 0);
+    graph_keys_frame(&graph, 340.0f, 231.0f, true, &clicked);
+    expect_should_be(2, clicked);
+    graph_keys_frame(&graph, 340.0f, 231.0f, false, 0);
 
     // The selected one is in the middle, also from far away, and then all.
     graph.pan = (Vector2){{{-900.0f, 700.0f}}};
@@ -2641,9 +2670,335 @@ static u8 ui_graph_keys_as_in_blender(void) {
     return true;
 }
 
+static u8 ui_graph_theme_styles(void) {
+    const UI_THEME saved_theme = *ui_theme_get();
+    test_ui_begin(128);
+    const UI_THEME base = ui_theme_default_dark();
+    const E_UI_GRAPH_STYLE styles[3] = {UI_GRAPH_STYLE_BLENDER, UI_GRAPH_STYLE_UNREAL, UI_GRAPH_STYLE_GODOT};
+    u32 wire_cmds[3] = {0, 0, 0};
+    u32 grid_cmds[3] = {0, 0, 0};
+
+    for (u32 s = 0; s < 3; ++s) {
+        UI_THEME theme = base;
+        theme.graph_style = styles[s];
+        theme.graph_background = (Color){{{0.10f + 0.05f * (f32)s, 0.12f, 0.14f, 1.0f}}};
+        theme.graph_node_bg = (Color){{{0.15f + 0.03f * (f32)s, 0.16f, 0.18f, 0.95f}}};
+        theme.graph_node_selected = (Color){{{0.95f, 0.50f + 0.10f * (f32)s, 0.20f, 1.0f}}};
+        if (s == 1) theme.corner_radius = 4.0f;  // Unreal rounded Blueprint cards
+        ui_theme_set(&theme);
+
+        UI_GRAPH_STATE g;
+        ui_graph_init(&g);
+        Vector2 pos = {{{40.0f, 40.0f}}};
+        b8 collapsed = false;
+        b8 clicked = false;
+
+        ui_begin_frame(800, 600);
+        UI_BOX* box = ui_graph_begin("g_style", &g, 600.0f, 400.0f);
+        expect_float_to_be(theme.graph_background.r, box->style.background.r);
+        UI_PAINT_LIST* pl = ui_paint_list_begin(256);
+        ui_graph_draw_grid(pl, &g, (UI_RECT){0.0f, 0.0f, 600.0f, 400.0f});
+        grid_cmds[s] = pl->count;
+        const u32 before_wire = pl->count;
+        ui_graph_wire(pl, &g, (Vector2){{{40.0f, 80.0f}}}, (Vector2){{{240.0f, 140.0f}}}, 2.5f, ui_socket_type_color(UI_SOCKET_EXEC));
+        wire_cmds[s] = pl->count - before_wire;
+
+        expect_to_be_true(ui_graph_node_begin(&g, 1, "Node", (Color){{{0.3f, 0.4f, 0.6f, 1.0f}}}, &pos, 160.0f, &collapsed, true, &clicked));
+        UI_BOX* body = ui_box_parent();
+        UI_BOX* node = body ? &ui_context_get_current()->boxes[body->parent] : 0;
+        UI_BOX* header = node ? &ui_context_get_current()->boxes[node->first_child] : 0;
+        expect_to_be_true(node && header);
+        expect_float_to_be(theme.graph_node_selected.g, node->style.border_color.g);
+        if (styles[s] == UI_GRAPH_STYLE_UNREAL) {
+            expect_to_be_true(ui_box_has_gradient(header));
+            expect_to_be_true(header->style.gradient == UI_GRADIENT_RIGHT);
+        } else {
+            expect_to_be_false(ui_box_has_gradient(header));
+        }
+
+        ui_graph_socket(&g, 1, 0, false, UI_SOCKET_EXEC, (Color){0}, "Exec", false, 0);
+        UI_BOX* exec_row = ui_last_box();  // label of input socket
+        (void)exec_row;
+        ui_graph_socket(&g, 1, 1, false, UI_SOCKET_FLOAT, (Color){0}, "Val", false, 0);
+        ui_graph_node_end();
+        ui_graph_end();
+        ui_end_frame();
+
+        expect_to_be_true(grid_cmds[s] > 0 && grid_cmds[s] <= 256);
+        if (styles[s] == UI_GRAPH_STYLE_BLENDER) {
+            expect_should_be(UI_PAINT_RECT, pl->cmds[0].op);
+        } else {
+            expect_should_be(UI_PAINT_LINE, pl->cmds[0].op);
+        }
+    }
+
+    // Unreal draws a casing pass behind wires (2 bezier commands per wire).
+    expect_should_be(1, wire_cmds[0]);
+    expect_should_be(2, wire_cmds[1]);
+    expect_should_be(1, wire_cmds[2]);
+
+    // Check angular (Cyberpunk) + exec pin corner radius vs Blender/Godot.
+    UI_THEME angular = base;
+    angular.graph_style = UI_GRAPH_STYLE_UNREAL;
+    angular.corner_radius = 0.0f;
+    ui_theme_set(&angular);
+    UI_GRAPH_STATE ga;
+    ui_graph_init(&ga);
+    Vector2 p = {{{40.0f, 40.0f}}};
+    b8 col = false, clk = false;
+    ui_begin_frame(800, 600);
+    ui_graph_begin("g_ang", &ga, 600.0f, 400.0f);
+    expect_to_be_true(ui_graph_node_begin(&ga, 1, "Node", (Color){{{0.5f, 0.2f, 0.4f, 1.0f}}}, &p, 160.0f, &col, false, &clk));
+    UI_BOX* body = ui_box_parent();
+    UI_BOX* node = &ui_context_get_current()->boxes[body->parent];
+    expect_float_to_be(0.0f, node->style.corner_radius);
+    ui_graph_socket(&ga, 1, 0, false, UI_SOCKET_EXEC, (Color){0}, "Exec", false, 0);
+    ui_graph_node_end();
+    ui_graph_end();
+    ui_end_frame();
+
+    // Light theme keeps dark text on light graph nodes.
+    UI_THEME light = ui_theme_default_light();
+    ui_theme_set(&light);
+    ui_begin_frame(800, 600);
+    UI_BOX* lg = ui_graph_begin("g_light", &ga, 600.0f, 400.0f);
+    expect_to_be_true(lg->style.background.r > 0.8f);
+    ui_graph_end();
+    ui_end_frame();
+
+    ui_theme_set(&saved_theme);
+    test_ui_end();
+    return true;
+}
+
+static void preset_test_frame(UI_GRAPH_STATE* g, Vector2 nodes_pos[2], b8 sel[2], const UI_INPUT* input, UI_PAINT_LIST** out_sel_pl) {
+    ui_input_set(input);
+    ui_begin_frame(800, 600);
+    UI_BOX* box = ui_graph_begin("preset_g", g, 600.0f, 400.0f);
+    UI_GRAPH_NODE kn[2] = {
+        {&nodes_pos[0], {{{120.0f, 100.0f}}}, &sel[0]},
+        {&nodes_pos[1], {{{120.0f, 100.0f}}}, &sel[1]},
+    };
+    (void)ui_graph_keys(g, box, kn, 2);
+    if (out_sel_pl) {
+        UI_PAINT_LIST* pl = ui_paint_list_begin(16);
+        ui_graph_draw_selection_box(pl, g);
+        *out_sel_pl = pl;
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        b8 collapsed = false, clicked = false;
+        if (!ui_graph_node_begin(g, i + 1, i ? "Dst" : "Src", (Color){{{0.25f, 0.4f, 0.6f, 1.0f}}}, &nodes_pos[i], 120.0f, &collapsed, sel[i], &clicked)) continue;
+        if (i == 0) {
+            ui_graph_socket(g, 1, 0, true, UI_SOCKET_FLOAT, (Color){0}, "Out", false, 0);
+        } else {
+            if (ui_graph_socket_row_begin(g, 2, 0, false, UI_SOCKET_FLOAT, (Color){0}, "In", false, 0)) {
+                ui_graph_socket_row_end();
+            }
+        }
+        ui_graph_node_end();
+    }
+    ui_graph_end();
+    ui_end_frame();
+}
+
+static u8 ui_graph_interaction_presets(void) {
+    const UI_THEME saved_theme = *ui_theme_get();
+    test_ui_begin(128);
+    UI_THEME compact = ui_theme_default_dark();
+    ui_theme_density_set(&compact, UI_DENSITY_COMPACT);
+    ui_theme_set(&compact);
+
+    // 1. Blender desktop preset: LMB drag box-selects, MMB pans, RMB requests context menu.
+    UI_GRAPH_STATE g;
+    ui_graph_init(&g);
+    ui_graph_preset_set(&g, UI_GRAPH_PRESET_BLENDER);
+    Vector2 pos[2] = {{{60.0f, 60.0f}}, {{360.0f, 200.0f}}};
+    b8 sel[2] = {false, false};
+    UI_INPUT in = {.delta_time = 0.016f, .pointer_count = 1};
+    in.pointers[0] = (UI_POINTER){.id = 1, .type = UI_POINTER_TYPE_MOUSE, .position = {{{20.0f, 20.0f}}}, .buttons = 0};
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+
+    // LMB drag from (20,20) to (200,180) selects only node 0.
+    UI_PAINT_LIST* sel_pl = 0;
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, &sel_pl);
+    in.pointers[0].position = (Vector2){{{200.0f, 180.0f}}};
+    preset_test_frame(&g, pos, sel, &in, &sel_pl);
+    expect_to_be_true(g.box_selecting && sel_pl && sel_pl->count == 2);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_true(sel[0] && !sel[1]);
+
+    // Shift+LMB drag over node 1 adds it to the selection.
+    in.modifiers = UI_MODIFIER_SHIFT;
+    in.pointers[0].position = (Vector2){{{320.0f, 180.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].position = (Vector2){{{500.0f, 320.0f}}};
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_true(sel[0] && sel[1]);
+    in.modifiers = 0;
+
+    // MMB drag pans over the graph.
+    const Vector2 pan0 = g.pan;
+    in.pointers[0].position = (Vector2){{{100.0f, 100.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_MIDDLE;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].position = (Vector2){{{140.0f, 130.0f}}};
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_float_to_be(pan0.x + 40.0f, g.pan.x);
+    expect_float_to_be(pan0.y + 30.0f, g.pan.y);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+
+    // Right-click triggers ui_graph_context_menu_poll.
+    in.pointers[0].position = (Vector2){{{250.0f, 120.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_RIGHT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    Vector2 ctx_s = {0}, ctx_w = {0};
+    expect_to_be_true(ui_graph_context_menu_poll(&g, &ctx_s, &ctx_w));
+    expect_float_to_be(250.0f, ctx_s.x);
+    expect_float_to_be(120.0f, ctx_s.y);
+
+    // Shift-clicking empty canvas keeps selection; plain click clears it.
+    expect_to_be_true(sel[0] && sel[1]);
+    in.modifiers = UI_MODIFIER_SHIFT;
+    in.pointers[0].position = (Vector2){{{20.0f, 350.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_true(sel[0] && sel[1]);
+
+    in.modifiers = 0;
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_false(sel[0] || sel[1]);
+
+    // 2. Touch preset: one-finger pan (no box-select), 44px+ hit targets even at zoom 0.6, tap-to-connect.
+    ui_graph_init(&g);
+    ui_graph_preset_set(&g, UI_GRAPH_PRESET_TOUCH);
+    g.zoom = 0.6f;
+    pos[0] = (Vector2){{{40.0f, 40.0f}}};
+    pos[1] = (Vector2){{{320.0f, 40.0f}}};
+    sel[0] = sel[1] = false;
+    in = (UI_INPUT){.delta_time = 0.016f, .pointer_count = 1};
+    in.pointers[0] = (UI_POINTER){.id = 7, .type = UI_POINTER_TYPE_TOUCH, .position = {{{20.0f, 20.0f}}}, .buttons = 0};
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+
+    // Verify every interactive node control (header, collapse toggle, socket row, inline pin wrap) >= 44px.
+    const UI_CONTEXT* ctx = ui_context_get_current();
+    u32 checked_touch_boxes = 0;
+    for (u32 i = 1; i < ctx->box_capacity; ++i) {
+        const UI_BOX* b = &ctx->boxes[i];
+        if (b->id == UI_ID_NONE || !b->label) continue;
+        if (strcmp(b->label, "##gheader") == 0 || strcmp(b->label, "##gcollapse") == 0 ||
+            strcmp(b->label, "##gsock_row") == 0 || strcmp(b->label, "##gshit") == 0) {
+            expect_to_be_true(b->rect.h >= 44.0f);
+            expect_to_be_true(b->rect.w >= 44.0f);
+            checked_touch_boxes++;
+        }
+    }
+    expect_to_be_true(checked_touch_boxes >= 6);
+
+    // One-finger drag on empty canvas pans instead of box-selecting.
+    const Vector2 tpan0 = g.pan;
+    in.pointers[0].position = (Vector2){{{10.0f, 350.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].position = (Vector2){{{60.0f, 350.0f}}};
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_false(g.box_selecting);
+    expect_float_to_be(tpan0.x + 50.0f, g.pan.x);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+
+    // Reset pan/zoom for deterministic tap-to-connect coordinates.
+    g.pan = (Vector2){{{0.0f, 0.0f}}};
+    g.zoom = 1.0f;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+
+    // Find center of node 0 output socket row and node 1 inline input pin hit wrapper (##gshit).
+    Vector2 out_pt = {0}, in_pt = {0};
+    b8 found_out = false, found_in = false;
+    for (u32 i = 1; i < ctx->box_capacity; ++i) {
+        const UI_BOX* b = &ctx->boxes[i];
+        if (b->id == UI_ID_NONE || !b->label) continue;
+        if (strcmp(b->label, "##gsock_row") == 0 && b->aria_label && strcmp(b->aria_label, "Out") == 0) {
+            out_pt = (Vector2){{{b->rect.x + b->rect.w * 0.5f, b->rect.y + b->rect.h * 0.5f}}};
+            found_out = true;
+        }
+        if (strcmp(b->label, "##gshit") == 0 && b->aria_label && strcmp(b->aria_label, "In") == 0) {
+            in_pt = (Vector2){{{b->rect.x + b->rect.w * 0.5f, b->rect.y + b->rect.h * 0.5f}}};
+            found_in = true;
+        }
+    }
+    expect_to_be_true(found_out && found_in);
+
+    // Tap output socket, lift finger, tap input socket -> emits UI_GRAPH_LINK.
+    in.pointers[0].position = out_pt;
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_true(g.linking);
+
+    in.pointers[0].position = in_pt;
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    UI_GRAPH_LINK link;
+    expect_to_be_true(ui_graph_link_poll(&g, &link));
+    expect_should_be(1, link.from_node);
+    expect_should_be(2, link.to_node);
+    expect_to_be_false(link.disconnected);
+
+    // Tapping empty canvas in Touch preset deselects selected nodes.
+    sel[0] = true;
+    in.pointers[0].position = (Vector2){{{10.0f, 350.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_false(sel[0]);
+
+    // Long-press on empty canvas triggers context menu.
+    in.pointers[0].position = (Vector2){{{10.0f, 350.0f}}};
+    in.pointers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    in.delta_time = 0.016f;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.delta_time = 0.6f;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    in.pointers[0].buttons = 0;
+    in.delta_time = 0.016f;
+    preset_test_frame(&g, pos, sel, &in, 0);
+    expect_to_be_true(ui_graph_context_menu_poll(&g, &ctx_s, &ctx_w));
+
+    ui_theme_set(&saved_theme);
+    test_ui_end();
+    return true;
+}
+
 void ui_layout_register_tests() {
     test_manager_register_test(ui_color_window_closes, "UI color window: a press elsewhere closes it");
     test_manager_register_test(ui_graph_keys_as_in_blender, "UI graph: keys as in Blender move, select and show nodes");
+    test_manager_register_test(ui_graph_theme_styles, "UI graph: theme-aware Unreal/Blender/Godot and light/angular styling");
+    test_manager_register_test(ui_graph_interaction_presets, "UI graph: Blender box-select/MMB and Touch pan/tap/long-press presets");
     test_manager_register_test(ui_double_right_middle_click, "UI: double, right and middle clicks");
     test_manager_register_test(ui_context_menu_opens, "UI context menu: right click and Menu key");
     test_manager_register_test(ui_long_press, "UI: long press with a finger");

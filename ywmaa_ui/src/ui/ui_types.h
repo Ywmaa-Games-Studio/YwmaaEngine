@@ -236,6 +236,13 @@ typedef enum E_UI_DENSITY {
     UI_DENSITY_COUNT
 } E_UI_DENSITY;
 
+// Visual style of node graph editors (ui_graph.h).
+typedef enum E_UI_GRAPH_STYLE {
+    UI_GRAPH_STYLE_BLENDER = 0,  // Rounded nodes, circular sockets, smooth noodles, subtle grid
+    UI_GRAPH_STYLE_UNREAL,       // Blueprint nodes: gradient header, hollow/filled pins, angular exec pins, 8x8 Blueprint grid, cased wires
+    UI_GRAPH_STYLE_GODOT         // Godot GraphNodes: bordered cards, flat header, rounded-square ports, tighter S-curve wires
+} E_UI_GRAPH_STYLE;
+
 // See ui_theme_set and ui_theme_push. Only 4-byte fields, so it can be compared and hashed.
 typedef struct UI_THEME {
     Color panel_background;
@@ -291,6 +298,17 @@ typedef struct UI_THEME {
     UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
     UI_SHADOW window_shadow;   // windows and modals
     f32 transition_rate;       // hover/press/focus animation speed per second
+    //START Graph (only 4-byte fields; alpha 0 / 0.0f falls back to defaults)
+    Color graph_background;
+    Color graph_grid_minor;
+    Color graph_grid_major;
+    Color graph_node_bg;
+    Color graph_node_border;
+    Color graph_node_selected;
+    Color graph_selection_fill;
+    u32 graph_style;           // E_UI_GRAPH_STYLE
+    f32 graph_wire_curvature;  // Bezier handle ratio (0: style default)
+    //END Graph
 } UI_THEME;
 //END Theme
 

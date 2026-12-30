@@ -34,12 +34,22 @@
 #define SG_TEST_FUEL_BUDGET 50000ULL
 #define SG_DRAG_VAR 0x59535652u
 
-static b8 sg_is_touch(void) {
+static b8 sg_is_touch(const PANEL_SCRIPT_GRAPH_STATE* state) {
+    if (state && state->graph_ui.preset == UI_GRAPH_PRESET_TOUCH) return true;
+    if (state && state->graph_ui.preset == UI_GRAPH_PRESET_BLENDER) return false;
     return editor_sizes()->control_height >= 44.0f;
 }
 
-static f32 sg_node_width(void) {
-    return sg_is_touch() ? SG_NODE_WIDTH_TOUCH : SG_NODE_WIDTH;
+static f32 sg_node_width(const PANEL_SCRIPT_GRAPH_STATE* state) {
+    return sg_is_touch(state) ? SG_NODE_WIDTH_TOUCH : SG_NODE_WIDTH;
+}
+
+static void sg_select_only(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id) {
+    if (!state || !state->graph) return;
+    for (u32 i = 0; i < state->graph->node_count; ++i) {
+        state->graph->nodes[i].selected = (state->graph->nodes[i].id == node_id);
+    }
+    state->selected_node_id = node_id;
 }
 
 static Color sg_header_color(const YSGRAPH_NODE* n) {
@@ -91,7 +101,7 @@ static Color sg_socket_color(E_YSGRAPH_SOCKET_TYPE t) {
 }
 
 static E_UI_SOCKET_TYPE sg_ui_socket_type(E_YSGRAPH_SOCKET_TYPE t) {
-    (void)t;
+    if (t == YSGRAPH_SOCK_FLOW) return UI_SOCKET_EXEC;
     return UI_SOCKET_CUSTOM;
 }
 
@@ -864,7 +874,7 @@ static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* stat
     if (!paint || !state || !state->graph) return;
     ui_graph_draw_grid(paint, &state->graph_ui, state->graph_ui.viewport_rect);
     const YSCRIPT_GRAPH* g = state->graph;
-    const f32 nw = sg_node_width();
+    const f32 nw = sg_node_width(state);
 
     for (u32 i = 0; i < g->link_count; ++i) {
         const YSGRAPH_LINK* lk = &g->links[i];
@@ -887,6 +897,7 @@ static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* stat
     }
 
     ui_graph_link_draw_preview(paint, &state->graph_ui);
+    ui_graph_draw_selection_box(paint, &state->graph_ui);
 }
 
 static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
@@ -895,8 +906,8 @@ static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
         state->graph_ui.zoom = 1.0f;
         return;
     }
-    const f32 nw = sg_node_width();
-    const f32 nh = sg_is_touch() ? 260.0f : 160.0f;
+    const f32 nw = sg_node_width(state);
+    const f32 nh = sg_is_touch(state) ? 260.0f : 160.0f;
     f32 min_x = state->graph->nodes[0].pos.x;
     f32 min_y = state->graph->nodes[0].pos.y;
     f32 max_x = min_x + nw;
@@ -909,7 +920,7 @@ static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
         if (n->pos.y + nh > max_y) max_y = n->pos.y + nh;
     }
     ui_graph_show(&state->graph_ui, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
-    if (sg_is_touch() && state->graph_ui.zoom < 1.0f) {
+    if (sg_is_touch(state) && state->graph_ui.zoom < 1.0f) {
         state->graph_ui.zoom = 1.0f;
         state->graph_ui.pan.x = 24.0f - min_x;
         state->graph_ui.pan.y = 24.0f - min_y;
@@ -993,7 +1004,7 @@ static void spawn_node_and_maybe_connect(PANEL_SCRIPT_GRAPH_STATE* state, E_YSGR
                 }
             }
         }
-        state->selected_node_id = nid;
+        sg_select_only(state, nid);
         state->selected_var = -1;
         sync_node_buffers(state);
         commit_graph_change_ex(state, snap, snap_sc, "Add Script Node", 0);
@@ -1008,12 +1019,13 @@ static void spawn_node_and_maybe_connect(PANEL_SCRIPT_GRAPH_STATE* state, E_YSGR
     ui_popup_close();
 }
 
-static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state) {
+static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened) {
     if (!ui_menu_begin("##sg_add_menu", state->add_menu_pos)) {
+        state->has_pending_drop = false;
         return;
     }
     const UI_ID filter_id = ui_id_from_label("##sg_add_filter");
-    const b8 is_new = !ui_box_from_id(filter_id);
+    const b8 is_new = just_opened || !ui_box_from_id(filter_id);
     const u32 typed = ui_text_input("##sg_add_filter", state->add_filter, sizeof(state->add_filter));
     if (is_new) ui_focus_move(filter_id);
     ui_accessible_name("Search nodes");
@@ -1106,9 +1118,9 @@ static void draw_inline_text_editor(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id
     UI_BOX* box = ui_last_box();
     if (box) {
         box->size[UI_AXIS_X] = UI_GROW(1);
-        const f32 h = sg_is_touch() ? 44.0f : (18.0f * z < 16.0f ? 16.0f : 18.0f * z);
+        const f32 h = sg_is_touch(state) ? 44.0f : (18.0f * z < 16.0f ? 16.0f : 18.0f * z);
         box->size[UI_AXIS_Y] = UI_FIXED(h);
-        box->style.font_size = sg_is_touch() ? 13.0f : 11.0f;
+        box->style.font_size = sg_is_touch(state) ? 13.0f : 11.0f;
     }
     const b8 has_focus = box && ui_focus_get() == box->id;
     if (!editing_this && has_focus) {
@@ -1189,7 +1201,7 @@ static void left_sidebar_build(PANEL_SCRIPT_GRAPH_STATE* state) {
             Vector2 pos = {{{80.0f - state->graph_ui.pan.x, 120.0f - state->graph_ui.pan.y}}};
             u32 nid = yscript_graph_node_add(g, YSGRAPH_NODE_GET_VAR, g->vars[i].name, pos);
             if (nid != YSGRAPH_NONE) {
-                state->selected_node_id = nid;
+                sg_select_only(state, nid);
                 state->selected_var = -1;
                 commit_graph_change_ex(state, snap, snap_sc, "Add Get Variable", 0);
             }
@@ -1202,7 +1214,7 @@ static void left_sidebar_build(PANEL_SCRIPT_GRAPH_STATE* state) {
             Vector2 pos = {{{110.0f - state->graph_ui.pan.x, 150.0f - state->graph_ui.pan.y}}};
             u32 nid = yscript_graph_node_add(g, YSGRAPH_NODE_SET_VAR, g->vars[i].name, pos);
             if (nid != YSGRAPH_NONE) {
-                state->selected_node_id = nid;
+                sg_select_only(state, nid);
                 state->selected_var = -1;
                 commit_graph_change_ex(state, snap, snap_sc, "Add Set Variable", 0);
             }
@@ -1238,9 +1250,9 @@ static void left_sidebar_build(PANEL_SCRIPT_GRAPH_STATE* state) {
             if (n->is_ghost) evb->style.text_color = ui_theme_get()->text_muted;
         }
         if (ev_clicked) {
-            state->selected_node_id = n->id;
+            sg_select_only(state, n->id);
             state->selected_var = -1;
-            ui_graph_show(&state->graph_ui, (UI_RECT){n->pos.x - 40.0f, n->pos.y - 40.0f, sg_node_width() + 260.0f, 220.0f});
+            ui_graph_show(&state->graph_ui, (UI_RECT){n->pos.x - 40.0f, n->pos.y - 40.0f, sg_node_width(state) + 260.0f, 220.0f});
         }
         ui_pop_id();
     }
@@ -1565,6 +1577,15 @@ void panel_script_graph_build(EDITOR* editor) {
         state->needs_frame_all = true;
     }
     if (ui_button("Frame")) state->needs_frame_all = true;
+    const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->graph_ui);
+    const char* preset_tip = state->graph_ui.preset == UI_GRAPH_PRESET_AUTO
+                                 ? (resolved_preset == UI_GRAPH_PRESET_TOUCH ? "Input: Auto (Touch)" : "Input: Auto (Blender)")
+                                 : (state->graph_ui.preset == UI_GRAPH_PRESET_TOUCH ? "Input: Touch" : "Input: Blender");
+    if (editor_icon_button("##sg_preset", resolved_preset == UI_GRAPH_PRESET_TOUCH ? UI_ICON_HAND : UI_ICON_MOUSE_POINTER, preset_tip)) {
+        const E_UI_GRAPH_PRESET next = state->graph_ui.preset == UI_GRAPH_PRESET_AUTO ? UI_GRAPH_PRESET_BLENDER :
+                                       state->graph_ui.preset == UI_GRAPH_PRESET_BLENDER ? UI_GRAPH_PRESET_TOUCH : UI_GRAPH_PRESET_AUTO;
+        ui_graph_preset_set(&state->graph_ui, next);
+    }
     if (ui_button_key("sg_insp_toggle", state->show_inspector ? "Hide Inspector" : "Inspector")) {
         state->show_inspector = !state->show_inspector;
     }
@@ -1603,7 +1624,7 @@ void panel_script_graph_build(EDITOR* editor) {
             frame_all_nodes(state);
             state->needs_frame_all = false;
         }
-        const f32 nw = sg_node_width();
+        const f32 nw = sg_node_width(state);
 
         // Snapshot before G-move begins so completing G-move commits one Undo + layout step.
         if (state->graph_ui.is_moving && !state->was_key_moving) {
@@ -1613,7 +1634,17 @@ void panel_script_graph_build(EDITOR* editor) {
             if (sc) yfree(sc);
         }
 
-        // Keyboard shortcuts (A, G, Shift+A, Shift+D, X/Delete, F, Home).
+        // Right-click / long-press / Menu-key context menu opens searchable Add menu.
+        Vector2 ctx_pt = {0}, ctx_world = {0};
+        if (ui_graph_context_menu_poll(&state->graph_ui, &ctx_pt, &ctx_world)) {
+            state->has_pending_drop = false;
+            state->add_filter[0] = '\0';
+            state->add_menu_requested = true;
+            state->add_menu_pos = ctx_pt;
+            state->add_world_pos = ctx_world;
+        }
+
+        // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Delete, F, Home) and box select.
         const u32 ncount = state->graph->node_count;
         UI_GRAPH_NODE* key_nodes = ncount ? ui_frame_allocate(ncount * sizeof(UI_GRAPH_NODE)) : 0;
         if (key_nodes) {
@@ -1632,6 +1663,16 @@ void panel_script_graph_build(EDITOR* editor) {
                 state->add_menu_requested = true;
                 state->add_menu_pos = ui_ctx ? ui_ctx->pointer.position : (Vector2){{{200.0f, 200.0f}}};
                 state->add_world_pos = ui_graph_pointer_world(&state->graph_ui);
+            } else if (key == UI_GRAPH_KEY_SELECTED) {
+                state->selected_node_id = YSGRAPH_NONE;
+                for (u32 i = 0; i < state->graph->node_count; ++i) {
+                    if (state->graph->nodes[i].selected) {
+                        state->selected_node_id = state->graph->nodes[i].id;
+                        break;
+                    }
+                }
+                state->selected_var = -1;
+                sync_node_buffers(state);
             } else if (key == UI_GRAPH_KEY_MOVED) {
                 for (u32 i = 0; i < state->graph->node_count; ++i) {
                     if (state->graph->nodes[i].selected) state->graph->nodes[i].has_explicit_layout = true;
@@ -1639,33 +1680,68 @@ void panel_script_graph_build(EDITOR* editor) {
                 commit_graph_change_ex(state, state->drag_before_text, state->drag_before_sidecar, "Move Script Node", 0);
                 str_dup_replace(&state->drag_before_text, 0);
                 str_dup_replace(&state->drag_before_sidecar, 0);
-            } else if (key == UI_GRAPH_KEY_DELETE && state->selected_node_id != YSGRAPH_NONE) {
-                char* snap = snapshot_graph(state);
-                char* snap_sc = snapshot_sidecar(state);
-                if (yscript_graph_node_delete(state->graph, state->selected_node_id)) {
-                    const i32 still = yscript_graph_node_find(state->graph, state->selected_node_id);
-                    if (still < 0) state->selected_node_id = YSGRAPH_NONE;
-                    sync_node_buffers(state);
-                    commit_graph_change_ex(state, snap, snap_sc, "Delete Script Node", 0);
+            } else if (key == UI_GRAPH_KEY_DELETE) {
+                u32* del_ids = ui_frame_allocate(ncount * sizeof(u32));
+                u32 del_count = 0;
+                if (del_ids) {
+                    for (u32 i = 0; i < ncount; ++i) {
+                        if (state->graph->nodes[i].selected) del_ids[del_count++] = state->graph->nodes[i].id;
+                    }
+                    if (!del_count && state->selected_node_id != YSGRAPH_NONE) del_ids[del_count++] = state->selected_node_id;
                 }
-                if (snap) yfree(snap);
-                if (snap_sc) yfree(snap_sc);
-            } else if (key == UI_GRAPH_KEY_DUPLICATE && state->selected_node_id != YSGRAPH_NONE) {
-                char* snap = snapshot_graph(state);
-                char* snap_sc = snapshot_sidecar(state);
-                u32 dup = yscript_graph_node_duplicate(state->graph, state->selected_node_id, (Vector2){{{32.0f, 32.0f}}});
-                if (dup != YSGRAPH_NONE) {
-                    state->selected_node_id = dup;
-                    commit_graph_change_ex(state, snap, snap_sc, "Duplicate Script Node", 0);
+                if (del_count > 0) {
+                    char* snap = snapshot_graph(state);
+                    char* snap_sc = snapshot_sidecar(state);
+                    b8 deleted = false;
+                    for (u32 d = 0; d < del_count; ++d) {
+                        if (yscript_graph_node_delete(state->graph, del_ids[d])) deleted = true;
+                    }
+                    if (deleted) {
+                        if (yscript_graph_node_find(state->graph, state->selected_node_id) < 0) state->selected_node_id = YSGRAPH_NONE;
+                        sync_node_buffers(state);
+                        commit_graph_change_ex(state, snap, snap_sc, "Delete Script Node", 0);
+                    }
+                    if (snap) yfree(snap);
+                    if (snap_sc) yfree(snap_sc);
                 }
-                if (snap) yfree(snap);
-                if (snap_sc) yfree(snap_sc);
+            } else if (key == UI_GRAPH_KEY_DUPLICATE) {
+                u32* src_ids = ui_frame_allocate(ncount * sizeof(u32));
+                u32* dup_ids = ui_frame_allocate(ncount * sizeof(u32));
+                u32 src_count = 0, dup_count = 0;
+                if (src_ids && dup_ids) {
+                    for (u32 i = 0; i < ncount; ++i) {
+                        if (state->graph->nodes[i].selected) src_ids[src_count++] = state->graph->nodes[i].id;
+                    }
+                    if (!src_count && state->selected_node_id != YSGRAPH_NONE) src_ids[src_count++] = state->selected_node_id;
+                    if (src_count > 0) {
+                        char* snap = snapshot_graph(state);
+                        char* snap_sc = snapshot_sidecar(state);
+                        for (u32 s = 0; s < src_count; ++s) {
+                            u32 dup = yscript_graph_node_duplicate(state->graph, src_ids[s], (Vector2){{{32.0f, 32.0f}}});
+                            if (dup != YSGRAPH_NONE) dup_ids[dup_count++] = dup;
+                        }
+                        if (dup_count > 0) {
+                            for (u32 i = 0; i < state->graph->node_count; ++i) state->graph->nodes[i].selected = false;
+                            for (u32 d = 0; d < dup_count; ++d) {
+                                const i32 idx = yscript_graph_node_find(state->graph, dup_ids[d]);
+                                if (idx >= 0) state->graph->nodes[idx].selected = true;
+                            }
+                            state->selected_node_id = dup_ids[0];
+                            state->selected_var = -1;
+                            sync_node_buffers(state);
+                            commit_graph_change_ex(state, snap, snap_sc, "Duplicate Script Node", 0);
+                            ui_graph_move_begin(&state->graph_ui);
+                        }
+                        if (snap) yfree(snap);
+                        if (snap_sc) yfree(snap_sc);
+                    }
+                }
             }
         }
         state->was_key_moving = state->graph_ui.is_moving;
 
         // Single-layer grid & wires.
-        UI_PAINT_LIST* wires = ui_paint_list_begin(512);
+        UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
         draw_wires_into(wires, state);
         UI_BOX* wire_layer = ui_custom_canvas("##sg_wires", "Script Graph Wires", 0.0f, 0.0f, wires);
         if (wire_layer) {
@@ -1688,7 +1764,6 @@ void panel_script_graph_build(EDITOR* editor) {
         const f32 z = state->graph_ui.zoom > 0.0f ? state->graph_ui.zoom : 1.0f;
         for (u32 i = 0; i < state->graph->node_count; ++i) {
             YSGRAPH_NODE* n = &state->graph->nodes[i];
-            n->selected = (n->id == state->selected_node_id);
             char display_title[YSGRAPH_NAME_MAX + 16];
             if (n->is_ghost) snprintf(display_title, sizeof(display_title), "%s (Unused)", n->title);
             else snprintf(display_title, sizeof(display_title), "%s", n->title);
@@ -1698,7 +1773,19 @@ void panel_script_graph_build(EDITOR* editor) {
                 continue;
             }
             if (clicked) {
-                state->selected_node_id = n->id;
+                const b8 shift_held = ui_ctx && (ui_ctx->input.modifiers & UI_MODIFIER_SHIFT) != 0;
+                if (shift_held) {
+                    n->selected = !n->selected;
+                    if (n->selected) state->selected_node_id = n->id;
+                    else if (state->selected_node_id == n->id) {
+                        state->selected_node_id = YSGRAPH_NONE;
+                        for (u32 k = 0; k < state->graph->node_count; ++k) {
+                            if (state->graph->nodes[k].selected) { state->selected_node_id = state->graph->nodes[k].id; break; }
+                        }
+                    }
+                } else {
+                    sg_select_only(state, n->id);
+                }
                 state->selected_var = -1;
                 sync_node_buffers(state);
             }
@@ -1835,12 +1922,13 @@ void panel_script_graph_build(EDITOR* editor) {
         inline_edit_commit_and_clear(state);
     }
 
+    const b8 add_just_opened = state->add_menu_requested;
     if (state->add_menu_requested) {
         state->add_menu_requested = false;
         ui_popup_open(ui_id_from_label("##sg_add_menu"));
         engine_request_redraw();
     }
-    add_node_menu_build(state);
+    add_node_menu_build(state, add_just_opened);
 
     if (state->var_drop_requested) {
         state->var_drop_requested = false;

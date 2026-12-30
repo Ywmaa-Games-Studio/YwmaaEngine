@@ -108,6 +108,11 @@ pub fn build(b: *std.Build) !void {
     const script_wasm_enabled = b.option(bool, "script-wasm", "WebAssembly scripting backend (WAMR on native/Android/Quest, browser WebAssembly on Web) [default: true, false on freestanding]") orelse (target.result.os.tag != .freestanding);
     const script_wasm_native = script_wasm_enabled and !is_web;
 
+    // Optional YScript language backend (docs/roadmap-scripting.md): arena Recursive Descent + Pratt parser,
+    // lossless AST + canonical formatter, flat CFG YSCRIPT_IR, and register bytecode VM.
+    // Automatically off on freestanding targets.
+    const script_yscript_enabled = b.option(bool, "script-yscript", "YScript scripting language backend (AST, IR, register bytecode VM) [default: true, false on freestanding]") orelse (target.result.os.tag != .freestanding);
+
     // Single source of truth: read semantic version from build.zig.zon.
     const version_str: []const u8 = zon.version;
     const semver = std.SemanticVersion.parse(version_str) catch @panic("Invalid semver in build.zig.zon");
@@ -247,6 +252,10 @@ pub fn build(b: *std.Build) !void {
         try engine_flags.append("-DYSCRIPT_WASM_ENABLED=1");
         try testbed_flags.append("-DYSCRIPT_WASM_ENABLED=1");
     }
+    if (script_yscript_enabled) {
+        try engine_flags.append("-DYSCRIPT_YSCRIPT_ENABLED=1");
+        try testbed_flags.append("-DYSCRIPT_YSCRIPT_ENABLED=1");
+    }
     if (!help_texts) try testbed_flags.append("-DYHELP_TEXTS_OFF");
     // Engine Flag -DYEXPORT
     // Testbed Flag -DYIMPORT
@@ -367,6 +376,7 @@ pub fn build(b: *std.Build) !void {
             } else false;
             // Built with flags of its own, below.
             if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c") or std.mem.eql(u8, entry.basename, "monocypher.c")) continue;
+            if (!script_yscript_enabled and std.mem.eql(u8, entry.basename, "yscript_ir.c")) continue;
             if (!runtime_importers and isImporterFile(entry.path, is_web)) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
@@ -580,6 +590,27 @@ pub fn build(b: *std.Build) !void {
         const script_wasm_lib = addScriptWasmLib(b, target, optimize, false, is_debug, true, wf.getDirectory());
         libengine.root_module.addIncludePath(b.path("script_wasm/src"));
         libengine.root_module.linkLibrary(script_wasm_lib);
+    }
+
+    // Optional YScript scripting backend (AST, formatter, IR lowering, bytecode VM), built when -Dscript-yscript=true.
+    if (script_yscript_enabled) {
+        libengine.root_module.addIncludePath(b.path("script_yscript/src"));
+        if (is_web) {
+            // On Web, compile directly into libengine so it shares emsdk sysroot headers (like ywmaa_ui/editor_lib).
+            for ([_][]const u8{
+                "script_yscript/src/yscript_lexer.c",
+                "script_yscript/src/yscript_parser.c",
+                "script_yscript/src/yscript_format.c",
+                "script_yscript/src/yscript_lower.c",
+                "script_yscript/src/yscript_vm.c",
+                "script_yscript/src/script_yscript_backend.c",
+            }) |src| {
+                libengine.root_module.addCSourceFile(.{ .file = b.path(src), .flags = engine_flags.items });
+            }
+        } else {
+            const script_yscript_lib = addScriptYScriptLib(b, target, optimize, false, is_debug, true, wf.getDirectory());
+            libengine.root_module.linkLibrary(script_yscript_lib);
+        }
     }
 
     //START ************ GAME LIB ************//
@@ -1341,6 +1372,7 @@ pub fn build(b: *std.Build) !void {
         addEngineVersion(unit_tests.root_module, wf.getDirectory());
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         unit_tests.root_module.addIncludePath(.{ .cwd_relative = "test/src" });
+        if (script_yscript_enabled) unit_tests.root_module.addIncludePath(b.path("script_yscript/src"));
         // The components of the testbed, which the project's scenes use.
         unit_tests.root_module.addIncludePath(b.path("testbed_lib/src"));
         for ([_][]const u8{ "mover", "player" }) |name| unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("testbed_lib/src/{s}.c", .{name})), .flags = testbed_flags.items });
@@ -1459,13 +1491,20 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.addCMacro("YSCRIPT_WASM_TEST_FIXTURES", "1");
             unit_tests.root_module.addCSourceFile(.{ .file = wf_src, .flags = &.{"-Wno-c23-extensions"} });
         }
-        addScriptingTests(b, test_step, target, wf.getDirectory(), script_wasm_native, wasm_fixtures);
+        addScriptingTests(b, test_step, target, wf.getDirectory(), script_wasm_native, wasm_fixtures, script_yscript_enabled);
         // Without WebAssembly scripting, zero WAMR runtime symbols remain in libengine.
         if (!script_wasm_enabled and target.result.ofmt == .elf) addSymbolCheck(
             b,
             test_step,
             libengine,
             &.{ "+script_wasm_is_available", "-wasm_runtime_full_init", "-wasm_runtime_load", "-wasm_interp_call_wasm", "-script_wasm_wamr_create_backend" },
+        );
+        // Without YScript, zero parser/formatter/IR/VM symbols remain in libengine.
+        if (!script_yscript_enabled and target.result.ofmt == .elf) addSymbolCheck(
+            b,
+            test_step,
+            libengine,
+            &.{ "+script_yscript_is_available", "-yscript_ir_create", "-yscript_ir_validate", "-yscript_parse", "-yscript_ast_format", "-yscript_ir_lower_ast", "-yscript_vm_compile", "-yscript_vm_exec", "-script_yscript_vm_create_backend" },
         );
         // Without networking, no OS socket calls, DNS, crypto, TLS, or WebRTC implementation symbols are left in the engine.
         // Note: prebuilt Rust accesskit.o pulls in getsockname/getaddrinfo from libstd when enabled.
@@ -2912,7 +2951,48 @@ fn addWasmTestFixtures(b: *std.Build) std.Build.LazyPath {
     );
 }
 
-/// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug + no-wasm opt-out).
+fn addScriptYScriptLib(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    no_threads: bool,
+    debug_memory: bool,
+    pic: bool,
+    version_dir: std.Build.LazyPath,
+) *std.Build.Step.Compile {
+    const lib = b.addLibrary(.{
+        .name = if (no_threads) "script_yscript_nt" else "script_yscript",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = pic,
+        }),
+    });
+    const mod = lib.root_module;
+    addEngineVersion(mod, version_dir);
+    mod.addIncludePath(b.path("engine/src"));
+    mod.addIncludePath(b.path("script_yscript/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_YSCRIPT_ENABLED=1", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    for ([_][]const u8{
+        "script_yscript/src/yscript_lexer.c",
+        "script_yscript/src/yscript_parser.c",
+        "script_yscript/src/yscript_format.c",
+        "script_yscript/src/yscript_lower.c",
+        "script_yscript/src/yscript_vm.c",
+        "script_yscript/src/script_yscript_backend.c",
+    }) |src| {
+        mod.addCSourceFile(.{ .file = b.path(src), .flags = flags_list.items });
+    }
+    return lib;
+}
+
+/// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug + opt-out binaries).
 fn addScriptingTests(
     b: *std.Build,
     test_step: *std.Build.Step,
@@ -2920,14 +3000,15 @@ fn addScriptingTests(
     version_dir: std.Build.LazyPath,
     wasm_enabled: bool,
     wasm_fixtures: ?std.Build.LazyPath,
+    yscript_enabled: bool,
 ) void {
-    const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug + no-wasm)");
+    const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug + no-wasm + no-yscript)");
     test_step.dependOn(scripting_step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir, wasm_enabled, wasm_fixtures)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir, wasm_enabled, wasm_fixtures)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir, wasm_enabled, wasm_fixtures)).step);
-    const no_wasm = addScriptingProgram(b, "scripting_test_no_wasm", target, .ReleaseSafe, false, false, version_dir, false, null);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled)).step);
+    const no_wasm = addScriptingProgram(b, "scripting_test_no_wasm", target, .ReleaseSafe, false, false, version_dir, false, null, yscript_enabled);
     scripting_step.dependOn(&b.addRunArtifact(no_wasm).step);
     if (target.result.ofmt == .elf) {
         addSymbolCheck(b, scripting_step, no_wasm, &.{
@@ -2936,6 +3017,21 @@ fn addScriptingTests(
             "-wasm_runtime_load",
             "-wasm_interp_call_wasm",
             "-script_wasm_wamr_create_backend",
+        });
+    }
+    const no_yscript = addScriptingProgram(b, "scripting_test_no_yscript", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, false);
+    scripting_step.dependOn(&b.addRunArtifact(no_yscript).step);
+    if (target.result.ofmt == .elf) {
+        addSymbolCheck(b, scripting_step, no_yscript, &.{
+            "+script_yscript_is_available",
+            "-yscript_ir_create",
+            "-yscript_ir_validate",
+            "-yscript_parse",
+            "-yscript_ast_format",
+            "-yscript_ir_lower_ast",
+            "-yscript_vm_compile",
+            "-yscript_vm_exec",
+            "-script_yscript_vm_create_backend",
         });
     }
 }
@@ -2950,6 +3046,7 @@ fn addScriptingProgram(
     version_dir: std.Build.LazyPath,
     wasm_enabled: bool,
     wasm_fixtures: ?std.Build.LazyPath,
+    yscript_enabled: bool,
 ) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
@@ -2965,6 +3062,7 @@ fn addScriptingProgram(
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     if (wasm_enabled) flags_list.append(b.allocator, "-DYSCRIPT_WASM_ENABLED=1") catch @panic("OOM");
     if (wasm_enabled and wasm_fixtures != null) flags_list.append(b.allocator, "-DYSCRIPT_WASM_TEST_FIXTURES=1") catch @panic("OOM");
+    if (yscript_enabled) flags_list.append(b.allocator, "-DYSCRIPT_YSCRIPT_ENABLED=1") catch @panic("OOM");
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
@@ -2973,12 +3071,14 @@ fn addScriptingProgram(
         "test/src/test_manager.c",
         "test/src/scripting/scripting_tests.c",
         "test/src/scripting/wasm_tests.c",
+        "test/src/scripting/yscript_tests.c",
         "test/src/scripting/mod_tests.c",
         "engine/src/scripting/yscript_backend.c",
         "engine/src/scripting/yhost_api.c",
         "engine/src/scripting/script_components.c",
         "engine/src/scripting/script_native.c",
         "engine/src/scripting/script_wasm.c",
+        "engine/src/scripting/script_yscript.c",
         "engine/src/scripting/ymod_loader.c",
         "engine/src/io/vfs_pak.c",
         "engine/src/core/version.c",
@@ -2992,6 +3092,11 @@ fn addScriptingProgram(
         if (wasm_fixtures) |wf_src| {
             module.addCSourceFile(.{ .file = wf_src, .flags = &.{"-Wno-c23-extensions"} });
         }
+    }
+    if (yscript_enabled) {
+        module.addIncludePath(b.path("script_yscript/src"));
+        module.addCSourceFile(.{ .file = b.path("engine/src/scripting/yscript_ir.c"), .flags = flags });
+        module.linkLibrary(addScriptYScriptLib(b, target, optimize, no_threads, debug_memory, true, version_dir));
     }
     for (determinismCSources(no_threads)) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });

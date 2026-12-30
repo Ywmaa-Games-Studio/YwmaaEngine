@@ -141,3 +141,41 @@ Implemented the capability-based mod loader and sandboxed VFS / user-FS / HTTP h
 
 ### Next
 - **Step 5 (`Optional YScript Plugin (-Dscript-yscript, from y_script Branch)`)** fits cleanly in the next session.
+
+## Step 5: Optional YScript Plugin (`-Dscript-yscript`, from `y_script` Branch) (2026-12-30)
+
+Ported and upgraded the early `y_script` branch prototype (`fc8b047`, `engine/plugins/yscript/`) onto `main`'s `ymemory`/`ALLOCATOR` conventions and the `SCRIPT_BACKEND` plugin ABI in an isolated git worktree (`scripting-step5`).
+
+### What was added
+- **`engine/src/scripting/script_yscript.{h,c}`** (included from `engine/src/ywmaa.h`):
+  - Public opt-out facade (`YSCRIPT_BACKEND_YSCRIPT_NAME = "yscript"`, `script_yscript_is_available`, `script_yscript_backend_register`, `script_yscript_instance_last_fuel_used`, `script_yscript_module_ir`, `script_yscript_format_source`).
+  - Under `-Dscript-yscript=false` (default on freestanding), compiles to minimal no-op stubs returning `false`, `YSCRIPT_ERR_NOT_SUPPORTED`, `0`, and `NULL` with zero parser/formatter/IR/VM symbols.
+- **`engine/src/scripting/yscript_ir.{h,c}`:**
+  - Flat structured CFG `YSCRIPT_IR` stored in contiguous allocator-backed arrays (globals, functions, params, blocks, instructions, arg register indices, deduplicated string table).
+  - Covers primitives, `Vector2/3/4`, `Quat`, `Color`, `string`, `Entity`, `Name`, `Array`, and `E_YSCRIPT_HOST_BUILTIN` (`print*`, `yhost_*`, math & array helpers).
+  - Includes intra-block constant folding (respecting single-write registers and skipping div/mod by zero), trap-safe dead-code elimination (preserving `DIV`, `MOD`, and `ARRAY_GET` that can trap at runtime), full CFG/bounds validation (`yscript_ir_validate`), and deterministic text dump (`yscript_ir_dump`).
+  - Excluded from `libengine` when `-Dscript-yscript=false`.
+- **`script_yscript/src/`:**
+  - `yscript_ast.h`, `yscript_lexer.{h,c}`, `yscript_parser.c`, `yscript_format.c`: arena-allocated Recursive Descent + Pratt parser with forgiving error recovery (`YNODE_STMT_ERROR` / `YNODE_EXPR_ERROR` retaining exact raw source slices), lossless trivia preservation (leading comments, blank lines capped to 1, `# @layout` metadata, trailing inline comments, `@old_name`/`@range`/`@label`/`@tooltip`/`@readonly`/`@hidden` attributes), and a canonical 4-space formatter with byte-for-byte idempotence on the second pass.
+  - `yscript_lower.c`: AST → `YSCRIPT_IR` lowering with type inference, constant literal evaluation for `YSTRUCT_DESC` defaults, synthetic `__init` for non-constant top-level initializers/statements (`fc8b047` compatibility), lifecycle hook mapping (`on_create`, `on_fixed_update`, `on_update`, `on_event`, `on_destroy`), short-circuit `&&`/`||`, `self` entity, and vector field access/assignment.
+  - `yscript_vm.{h,c}`: flat register bytecode compiler & VM with per-call 64-bit instruction fuel guard (`YSCRIPT_ERR_FUEL_EXHAUSTED` + `last_fuel_used`), call-depth cap, tracked per-instance byte budget (`memory_cap_bytes`), transient temp clearing after each top-level call, safe div/mod-by-zero and array OOB traps (`YSCRIPT_ERR_RUNTIME_TRAP`), and direct `yhost_*` dispatch (capability checks & `tree->dirty` auto-marking).
+  - `script_yscript_internal.h`, `script_yscript_backend.c`: `SCRIPT_BACKEND` vtable (`reload_module = 0` to reuse runtime snapshot + `ystruct_convert` migration + failure rollback), dynamically aligned `YSTRUCT_DESC` reflection for mutable `var` globals (`bool`, `int`, `int64`, `float`, `float64`, `Vector2/3/4`, `Quat`, `Color`, `string` as `char[64]`, `Name`, `Entity`), `property_buffer_get`/`set`, and deterministic `snapshot_save`/`snapshot_restore`.
+- **Build integration (`build.zig`):**
+  - Added `-Dscript-yscript=true|false` (default `true` on desktop/Web/Android/Quest, `false` on freestanding).
+  - On Web (`wasm32-emscripten`), compiles `script_yscript/src/*.c` directly into `libengine` so it shares `emsdk` sysroot headers; elsewhere builds static library `addScriptYScriptLib` under `-Wall -Wpedantic -Werror`.
+  - Added `scripting_test_no_yscript` and ELF symbol checks on both `libengine` and `scripting_test_no_yscript` verifying only the stub API remains when disabled.
+- **Tests & docs:**
+  - Added `test/src/scripting/yscript_tests.{h,c}` (registered in `test/src/scripting/scripting_tests.c`) covering lossless parse/format idempotence (including `script_yscript_format_source`), forgiving error recovery, `YSCRIPT_IR` lowering/const-fold/DCE/dump, VM execution & `yhost_*` (moving/rotating entity on `on_update`, input, physics, audio, events, capability denial, `fc8b047` top-level script), reflected `var` properties/overrides/reset/snapshots, hot-reload migration (`v1 -> v2`) & failure rollback, fuel/recursion/div-by-zero/array-OOB traps, and `-Dscript-yscript=false` stubs.
+  - Added `docs/scripting/yscript.md` and updated `docs/scripting/README.md`, `docs/roadmap-scripting.md`, and `docs/Features.MD`.
+
+### Verification
+- `zig build test-scripting`: passed all 6 variants (`ReleaseSafe`, `Debug`+`YMEMORY_DEBUG=1`, `NoThreads ReleaseSafe`, `NoThreads Debug`+`YMEMORY_DEBUG=1`, `scripting_test_no_wasm`, `scripting_test_no_yscript`) + both ELF symbol checks; zero leaks.
+- `zig build test-scripting -Dscript-yscript=false`: passed (exit 0).
+- `zig build test-docs`: passed (`All examples of docs/scripting work.`).
+- `zig build test -Dui=ywmaa,imgui`: passed (exit 0; `test-unit` shards `240 + 228 + 182 + 208 = 858 passed, 0 failed, 1 skipped`; `UI without the engine: 174 passed, 0 failed, 0 skipped`; `ui-pictures: 60 screens look as saved.`; `editor-pictures: 21/20 screens look as saved.`).
+- `zig build -Dscript-yscript=false`: passed (exit 0); `nm -D libengine.so` confirmed only the 5 stub symbols (`script_yscript_backend_register`, `script_yscript_format_source`, `script_yscript_instance_last_fuel_used`, `script_yscript_is_available`, `script_yscript_module_ir`) remain, with zero parser/formatter/IR/VM symbols.
+- `zig build -Dui=none`: passed (exit 0).
+- Cross-builds: Windows (`x86_64-windows-gnu`), Web (`wasm32-emscripten` with `emcc` link), Android (`aarch64-linux-android`, ReleaseFast), and Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast) all passed (exit 0).
+
+### Next
+- **Step 6 (`Live Bi-Directional Visual Scripting (-Dscript-graph, ui_graph.c ⇄ .yscript)`)** fits cleanly in the next session.

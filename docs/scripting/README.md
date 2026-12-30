@@ -28,6 +28,8 @@ Read it in this order the first time. Each page has a whole program that you can
 
 [WebAssembly (C, Zig, Rust)](wasm.md): sandboxed `.wasm` gameplay scripts with WAMR on native/Android/Quest and native `WebAssembly` on Web.
 
+[YScript](yscript.md): the engine's own typed scripting language (`.yscript`) with lossless formatting, flat CFG `YSCRIPT_IR`, bytecode VM, reflected `var` properties, and instant hot-reload.
+
 [Mods](mods.md): `mod.yproj` manifests, capability sandboxing, dependency resolution, and priority-stacked `.ypak` asset overrides.
 
 ## Reference
@@ -40,8 +42,8 @@ Read it in this order the first time. Each page has a whole program that you can
 |---|---|
 | C | Works. The guide uses it |
 | Zig | Works. See [The same in Zig](zig.md) |
-| YScript, the engine's own language | Doesn't exist yet |
+| YScript, the engine's own language | Works. See [YScript](yscript.md) |
 | Visual scripts, made of blocks and lines | Don't exist yet |
 | WebAssembly (`.wasm`) from other languages | Works (C, Zig, Rust). See [WebAssembly](wasm.md) |
 
-The first two of the last three are planned. They will get their own pages here.
+Visual scripts are planned and will get their own page here.

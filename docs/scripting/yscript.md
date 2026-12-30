@@ -1,0 +1,64 @@
+# YScript
+
+YScript (`.yscript`) is the engine's own typed scripting language, designed for instant hot-reload during development and future live bi-directional editing with the visual node graph.
+
+- **Pipeline:** forgiving Recursive Descent + Pratt parser → lossless structured AST & canonical formatter → flat structured CFG `YSCRIPT_IR` (contiguous arrays, lightweight constant folding and DCE) → flat register bytecode VM behind `SCRIPT_BACKEND`.
+- **Opt-out:** pass `-Dscript-yscript=false` to compile zero YScript parser, formatter, IR, or VM symbols into lean source builds (auto-off on freestanding targets).
+
+## Example
+
+```yscript
+@range(0.0, 100.0, 0.5)
+@label("Move Speed")
+var speed: float = 10.0;
+var ticks: int = 0;
+
+func on_create() {
+    yhost_log(1, "yscript ready");
+}
+
+func on_update(dt: float) {
+    ticks += 1;
+    var delta: Vector3 = Vector3(speed * dt, 0.0, 0.0);
+    yhost_translate(self, delta);
+    yhost_rotate_axis_angle(0.0, 1.0, 0.0, deg_to_rad(90.0 * dt));
+}
+
+func on_event(name: Name, sender: Entity, payload: int64) {
+    if (name == yname_hash("boost")) {
+        speed += payload;
+    }
+}
+```
+
+## Types and built-ins
+
+- **Primitive types:** `bool`, `int` (`i32`), `int64` (`i64`), `float` (`f32`), `float64` (`f64`), `string`, `Entity`, `Name` (`yname`).
+- **Math and containers:** `Vector2`, `Vector3`, `Vector4`, `Quat`, `Color`, `Array`. Vector components are read and written with `.x/.y/.z/.w` (or `.r/.g/.b/.a`).
+- **Lifecycle hooks:** `on_create()`, `on_fixed_update(dt: float)`, `on_update(dt: float)`, `on_event(name: Name, sender: Entity, payload: int64)`, and `on_destroy()`.
+- **Host API:** calls `yhost_*` directly using generational handles (`self` refers to the attached entity), so capability checks and `tree->dirty` auto-marking match native and WebAssembly scripts.
+- **Logging and math helpers:** `print`, `print_info`, `print_warning`, `print_error`, `print_debug`, `print_trace`, `sin`, `cos`, `tan`, `sqrt`, `abs`, `floor`, `ceil`, `min`, `max`, `clamp`, `lerp`, `deg_to_rad`, `rad_to_deg`, `vec3_length`, `vec3_normalize`, `vec3_dot`, `vec3_cross`, `yname_hash`, `len`, and `push`.
+
+## Inspector properties and hot-reload
+
+Mutable top-level `var` declarations of reflectable types are automatically exposed as a `YSTRUCT_DESC` for the Inspector, `SCRIPT_COMP` overrides, and snapshots.
+
+Attributes customize how properties appear and migrate across reloads:
+
+- `@old_name("previous_name")` — keeps values when renaming a `var` across hot-reloads via `ystruct_convert`.
+- `@range(min, max)` or `@range(min, max, step)` — Inspector bounds and step.
+- `@label("Display Name")` — custom Inspector label.
+- `@tooltip("Help text")` — Inspector tooltip.
+- `@readonly` — shows the field without editing in the Inspector.
+- `@hidden` — excludes the variable from reflection.
+
+If a reloaded `.yscript` fails to parse or lower, the previous module and all live instance values remain untouched.
+
+## Sandbox limits
+
+- **Instruction fuel:** set `YSCRIPT_MODULE_DESC.tick_fuel_budget` (default `1,000,000`). Infinite loops stop cleanly with `YSCRIPT_ERR_FUEL_EXHAUSTED`.
+- **Call depth:** bounded by `SCRIPT_YSCRIPT_CONFIG.max_call_depth` (default `64`), returning `YSCRIPT_ERR_RUNTIME_TRAP` on overflow.
+- **Runtime traps:** division/modulo by zero and out-of-bounds array indexing return `YSCRIPT_ERR_RUNTIME_TRAP`.
+- **Capabilities:** every `yhost_*` call enforces the module's granted `YSCRIPT_CAPABILITIES` bitmask.
+
+Back to the [overview](README.md).

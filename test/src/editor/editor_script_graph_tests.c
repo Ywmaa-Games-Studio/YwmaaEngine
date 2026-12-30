@@ -95,10 +95,11 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
     PANEL_SCRIPT_GRAPH_STATE* st = &editor->script_graph;
     expect_to_be_true(st->graph != 0 && !panel_script_graph_is_unsaved(editor));
 
-    // Render one panel frame.
+    // Render both Script Graph and separate dockable Script Code panes cleanly.
     ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
     ui_begin_frame(1100.0f, 680.0f);
     panel_script_graph_build(editor);
+    panel_script_code_build(editor);
     ui_end_frame();
 
     // Live text edit with unknown `for` syntax and comment -> rebuilds graph with a Code fallback node.
@@ -125,9 +126,14 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
     expect_to_be_true(panel_script_graph_redo(editor));
     expect_to_be_true(strstr(st->current_text, "# Keep comment") != 0);
 
-    // Save writes canonical `.yscript` to disk.
+    // Add an unwired draft node, save, verify pure `.yscript` + `.yscript.graph` sidecar written cleanly.
+    expect_to_be_true(yscript_graph_node_add(st->graph, YSGRAPH_NODE_MATH, "+", (Vector2){{{420.0f, 220.0f}}}) != YSGRAPH_NONE);
     expect_to_be_true(panel_script_graph_save(editor));
     expect_to_be_false(panel_script_graph_is_unsaved(editor));
+    expect_to_be_true(filesystem_exists(SG_TEST_FOLDER "/assets/scripts/visual_test.yscript.graph"));
+    // Self-triggered watch event after Save must be ignored without flagging a conflict.
+    panel_script_graph_file_changed(editor, st->file_watch);
+    expect_to_be_false(st->external_conflict);
 
     // Test tick executes inside sandboxed VM with fuel guard and lights up active nodes.
     expect_to_be_true(panel_script_graph_test_tick(editor, 0.016f));
@@ -148,6 +154,36 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
     panel_script_graph_file_changed(editor, st->file_watch);
     expect_to_be_true(strstr(st->current_text, "external") != 0);
     expect_to_be_false(panel_script_graph_is_unsaved(editor));
+
+    // External edit while dirty sets non-blocking conflict banner with undoable Reload vs Keep Editor.
+    const char* dirty_src =
+        "var speed: float = 11.0;\n"
+        "func on_update(dt: float) {\n"
+        "    yhost_log(1, \"editor_edit\");\n"
+        "}\n";
+    expect_to_be_true(panel_script_graph_apply_source(editor, dirty_src, strlen(dirty_src), true, "Edit", 0));
+    expect_to_be_true(panel_script_graph_is_unsaved(editor));
+    const char* conflict_src =
+        "var speed: float = 99.0;\n"
+        "func on_update(dt: float) {\n"
+        "    yhost_log(1, \"disk_conflict\");\n"
+        "}\n";
+    expect_to_be_true(filesystem_write_file(SG_TEST_FOLDER "/assets/scripts/visual_test.yscript", conflict_src, strlen(conflict_src)));
+    panel_script_graph_file_changed(editor, st->file_watch);
+    expect_to_be_true(st->external_conflict);
+    expect_to_be_true(strstr(st->current_text, "editor_edit") != 0);
+
+    // Keep Editor clears conflict while retaining editor edits.
+    panel_script_graph_keep_editor(editor);
+    expect_to_be_false(st->external_conflict);
+    expect_to_be_true(panel_script_graph_is_unsaved(editor));
+
+    // Reload from Disk applies disk version and is recoverable with Undo.
+    expect_to_be_true(panel_script_graph_reload_from_disk(editor));
+    expect_to_be_true(strstr(st->current_text, "disk_conflict") != 0);
+    expect_to_be_false(panel_script_graph_is_unsaved(editor));
+    expect_to_be_true(panel_script_graph_undo(editor));
+    expect_to_be_true(strstr(st->current_text, "editor_edit") != 0);
 
     panel_script_graph_destroy(st);
     editor_scene_tabs_destroy(editor);

@@ -628,9 +628,48 @@ static u8 test_yscript_fuel_and_traps(void) {
     return true;
 }
 
+static u8 test_yscript_live_typing_no_hang(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+
+    static const char* const inputs[] = {
+        "var x =\nfunc on_update(dt: float) {\n    yhost_log(1, \"hi\");\n}\n",
+        "var x: float =\nfunc on_update(dt: float) {\n}\n",
+        "@\nfunc on_update(dt: float) {\n}\n",
+        "var func on_update(dt: float) {\n}\n",
+        "}\n",
+        "func a() {}\n}\n",
+        "var\n",
+        "var x:\nfunc on_update(dt: float) {}\n",
+        "const x =\nfunc on_update(dt: float) {}\n",
+        "var speed: float = 1.0;\nfunc on_update(dt: float) {\n    speed =\n}\n",
+        "@export\n",
+        "func on_update(dt: float) {\n    @\n}\n",
+        "var broken = ;\nfunc keep_me() {\n    yhost_log(1, \"ok\");\n}\n",
+    };
+
+    const u32 count = (u32)(sizeof(inputs) / sizeof(inputs[0]));
+    for (u32 i = 0; i < count; ++i) {
+        YSCRIPT_AST* ast = yscript_parse(inputs[i], strlen(inputs[i]), 0);
+        expect_to_be_true(ast != 0);
+        expect_to_be_true(ast->diagnostic_count >= 1U);
+        if (strstr(inputs[i], "func on_update") != 0 || strstr(inputs[i], "func keep_me") != 0) {
+            u64 flen = 0;
+            char* fmt = yscript_ast_format(ast, 0, &flen);
+            expect_to_be_true(fmt != 0);
+            expect_to_be_true(strstr(fmt, "func ") != 0);
+            yfree(fmt);
+        }
+        yscript_ast_destroy(ast);
+    }
+
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_yscript_live_typing_no_hang"));
+    return true;
+}
+
 void yscript_register_tests(void) {
     test_manager_register_test(test_yscript_parse_format_idempotent, "yscript: lossless parse and canonical format round-trip");
     test_manager_register_test(test_yscript_error_recovery, "yscript: forgiving error recovery preserves surrounding code");
+    test_manager_register_test(test_yscript_live_typing_no_hang, "yscript: partial live-typing inputs never hang and preserve following func");
     test_manager_register_test(test_yscript_ir_lower_fold_dce_dump, "yscript: YSCRIPT_IR lowering, const-fold, DCE, and deterministic dump");
     test_manager_register_test(test_yscript_vm_execution_and_yhost, "yscript: VM execution, yhost API, auto-dirty, events, capabilities");
     test_manager_register_test(test_yscript_properties_overrides_snapshots, "yscript: reflected var properties, overrides, reset, and snapshots");

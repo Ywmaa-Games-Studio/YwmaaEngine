@@ -24,10 +24,19 @@ typedef struct UI_GRAPH_LINK {
     b8 disconnected;  // true when user pulled an existing wire off an input socket
 } UI_GRAPH_LINK;
 
+typedef struct UI_GRAPH_LINK_DROP {
+    u32 from_node;
+    u32 from_socket;
+    b8 from_is_output;
+    Vector2 drop_world_pos;
+    Vector2 drop_screen_pos;
+} UI_GRAPH_LINK_DROP;
+
 typedef struct UI_GRAPH_STATE {
     Vector2 pan;
     f32 zoom;
     b8 panning;
+    b8 mid_panning;
     Vector2 pan_last;
 
     // Viewport geometry recorded in ui_graph_begin.
@@ -57,6 +66,10 @@ typedef struct UI_GRAPH_STATE {
     // Completed link/disconnect event for ui_graph_link_poll.
     b8 has_link_event;
     UI_GRAPH_LINK link_event;
+
+    // Released wire over empty canvas for ui_graph_link_drop_poll.
+    b8 has_link_drop;
+    UI_GRAPH_LINK_DROP link_drop;
 
     // Nodes that follow the pointer after G (ui_graph_keys).
     b8 is_moving;
@@ -114,6 +127,10 @@ YAPI void ui_graph_node_end(void);
 // Typed socket row inside an open node. Reports world-space anchor in *out_world_pos (even when collapsed).
 // Returns true if the socket was clicked/interacted with.
 YAPI b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos);
+// Like ui_graph_socket, but leaves the horizontal socket row open for inline widgets (e.g. default value editors).
+// Returns true when expanded (caller must call ui_graph_socket_row_end); returns false when collapsed (do NOT call end).
+YAPI b8 ui_graph_socket_row_begin(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos);
+YAPI void ui_graph_socket_row_end(void);
 
 // Keys as in Blender, while the pointer is over the graph and nothing is typed: A, G (then X or Y for one axis), Shift+A,
 // Shift+D, X, F (shows the selected nodes, or all) and Home (all). Call it after ui_graph_begin, before the nodes, so that
@@ -128,4 +145,6 @@ YAPI void ui_graph_show(UI_GRAPH_STATE* state, UI_RECT world_rect);
 
 // Polls and clears the most recent link/disconnect event.
 YAPI b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link);
+// Polls and clears the most recent wire release over empty canvas.
+YAPI b8 ui_graph_link_drop_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK_DROP* out_drop);
 YAPI void ui_graph_end(void);

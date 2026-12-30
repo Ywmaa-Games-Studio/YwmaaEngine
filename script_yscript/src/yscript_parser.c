@@ -276,6 +276,13 @@ static u32 parse_expr(PARSER* p, int min_prec);
 static u32 parse_stmt(PARSER* p);
 static u32 parse_block(PARSER* p);
 
+static b8 is_stmt_start_token(E_YSCRIPT_TOK k) {
+    return k == YTOK_FUNC || k == YTOK_VAR || k == YTOK_CONST ||
+           k == YTOK_IF || k == YTOK_WHILE || k == YTOK_FOR ||
+           k == YTOK_RETURN || k == YTOK_BREAK || k == YTOK_CONTINUE ||
+           k == YTOK_AT || k == YTOK_LBRACE || k == YTOK_RBRACE || k == YTOK_ELSE;
+}
+
 static u32 parse_primary(PARSER* p) {
     YSCRIPT_TOKEN t = expr_peek(p);
     switch (t.kind) {
@@ -362,7 +369,8 @@ static u32 parse_primary(PARSER* p) {
             u32 n = add_node(p, YNODE_EXPR_ERROR, t.span);
             p->ast->nodes[n].raw = t.span;
             if (t.kind != YTOK_EOF && t.kind != YTOK_SEMI && t.kind != YTOK_RBRACE &&
-                t.kind != YTOK_RPAREN && t.kind != YTOK_RBRACKET && t.kind != YTOK_COMMA) {
+                t.kind != YTOK_RPAREN && t.kind != YTOK_RBRACKET && t.kind != YTOK_COMMA &&
+                !is_stmt_start_token(t.kind)) {
                 (void)expr_advance(p);
             }
             return n;
@@ -472,7 +480,8 @@ static u32 parse_error_stmt(PARSER* p, YSCRIPT_SPAN start_sp, const char* msg) {
             end_off = t.span.offset + t.span.length;
             break;
         }
-        if (t.kind == YTOK_RBRACE) break;
+        if (t.kind == YTOK_RBRACE || t.kind == YTOK_LBRACE) break;
+        if (end_off > start_off && t.kind == YTOK_FUNC) break;
         if (end_off > start_off && t.span.line != err_line && is_sync_keyword(t.kind)) break;
         p->prev = tok_next_raw(p);
         end_off = t.span.offset + t.span.length;
@@ -503,13 +512,15 @@ static u32 parse_attrs(PARSER* p, u32* out_start, u32* out_count) {
     u32 count = 0;
 
     while (cur_tok(p).kind == YTOK_AT) {
-        (void)tok_next_raw(p);
-        YSCRIPT_TOKEN name = expr_peek(p);
+        YSCRIPT_TOKEN at_tok = tok_next_raw(p);
+        p->prev = at_tok;
+        YSCRIPT_TOKEN name = tok_peek_raw(p, 0);
         if (name.kind != YTOK_IDENT) {
-            ast_diag(p, name.span, "Expected attribute name after '@'.");
+            ast_diag(p, name.kind == YTOK_NEWLINE ? at_tok.span : name.span, "Expected attribute name after '@'.");
             break;
         }
-        name = expr_advance(p);
+        name = tok_next_raw(p);
+        p->prev = name;
         u32 mark = temp_mark(p);
         if (expr_match(p, YTOK_LPAREN)) {
             if (expr_peek(p).kind != YTOK_RPAREN && expr_peek(p).kind != YTOK_EOF) {
@@ -546,26 +557,41 @@ static u32 parse_attrs(PARSER* p, u32* out_start, u32* out_count) {
 static u32 parse_var_decl(PARSER* p, b8 is_const, b8 expect_semi) {
     YSCRIPT_TOKEN kw = tok_next_raw(p);
     p->prev = kw;
-    YSCRIPT_TOKEN name = expr_peek(p);
+    YSCRIPT_TOKEN name = tok_peek_raw(p, 0);
     if (name.kind != YTOK_IDENT) {
         return parse_error_stmt(p, kw.span, is_const ? "Expected constant name after 'const'." : "Expected variable name after 'var'.");
     }
-    name = expr_advance(p);
+    name = tok_next_raw(p);
+    p->prev = name;
 
     YSCRIPT_SPAN type_sp = {0};
-    if (expr_match(p, YTOK_COLON)) {
-        YSCRIPT_TOKEN ty = expr_peek(p);
+    if (tok_peek_raw(p, 0).kind == YTOK_COLON) {
+        YSCRIPT_TOKEN colon = tok_next_raw(p);
+        p->prev = colon;
+        YSCRIPT_TOKEN ty = tok_peek_raw(p, 0);
         if (ty.kind == YTOK_IDENT) {
-            ty = expr_advance(p);
+            ty = tok_next_raw(p);
+            p->prev = ty;
             type_sp = ty.span;
         } else {
-            ast_diag(p, ty.span, "Expected type name after ':'.");
+            ast_diag(p, ty.kind == YTOK_NEWLINE ? colon.span : ty.span, "Expected type name after ':'.");
         }
     }
 
     u32 init = YSCRIPT_AST_NONE;
-    if (expr_match(p, YTOK_ASSIGN)) {
-        init = parse_expr(p, 0);
+    if (tok_peek_raw(p, 0).kind == YTOK_ASSIGN) {
+        YSCRIPT_TOKEN eq = tok_next_raw(p);
+        p->prev = eq;
+        YSCRIPT_TOKEN raw = tok_peek_raw(p, 0);
+        if (raw.kind == YTOK_NEWLINE || raw.kind == YTOK_COMMENT || raw.kind == YTOK_EOF ||
+            raw.kind == YTOK_SEMI || raw.kind == YTOK_RBRACE || is_stmt_start_token(raw.kind)) {
+            YSCRIPT_SPAN err_sp = {.offset = eq.span.offset + eq.span.length, .length = 0, .line = eq.span.line, .column = eq.span.column + eq.span.length};
+            ast_diag(p, err_sp, "Expected expression.");
+            init = add_node(p, YNODE_EXPR_ERROR, err_sp);
+            p->ast->nodes[init].raw = err_sp;
+        } else {
+            init = parse_expr(p, 0);
+        }
     } else if (is_const) {
         ast_diag(p, name.span, "Constant declaration requires an initializer.");
     }
@@ -595,6 +621,7 @@ static u32 parse_block(PARSER* p) {
 
     for (;;) {
         skip_trivia(p, true);
+        u32 pos_before = p->token_pos;
         u32 tstart = p->pending_trivia_start;
         u32 tcount = p->pending_trivia_count;
         YSCRIPT_TOKEN t = cur_tok(p);
@@ -612,6 +639,22 @@ static u32 parse_block(PARSER* p) {
         }
         u32 attr_start = 0, attr_count = 0;
         (void)parse_attrs(p, &attr_start, &attr_count);
+        if (attr_count > 0) skip_trivia(p, false);
+        else skip_ws_only(p);
+        t = cur_tok(p);
+        if (t.kind == YTOK_RBRACE || t.kind == YTOK_EOF) {
+            if (attr_count > 0) ast_diag(p, t.span, "Expected declaration after attribute.");
+            if (tcount > 0) {
+                p->ast->nodes[blk].end_trivia_start = tstart;
+                p->ast->nodes[blk].end_trivia_count = tcount;
+            }
+            if (t.kind == YTOK_RBRACE) {
+                p->prev = tok_next_raw(p);
+            } else {
+                ast_diag(p, t.span, "Expected '}' to close block.");
+            }
+            break;
+        }
         u32 st = parse_stmt(p);
         if (st != YSCRIPT_AST_NONE) {
             attach_leading_trivia(p, st, tstart, tcount);
@@ -620,6 +663,9 @@ static u32 parse_block(PARSER* p) {
                 p->ast->nodes[st].attr_count = attr_count;
             }
             temp_push(p, st);
+        }
+        if (p->token_pos == pos_before && cur_tok(p).kind != YTOK_EOF && cur_tok(p).kind != YTOK_RBRACE) {
+            (void)tok_next_raw(p);
         }
     }
 
@@ -872,9 +918,20 @@ static u32 parse_stmt(PARSER* p) {
             YSCRIPT_TOKEN next = tok_peek_raw(p, 0);
             E_YSCRIPT_AST_OP aop = assign_op(next.kind);
             if (aop != YOP_NONE) {
-                p->prev = tok_next_raw(p);
-                u32 rhs = parse_expr(p, 0);
-                u32 assign = add_node(p, YNODE_ASSIGN, next.span);
+                YSCRIPT_TOKEN eq = tok_next_raw(p);
+                p->prev = eq;
+                YSCRIPT_TOKEN raw = tok_peek_raw(p, 0);
+                u32 rhs = YSCRIPT_AST_NONE;
+                if (raw.kind == YTOK_NEWLINE || raw.kind == YTOK_COMMENT || raw.kind == YTOK_EOF ||
+                    raw.kind == YTOK_SEMI || raw.kind == YTOK_RBRACE || is_stmt_start_token(raw.kind)) {
+                    YSCRIPT_SPAN err_sp = {.offset = eq.span.offset + eq.span.length, .length = 0, .line = eq.span.line, .column = eq.span.column + eq.span.length};
+                    ast_diag(p, err_sp, "Expected expression.");
+                    rhs = add_node(p, YNODE_EXPR_ERROR, err_sp);
+                    p->ast->nodes[rhs].raw = err_sp;
+                } else {
+                    rhs = parse_expr(p, 0);
+                }
+                u32 assign = add_node(p, YNODE_ASSIGN, eq.span);
                 p->ast->nodes[assign].op = (u32)aop;
                 u32 mark = temp_mark(p);
                 temp_push(p, lhs);
@@ -929,6 +986,7 @@ YSCRIPT_AST* yscript_parse(const char* source, u64 length, const ALLOCATOR* allo
 
     for (;;) {
         skip_trivia(&p, true);
+        u32 pos_before = p.token_pos;
         u32 tstart = p.pending_trivia_start;
         u32 tcount = p.pending_trivia_count;
         if (cur_tok(&p).kind == YTOK_EOF) {
@@ -940,6 +998,30 @@ YSCRIPT_AST* yscript_parse(const char* source, u64 length, const ALLOCATOR* allo
         }
         u32 attr_start = 0, attr_count = 0;
         (void)parse_attrs(&p, &attr_start, &attr_count);
+        if (attr_count > 0) skip_trivia(&p, false);
+        else skip_ws_only(&p);
+        if (cur_tok(&p).kind == YTOK_EOF) {
+            if (attr_count > 0) ast_diag(&p, cur_tok(&p).span, "Expected declaration after attribute.");
+            if (tcount > 0) {
+                ast->nodes[root].end_trivia_start = tstart;
+                ast->nodes[root].end_trivia_count = tcount;
+            }
+            break;
+        }
+        if (cur_tok(&p).kind == YTOK_RBRACE) {
+            YSCRIPT_TOKEN rb = tok_next_raw(&p);
+            p.prev = rb;
+            ast_diag(&p, rb.span, "Unexpected '}'.");
+            u32 err = add_node(&p, YNODE_STMT_ERROR, rb.span);
+            ast->nodes[err].raw = rb.span;
+            attach_leading_trivia(&p, err, tstart, tcount);
+            if (attr_count > 0) {
+                ast->nodes[err].attr_start = attr_start;
+                ast->nodes[err].attr_count = attr_count;
+            }
+            temp_push(&p, err);
+            continue;
+        }
         u32 st = parse_stmt(&p);
         if (st != YSCRIPT_AST_NONE) {
             attach_leading_trivia(&p, st, tstart, tcount);
@@ -948,6 +1030,9 @@ YSCRIPT_AST* yscript_parse(const char* source, u64 length, const ALLOCATOR* allo
                 ast->nodes[st].attr_count = attr_count;
             }
             temp_push(&p, st);
+        }
+        if (p.token_pos == pos_before && cur_tok(&p).kind != YTOK_EOF) {
+            (void)tok_next_raw(&p);
         }
     }
     temp_commit_children(&p, root, mark);

@@ -1371,6 +1371,73 @@ static void populate_graph_from_ast(YSCRIPT_GRAPH* g, const YSCRIPT_AST* ast) {
                               &g->eof_trivia, &g->eof_trivia_count, 0);
 }
 
+typedef struct LIFECYCLE_SPEC {
+    const char* name;
+    u32 param_count;
+    const char* param_names[3];
+    const char* param_types[3];
+    E_YSGRAPH_SOCKET_TYPE param_socks[3];
+} LIFECYCLE_SPEC;
+
+static const LIFECYCLE_SPEC g_lifecycle_specs[] = {
+    {"on_create",       0, {0, 0, 0},                     {0, 0, 0},                     {YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY}},
+    {"on_update",       1, {"dt", 0, 0},                  {"float", 0, 0},               {YSGRAPH_SOCK_FLOAT, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY}},
+    {"on_fixed_update", 1, {"dt", 0, 0},                  {"float", 0, 0},               {YSGRAPH_SOCK_FLOAT, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY}},
+    {"on_event",        3, {"name", "sender", "payload"}, {"Name", "Entity", "int64"},   {YSGRAPH_SOCK_NAME, YSGRAPH_SOCK_ENTITY, YSGRAPH_SOCK_INT}},
+    {"on_destroy",      0, {0, 0, 0},                     {0, 0, 0},                     {YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_ANY}},
+};
+
+#define LIFECYCLE_SPEC_COUNT ((u32)(sizeof(g_lifecycle_specs) / sizeof(g_lifecycle_specs[0])))
+
+b8 yscript_graph_is_lifecycle_event(const char* name) {
+    if (!name || !name[0]) return false;
+    for (u32 i = 0; i < LIFECYCLE_SPEC_COUNT; ++i) {
+        if (strcmp(g_lifecycle_specs[i].name, name) == 0) return true;
+    }
+    return false;
+}
+
+static i32 find_event_node(const YSCRIPT_GRAPH* g, const char* name) {
+    if (!g || !name || !name[0]) return -1;
+    for (u32 i = 0; i < g->node_count; ++i) {
+        if (g->nodes[i].kind == YSGRAPH_NODE_EVENT && strcmp(g->nodes[i].name, name) == 0) {
+            return (i32)i;
+        }
+    }
+    return -1;
+}
+
+static void ensure_lifecycle_stubs(YSCRIPT_GRAPH* g) {
+    if (!g) return;
+    // Mark existing lifecycle hooks as active (non-ghost).
+    for (u32 i = 0; i < g->node_count; ++i) {
+        YSGRAPH_NODE* n = &g->nodes[i];
+        if (n->kind == YSGRAPH_NODE_EVENT && yscript_graph_is_lifecycle_event(n->name)) {
+            n->is_lifecycle = true;
+            n->is_ghost = false;
+        }
+    }
+    // Append ghost stubs for any missing built-in lifecycle hooks.
+    for (u32 s = 0; s < LIFECYCLE_SPEC_COUNT; ++s) {
+        const LIFECYCLE_SPEC* spec = &g_lifecycle_specs[s];
+        if (find_event_node(g, spec->name) >= 0) continue;
+        YSGRAPH_NODE* en = graph_push_node(g, YSGRAPH_NODE_EVENT);
+        if (!en) return;
+        en->is_lifecycle = true;
+        en->is_ghost = true;
+        snprintf(en->name, sizeof(en->name), "%s", spec->name);
+        snprintf(en->title, sizeof(en->title), "%s", spec->name);
+        node_add_pin(&g->allocator, en, true, "Out", YSGRAPH_SOCK_FLOW, 0);
+        en->param_count = spec->param_count;
+        for (u32 p = 0; p < spec->param_count; ++p) {
+            snprintf(en->param_names[p], YSGRAPH_NAME_MAX, "%s", spec->param_names[p]);
+            snprintf(en->param_types[p], YSGRAPH_TYPE_MAX, "%s", spec->param_types[p]);
+            node_add_pin(&g->allocator, en, true, spec->param_names[p], spec->param_socks[p], 0);
+        }
+        (void)graph_push_top_item(g, false, en->id);
+    }
+}
+
 YSCRIPT_GRAPH* yscript_graph_from_source(const char* source, u64 length, const ALLOCATOR* alloc_opt) {
     ALLOCATOR alloc = alloc_opt ? *alloc_opt : allocator_heap(MEMORY_TAG_GAME);
     YSCRIPT_GRAPH* g = allocator_allocate(&alloc, sizeof(YSCRIPT_GRAPH), _Alignof(YSCRIPT_GRAPH), MEMORY_TAG_GAME);
@@ -1384,6 +1451,7 @@ YSCRIPT_GRAPH* yscript_graph_from_source(const char* source, u64 length, const A
         populate_graph_from_ast(g, ast);
         yscript_ast_destroy(ast);
     }
+    ensure_lifecycle_stubs(g);
     yscript_graph_auto_layout(g, false);
     return g;
 }
@@ -1519,35 +1587,62 @@ void yscript_graph_auto_layout(YSCRIPT_GRAPH* graph, b8 force_all) {
 
     LAYOUT_CTX ctx = {.g = graph, .placed = placed, .force_all = force_all};
     f32 row_y = 40.0f;
+    b8 any_active = false;
 
-    // Layout top-level event/statement chains in source order.
+    // 1. Layout active (non-ghost) top-level event/statement chains in source order.
     for (u32 i = 0; i < graph->top_item_count; ++i) {
         if (graph->top_items[i].is_var) continue;
         u32 nid = graph->top_items[i].index_or_node_id;
         i32 idx = yscript_graph_node_find(graph, nid);
-        if (idx < 0 || placed[idx]) continue;
+        if (idx < 0 || placed[idx] || graph->nodes[idx].is_ghost) continue;
+        any_active = true;
         f32 end_y = layout_flow_chain(&ctx, nid, 40.0f, row_y);
         row_y = end_y + 160.0f;
     }
 
-    // Layout any disconnected / orphaned nodes cleanly in rows below.
+    // 2. Layout any disconnected / orphaned non-ghost draft nodes cleanly in rows below.
     f32 orphan_x = 40.0f;
+    b8 any_orphan = false;
     for (u32 i = 0; i < graph->node_count; ++i) {
-        if (placed[i]) continue;
+        if (placed[i] || graph->nodes[i].is_ghost) continue;
         placed[i] = true;
+        any_orphan = true;
         YSGRAPH_NODE* n = &graph->nodes[i];
         if (force_all || !n->has_explicit_layout) {
             n->pos = (Vector2){{{orphan_x, row_y}}};
-            orphan_x += 230.0f;
-            if (orphan_x > 960.0f) {
+            orphan_x += 250.0f;
+            if (orphan_x > 1040.0f) {
                 orphan_x = 40.0f;
                 row_y += 140.0f;
             }
         }
     }
+    if (any_orphan) row_y += 160.0f;
+    else if (!any_active) row_y = 40.0f;
+
+    // 3. Layout unused ghost lifecycle event stubs in a neat row below active content.
+    f32 ghost_x = 40.0f;
+    for (u32 i = 0; i < graph->top_item_count; ++i) {
+        if (graph->top_items[i].is_var) continue;
+        u32 nid = graph->top_items[i].index_or_node_id;
+        i32 idx = yscript_graph_node_find(graph, nid);
+        if (idx < 0 || placed[idx] || !graph->nodes[idx].is_ghost) continue;
+        placed[idx] = true;
+        YSGRAPH_NODE* n = &graph->nodes[idx];
+        if (force_all || !n->has_explicit_layout) {
+            n->pos = (Vector2){{{ghost_x, row_y}}};
+            ghost_x += 260.0f;
+            if (ghost_x > 1080.0f) {
+                ghost_x = 40.0f;
+                row_y += 150.0f;
+            }
+        }
+    }
 
     if (force_all) {
-        for (u32 i = 0; i < graph->node_count; ++i) graph->nodes[i].has_explicit_layout = true;
+        for (u32 i = 0; i < graph->node_count; ++i) {
+            if (!graph->nodes[i].is_ghost) graph->nodes[i].has_explicit_layout = true;
+        }
     }
 
     allocator_free(&graph->allocator, placed, graph->node_count);
@@ -1589,72 +1684,6 @@ static void emit_attrs(STR_BUF* sb, const char* attrs_text, u32 depth) {
             break;
         }
     }
-}
-
-typedef struct SUB_LAYOUT_COLLECT {
-    const YSCRIPT_GRAPH* g;
-    b8 any_explicit;
-    u32 count;
-    u32 idxs[MAX_SUB_LAYOUTS];
-    i32 xs[MAX_SUB_LAYOUTS];
-    i32 ys[MAX_SUB_LAYOUTS];
-    b8* visited;
-} SUB_LAYOUT_COLLECT;
-
-static void collect_data_layouts(SUB_LAYOUT_COLLECT* col, u32 node_id, u32* io_sub_idx) {
-    const YSGRAPH_NODE* n = node_get_const(col->g, node_id);
-    if (!n) return;
-    for (u32 i = 0; i < n->input_count; ++i) {
-        if (n->inputs[i].type == YSGRAPH_SOCK_FLOW) continue;
-        const YSGRAPH_LINK* lk = find_link_to_input(col->g, node_id, i);
-        if (!lk) continue;
-        i32 d_idx = yscript_graph_node_find(col->g, lk->from_node);
-        if (d_idx < 0 || col->visited[d_idx]) continue;
-        col->visited[d_idx] = true;
-        const YSGRAPH_NODE* dn = &col->g->nodes[d_idx];
-        u32 sidx = (*io_sub_idx)++;
-        if (dn->has_explicit_layout && col->count < MAX_SUB_LAYOUTS) {
-            col->idxs[col->count] = sidx;
-            col->xs[col->count] = (i32)lroundf(dn->pos.x);
-            col->ys[col->count] = (i32)lroundf(dn->pos.y);
-            ++col->count;
-            col->any_explicit = true;
-        }
-        if (dn->kind != YSGRAPH_NODE_EXPR) {
-            collect_data_layouts(col, dn->id, io_sub_idx);
-        }
-    }
-}
-
-static void emit_node_layout(STR_BUF* sb, const YSCRIPT_GRAPH* g, const YSGRAPH_NODE* n, u32 depth, b8 collect_subs) {
-    SUB_LAYOUT_COLLECT col;
-    memset(&col, 0, sizeof(col));
-    col.g = g;
-    b8* vis = 0;
-    if (collect_subs && g->node_count > 0) {
-        vis = allocator_allocate(&sb->alloc, g->node_count, 1, MEMORY_TAG_GAME);
-        if (vis) {
-            memset(vis, 0, g->node_count);
-            i32 self_idx = yscript_graph_node_find(g, n->id);
-            if (self_idx >= 0) vis[self_idx] = true;
-            col.visited = vis;
-            u32 sub_idx = 0;
-            collect_data_layouts(&col, n->id, &sub_idx);
-        }
-    }
-    if (n->has_explicit_layout || n->collapsed || col.any_explicit) {
-        char buf[128];
-        sb_indent(sb, depth);
-        snprintf(buf, sizeof(buf), "# @layout x=%d y=%d", (i32)lroundf(n->pos.x), (i32)lroundf(n->pos.y));
-        sb_str(sb, buf);
-        if (n->collapsed) sb_str(sb, " collapsed=1");
-        for (u32 i = 0; i < col.count; ++i) {
-            snprintf(buf, sizeof(buf), " d%u=%d,%d", col.idxs[i], col.xs[i], col.ys[i]);
-            sb_str(sb, buf);
-        }
-        sb_bytes(sb, "\n", 1U);
-    }
-    if (vis) allocator_free(&sb->alloc, vis, g->node_count);
 }
 
 static void emit_expr_from_input(STR_BUF* sb, const YSCRIPT_GRAPH* g, u32 node_id, u32 input_pin, b8* visited);
@@ -1739,6 +1768,13 @@ static void emit_block_from_flow(STR_BUF* sb, YSCRIPT_GRAPH* g_mut, u32 from_nod
     sb_bytes(sb, "}", 1U);
 }
 
+static b8 ghost_node_should_emit(const YSCRIPT_GRAPH* g, const YSGRAPH_NODE* n) {
+    if (!n->is_ghost) return true;
+    if (n->leading_trivia_count > 0 || n->end_trivia_count > 0 || (n->attrs_text && n->attrs_text[0])) return true;
+    const YSGRAPH_LINK* lk = find_link_from_output(g, n->id, 0);
+    return lk && lk->is_flow;
+}
+
 static void emit_stmt_node(STR_BUF* sb, YSCRIPT_GRAPH* g_mut, u32 node_id, u32 depth, b8 is_first, b8* visited, b8 is_else_if) {
     i32 idx = yscript_graph_node_find(g_mut, node_id);
     if (idx < 0 || visited[idx]) return;
@@ -1747,7 +1783,6 @@ static void emit_stmt_node(STR_BUF* sb, YSCRIPT_GRAPH* g_mut, u32 node_id, u32 d
 
     if (!is_else_if) {
         emit_trivia(sb, n->leading_trivia, n->leading_trivia_count, depth, is_first);
-        emit_node_layout(sb, g_mut, n, depth, n->kind != YSGRAPH_NODE_EVENT && n->kind != YSGRAPH_NODE_CODE);
         emit_attrs(sb, n->attrs_text, depth);
         sb_indent(sb, depth);
     }
@@ -1912,18 +1947,14 @@ char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc
 
     // Safe const-cast only for updating source_line cache during emit.
     YSCRIPT_GRAPH* g_mut = (YSCRIPT_GRAPH*)graph;
+    b8 emitted_any = false;
 
     for (u32 i = 0; i < graph->top_item_count; ++i) {
         const YSGRAPH_TOP_ITEM* item = &graph->top_items[i];
         if (item->is_var) {
             if (item->index_or_node_id >= graph->var_count) continue;
             YSGRAPH_VAR* v = &g_mut->vars[item->index_or_node_id];
-            emit_trivia(&sb, v->leading_trivia, v->leading_trivia_count, 0, i == 0);
-            if (v->has_explicit_layout) {
-                char lbuf[96];
-                snprintf(lbuf, sizeof(lbuf), "# @layout x=%d y=%d\n", (i32)lroundf(v->pos.x), (i32)lroundf(v->pos.y));
-                sb_str(&sb, lbuf);
-            }
+            emit_trivia(&sb, v->leading_trivia, v->leading_trivia_count, 0, !emitted_any);
             emit_attrs(&sb, v->attrs_text, 0);
             v->source_line = sb.line;
             sb_str(&sb, v->is_const ? "const " : "var ");
@@ -1933,12 +1964,16 @@ char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc
             sb_bytes(&sb, ";", 1U);
             if (v->trailing_comment) { sb_bytes(&sb, "  ", 2U); sb_str(&sb, v->trailing_comment); }
             sb_bytes(&sb, "\n", 1U);
+            emitted_any = true;
         } else {
-            emit_stmt_node(&sb, g_mut, item->index_or_node_id, 0, i == 0, visited, false);
+            const YSGRAPH_NODE* tn = node_get_const(graph, item->index_or_node_id);
+            if (!tn || !ghost_node_should_emit(graph, tn)) continue;
+            emit_stmt_node(&sb, g_mut, item->index_or_node_id, 0, !emitted_any, visited, false);
+            emitted_any = true;
         }
     }
 
-    emit_trivia(&sb, graph->eof_trivia, graph->eof_trivia_count, 0, graph->top_item_count == 0);
+    emit_trivia(&sb, graph->eof_trivia, graph->eof_trivia_count, 0, !emitted_any);
 
     if (visited) allocator_free(&alloc, visited, graph->node_count);
     if (!sb.data) {
@@ -1950,20 +1985,572 @@ char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc
     return sb.data;
 }
 
+// ---- Sidecar `.yscript.graph` (layout + unwired draft nodes/links) ----
+
+b8 yscript_graph_sidecar_path(const char* script_path, char* out_path, u32 out_cap) {
+    if (!script_path || !out_path || out_cap == 0) return false;
+    const u64 len = strlen(script_path);
+    const char* ext = ".yscript";
+    const u64 elen = 8U;
+    if (len < elen) return false;
+    for (u64 i = 0; i < elen; ++i) {
+        char c = script_path[len - elen + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != ext[i]) return false;
+    }
+    return snprintf(out_path, out_cap, "%s.graph", script_path) < (int)out_cap;
+}
+
+typedef struct SEM_MAP {
+    const YSCRIPT_GRAPH* g;
+    b8* is_wired;
+    char** keys;  // parallel to g->nodes[0..count-1], allocated in alloc
+    u32 count;
+    ALLOCATOR alloc;
+} SEM_MAP;
+
+static void sem_map_assign_data(SEM_MAP* sm, u32 node_id, const char* parent_key) {
+    const YSGRAPH_NODE* n = node_get_const(sm->g, node_id);
+    if (!n) return;
+    u32 d_idx = 0;
+    for (u32 i = 0; i < n->input_count; ++i) {
+        if (n->inputs[i].type == YSGRAPH_SOCK_FLOW) continue;
+        const YSGRAPH_LINK* lk = find_link_to_input(sm->g, node_id, i);
+        if (!lk || lk->is_flow) continue;
+        i32 src_idx = yscript_graph_node_find(sm->g, lk->from_node);
+        if (src_idx < 0 || sm->is_wired[src_idx]) continue;
+        sm->is_wired[src_idx] = true;
+        char kbuf[256];
+        snprintf(kbuf, sizeof(kbuf), "%s/d%u", parent_key, d_idx++);
+        sm->keys[src_idx] = ys_strdup(&sm->alloc, kbuf);
+        sem_map_assign_data(sm, lk->from_node, kbuf);
+    }
+}
+
+static void sem_map_assign_chain(SEM_MAP* sm, u32 start_node_id, const char* prefix) {
+    u32 cur_id = start_node_id;
+    u32 step = 0;
+    while (cur_id != YSGRAPH_NONE) {
+        i32 idx = yscript_graph_node_find(sm->g, cur_id);
+        if (idx < 0 || sm->is_wired[idx]) break;
+        sm->is_wired[idx] = true;
+        char kbuf[256];
+        snprintf(kbuf, sizeof(kbuf), "%s/%u", prefix, step++);
+        sm->keys[idx] = ys_strdup(&sm->alloc, kbuf);
+        const YSGRAPH_NODE* n = &sm->g->nodes[idx];
+        sem_map_assign_data(sm, cur_id, kbuf);
+
+        if (n->kind == YSGRAPH_NODE_BRANCH) {
+            const YSGRAPH_LINK* t_lk = find_link_from_output(sm->g, cur_id, 0);
+            const YSGRAPH_LINK* f_lk = find_link_from_output(sm->g, cur_id, 1U);
+            const YSGRAPH_LINK* n_lk = find_link_from_output(sm->g, cur_id, 2U);
+            char sub[280];
+            if (t_lk && t_lk->is_flow) {
+                snprintf(sub, sizeof(sub), "%s/then", kbuf);
+                sem_map_assign_chain(sm, t_lk->to_node, sub);
+            }
+            if (f_lk && f_lk->is_flow) {
+                snprintf(sub, sizeof(sub), "%s/else", kbuf);
+                sem_map_assign_chain(sm, f_lk->to_node, sub);
+            }
+            cur_id = (n_lk && n_lk->is_flow) ? n_lk->to_node : YSGRAPH_NONE;
+        } else if (n->kind == YSGRAPH_NODE_WHILE) {
+            const YSGRAPH_LINK* b_lk = find_link_from_output(sm->g, cur_id, 0);
+            const YSGRAPH_LINK* n_lk = find_link_from_output(sm->g, cur_id, 1U);
+            char sub[280];
+            if (b_lk && b_lk->is_flow) {
+                snprintf(sub, sizeof(sub), "%s/body", kbuf);
+                sem_map_assign_chain(sm, b_lk->to_node, sub);
+            }
+            cur_id = (n_lk && n_lk->is_flow) ? n_lk->to_node : YSGRAPH_NONE;
+        } else {
+            const YSGRAPH_LINK* next_lk = find_link_from_output(sm->g, cur_id, default_next_flow_pin(n));
+            cur_id = (next_lk && next_lk->is_flow) ? next_lk->to_node : YSGRAPH_NONE;
+        }
+    }
+}
+
+static void sem_map_build(SEM_MAP* sm, const YSCRIPT_GRAPH* g, const ALLOCATOR* alloc) {
+    memset(sm, 0, sizeof(*sm));
+    sm->g = g;
+    sm->count = g->node_count;
+    sm->alloc = *alloc;
+    if (sm->count == 0) return;
+    sm->is_wired = allocator_allocate(alloc, sm->count, 1, MEMORY_TAG_GAME);
+    sm->keys = allocator_allocate(alloc, (u64)sm->count * sizeof(char*), _Alignof(char*), MEMORY_TAG_GAME);
+    if (!sm->is_wired || !sm->keys) return;
+    memset(sm->is_wired, 0, sm->count);
+    memset(sm->keys, 0, (u64)sm->count * sizeof(char*));
+
+    u32 top_stmt = 0;
+    for (u32 i = 0; i < g->top_item_count; ++i) {
+        const YSGRAPH_TOP_ITEM* it = &g->top_items[i];
+        if (it->is_var) continue;
+        i32 idx = yscript_graph_node_find(g, it->index_or_node_id);
+        if (idx < 0 || sm->is_wired[idx]) continue;
+        const YSGRAPH_NODE* n = &g->nodes[idx];
+        char kbuf[256];
+        if (n->kind == YSGRAPH_NODE_EVENT) {
+            snprintf(kbuf, sizeof(kbuf), "ev:%s", n->name[0] ? n->name : "event");
+            sm->is_wired[idx] = true;
+            sm->keys[idx] = ys_strdup(alloc, kbuf);
+            const YSGRAPH_LINK* out_lk = find_link_from_output(g, n->id, 0);
+            if (out_lk && out_lk->is_flow) sem_map_assign_chain(sm, out_lk->to_node, kbuf);
+        } else {
+            snprintf(kbuf, sizeof(kbuf), "top:%u", top_stmt++);
+            sm->is_wired[idx] = true;
+            sm->keys[idx] = ys_strdup(alloc, kbuf);
+            sem_map_assign_data(sm, n->id, kbuf);
+        }
+    }
+}
+
+static void sem_map_destroy(SEM_MAP* sm) {
+    if (sm->keys) {
+        for (u32 i = 0; i < sm->count; ++i) {
+            ys_strfree(&sm->alloc, &sm->keys[i]);
+        }
+        allocator_free(&sm->alloc, sm->keys, (u64)sm->count * sizeof(char*));
+    }
+    if (sm->is_wired) allocator_free(&sm->alloc, sm->is_wired, sm->count);
+    memset(sm, 0, sizeof(*sm));
+}
+
+static void sb_escaped_quoted(STR_BUF* sb, const char* s) {
+    sb_bytes(sb, "\"", 1U);
+    if (s) {
+        for (const char* p = s; *p; ++p) {
+            if (*p == '\\') sb_bytes(sb, "\\\\", 2U);
+            else if (*p == '"') sb_bytes(sb, "\\\"", 2U);
+            else if (*p == '\n') sb_bytes(sb, "\\n", 2U);
+            else if (*p == '\r') sb_bytes(sb, "\\r", 2U);
+            else sb_bytes(sb, p, 1U);
+        }
+    }
+    sb_bytes(sb, "\"", 1U);
+}
+
+static b8 parse_quoted_value(const char** pp, STR_BUF* out) {
+    const char* p = *pp;
+    if (*p != '"') return false;
+    ++p;
+    out->len = 0;
+    if (out->data) out->data[0] = '\0';
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            if (*p == 'n') sb_bytes(out, "\n", 1U);
+            else if (*p == 'r') sb_bytes(out, "\r", 1U);
+            else if (*p == '\\') sb_bytes(out, "\\", 1U);
+            else if (*p == '"') sb_bytes(out, "\"", 1U);
+            else sb_bytes(out, p, 1U);
+            ++p;
+        } else {
+            sb_bytes(out, p++, 1U);
+        }
+    }
+    if (*p != '"') return false;
+    *pp = p + 1;
+    return true;
+}
+
+b8 yscript_graph_has_sidecar_data(const YSCRIPT_GRAPH* graph) {
+    if (!graph) return false;
+    for (u32 i = 0; i < graph->var_count; ++i) {
+        if (graph->vars[i].has_explicit_layout) return true;
+    }
+    SEM_MAP sm;
+    sem_map_build(&sm, graph, &graph->allocator);
+    b8 has = false;
+    for (u32 i = 0; i < graph->node_count; ++i) {
+        const YSGRAPH_NODE* n = &graph->nodes[i];
+        if (!n->is_ghost && sm.is_wired && !sm.is_wired[i]) { has = true; break; }
+        if (!n->is_ghost && (n->has_explicit_layout || n->collapsed)) { has = true; break; }
+        if (n->is_ghost && n->collapsed) { has = true; break; }
+    }
+    sem_map_destroy(&sm);
+    return has;
+}
+
+static char* sidecar_emit_internal(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc_opt, u64* out_length, u64* out_cap, b8 include_layout, b8 include_drafts) {
+    if (out_length) *out_length = 0;
+    if (out_cap) *out_cap = 0;
+    if (!graph) return 0;
+    ALLOCATOR alloc = alloc_opt ? *alloc_opt : graph->allocator;
+    STR_BUF sb;
+    sb_init(&sb, &alloc);
+
+    SEM_MAP sm;
+    sem_map_build(&sm, graph, &alloc);
+
+    // Map node index -> draft index (or -1 if wired/ghost).
+    i32* draft_idx_of = graph->node_count ? allocator_allocate(&alloc, (u64)graph->node_count * sizeof(i32), _Alignof(i32), MEMORY_TAG_GAME) : 0;
+    u32 draft_count = 0;
+    if (draft_idx_of) {
+        for (u32 i = 0; i < graph->node_count; ++i) {
+            if (!graph->nodes[i].is_ghost && sm.is_wired && !sm.is_wired[i]) {
+                draft_idx_of[i] = (i32)(draft_count++);
+            } else {
+                draft_idx_of[i] = -1;
+            }
+        }
+    }
+
+    if (include_layout) {
+        b8 wrote_hdr = false;
+        char buf[256];
+        for (u32 i = 0; i < graph->var_count; ++i) {
+            const YSGRAPH_VAR* v = &graph->vars[i];
+            if (!v->has_explicit_layout) continue;
+            if (!wrote_hdr) { sb_str(&sb, "[layout]\n"); wrote_hdr = true; }
+            snprintf(buf, sizeof(buf), "var:%s = x=%d y=%d\n", v->name, (i32)lroundf(v->pos.x), (i32)lroundf(v->pos.y));
+            sb_str(&sb, buf);
+        }
+        for (u32 i = 0; i < graph->node_count; ++i) {
+            const YSGRAPH_NODE* n = &graph->nodes[i];
+            if (!sm.is_wired || !sm.is_wired[i] || !sm.keys[i]) continue;
+            if (!(n->has_explicit_layout || n->collapsed)) continue;
+            if (!wrote_hdr) { sb_str(&sb, "[layout]\n"); wrote_hdr = true; }
+            snprintf(buf, sizeof(buf), "%s = x=%d y=%d", sm.keys[i], (i32)lroundf(n->pos.x), (i32)lroundf(n->pos.y));
+            sb_str(&sb, buf);
+            if (n->collapsed) sb_str(&sb, " collapsed=1");
+            sb_bytes(&sb, "\n", 1U);
+        }
+        if (wrote_hdr && include_drafts && draft_count > 0) sb_bytes(&sb, "\n", 1U);
+    }
+
+    if (include_drafts && draft_count > 0 && draft_idx_of) {
+        sb_str(&sb, "[draft_nodes]\n");
+        char buf[256];
+        for (u32 i = 0; i < graph->node_count; ++i) {
+            if (draft_idx_of[i] < 0) continue;
+            const YSGRAPH_NODE* n = &graph->nodes[i];
+            snprintf(buf, sizeof(buf), "d%d = kind=%u x=%d y=%d collapsed=%d op=%u const=%d name=",
+                     draft_idx_of[i], (u32)n->kind, (i32)lroundf(n->pos.x), (i32)lroundf(n->pos.y),
+                     n->collapsed ? 1 : 0, n->op, n->is_const ? 1 : 0);
+            sb_str(&sb, buf);
+            sb_escaped_quoted(&sb, n->name);
+            sb_str(&sb, " type=");
+            sb_escaped_quoted(&sb, n->type_name);
+            sb_str(&sb, " code=");
+            sb_escaped_quoted(&sb, n->raw_code ? n->raw_code : "");
+            for (u32 p = 0; p < n->input_count; ++p) {
+                if (n->inputs[p].type == YSGRAPH_SOCK_FLOW) continue;
+                snprintf(buf, sizeof(buf), " p%u=", p);
+                sb_str(&sb, buf);
+                sb_escaped_quoted(&sb, n->inputs[p].default_expr ? n->inputs[p].default_expr : "");
+            }
+            sb_bytes(&sb, "\n", 1U);
+        }
+
+        b8 wrote_links = false;
+        u32 link_idx = 0;
+        for (u32 i = 0; i < graph->link_count; ++i) {
+            const YSGRAPH_LINK* lk = &graph->links[i];
+            i32 fi = yscript_graph_node_find(graph, lk->from_node);
+            i32 ti = yscript_graph_node_find(graph, lk->to_node);
+            if (fi < 0 || ti < 0) continue;
+            b8 f_draft = draft_idx_of[fi] >= 0;
+            b8 t_draft = draft_idx_of[ti] >= 0;
+            if (!f_draft && !t_draft) continue;
+            char fkey[256], tkey[256];
+            if (f_draft) snprintf(fkey, sizeof(fkey), "d%d", draft_idx_of[fi]);
+            else if (sm.keys[fi]) snprintf(fkey, sizeof(fkey), "%s", sm.keys[fi]);
+            else continue;
+            if (t_draft) snprintf(tkey, sizeof(tkey), "d%d", draft_idx_of[ti]);
+            else if (sm.keys[ti]) snprintf(tkey, sizeof(tkey), "%s", sm.keys[ti]);
+            else continue;
+            if (!wrote_links) { sb_str(&sb, "\n[draft_links]\n"); wrote_links = true; }
+            snprintf(buf, sizeof(buf), "l%u = from=%s:%u to=%s:%u flow=%d\n", link_idx++, fkey, lk->from_pin, tkey, lk->to_pin, lk->is_flow ? 1 : 0);
+            sb_str(&sb, buf);
+        }
+    }
+
+    if (draft_idx_of) allocator_free(&alloc, draft_idx_of, (u64)graph->node_count * sizeof(i32));
+    sem_map_destroy(&sm);
+    if (!sb.data) {
+        sb.data = allocator_allocate(&alloc, 1, 1, MEMORY_TAG_GAME);
+        if (sb.data) sb.data[0] = '\0';
+        sb.len = 0;
+        sb.cap = 1U;
+    }
+    if (out_length) *out_length = sb.len;
+    if (out_cap) *out_cap = sb.cap;
+    return sb.data;
+}
+
+char* yscript_graph_sidecar_to_text(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc_opt, u64* out_length) {
+    return sidecar_emit_internal(graph, alloc_opt, out_length, 0, true, true);
+}
+
+static b8 sidecar_parse_endpoint(const char** pp, char* out_key, u32 key_cap, u32* out_pin) {
+    const char* p = *pp;
+    u32 len = 0;
+    while (*p && *p != ':' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+        if (len + 1U < key_cap) out_key[len++] = *p;
+        ++p;
+    }
+    out_key[len] = '\0';
+    if (len == 0 || *p != ':') return false;
+    ++p;
+    i32 pin = 0;
+    if (!parse_int_token(&p, &pin) || pin < 0) return false;
+    *out_pin = (u32)pin;
+    *pp = p;
+    return true;
+}
+
+static u32 resolve_sidecar_node(const YSCRIPT_GRAPH* g, const SEM_MAP* sm, const u32* draft_ids, u32 draft_cap, const char* key) {
+    if (!key || !key[0]) return YSGRAPH_NONE;
+    if (key[0] == 'd' && isdigit((unsigned char)key[1])) {
+        char* end = 0;
+        long idx = strtol(key + 1, &end, 10);
+        if (end && *end == '\0' && idx >= 0 && (u32)idx < draft_cap) {
+            return draft_ids[idx];
+        }
+    }
+    if (sm->keys) {
+        for (u32 i = 0; i < sm->count; ++i) {
+            if (sm->keys[i] && strcmp(sm->keys[i], key) == 0) return g->nodes[i].id;
+        }
+    }
+    return YSGRAPH_NONE;
+}
+
+static b8 sidecar_apply_internal(YSCRIPT_GRAPH* graph, const char* text, u64 length, b8 apply_layout, b8 apply_drafts) {
+    if (!graph || !text || length == 0) return false;
+    const ALLOCATOR* alloc = &graph->allocator;
+    SEM_MAP sm;
+    sem_map_build(&sm, graph, alloc);
+
+    u32* draft_ids = 0;
+    u32 draft_cap = 0;
+    STR_BUF tmp;
+    sb_init(&tmp, alloc);
+
+    enum { SEC_NONE = 0, SEC_LAYOUT = 1, SEC_DRAFT_NODES = 2, SEC_DRAFT_LINKS = 3 } section = SEC_NONE;
+    const char* cur = text;
+    const char* end = text + length;
+    char line[2048];
+
+    while (cur < end) {
+        const char* nl = memchr(cur, '\n', (size_t)(end - cur));
+        u64 llen = nl ? (u64)(nl - cur) : (u64)(end - cur);
+        if (llen > 0 && cur[llen - 1U] == '\r') --llen;
+        if (llen >= sizeof(line)) llen = sizeof(line) - 1U;
+        if (llen > 0) memcpy(line, cur, (size_t)llen);
+        line[llen] = '\0';
+        cur = nl ? (nl + 1) : end;
+
+        const char* p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p || *p == '#') continue;
+
+        if (*p == '[') {
+            if (strncmp(p, "[layout]", 8) == 0) section = SEC_LAYOUT;
+            else if (strncmp(p, "[draft_nodes]", 13) == 0) section = SEC_DRAFT_NODES;
+            else if (strncmp(p, "[draft_links]", 13) == 0) section = SEC_DRAFT_LINKS;
+            else section = SEC_NONE;
+            continue;
+        }
+
+        const char* eq = strchr(p, '=');
+        if (!eq) continue;
+        char lhs[256];
+        u32 lhs_len = (u32)(eq - p);
+        while (lhs_len > 0 && (p[lhs_len - 1U] == ' ' || p[lhs_len - 1U] == '\t')) --lhs_len;
+        if (lhs_len >= sizeof(lhs)) lhs_len = sizeof(lhs) - 1U;
+        memcpy(lhs, p, lhs_len);
+        lhs[lhs_len] = '\0';
+        const char* vp = eq + 1;
+        while (*vp == ' ' || *vp == '\t') ++vp;
+
+        if (section == SEC_LAYOUT && apply_layout) {
+            i32 x = 0, y = 0, collapsed = 0;
+            b8 got_x = false, got_y = false;
+            while (*vp) {
+                while (*vp == ' ' || *vp == '\t') ++vp;
+                if (strncmp(vp, "x=", 2) == 0) { vp += 2; got_x = parse_int_token(&vp, &x); }
+                else if (strncmp(vp, "y=", 2) == 0) { vp += 2; got_y = parse_int_token(&vp, &y); }
+                else if (strncmp(vp, "collapsed=", 10) == 0) { vp += 10; (void)parse_int_token(&vp, &collapsed); }
+                else { while (*vp && *vp != ' ' && *vp != '\t') ++vp; }
+            }
+            if (!got_x || !got_y) continue;
+            if (strncmp(lhs, "var:", 4) == 0) {
+                const char* vname = lhs + 4;
+                for (u32 i = 0; i < graph->var_count; ++i) {
+                    if (strcmp(graph->vars[i].name, vname) == 0) {
+                        graph->vars[i].pos = (Vector2){{{(f32)x, (f32)y}}};
+                        graph->vars[i].has_explicit_layout = true;
+                        break;
+                    }
+                }
+            } else if (sm.keys) {
+                for (u32 i = 0; i < sm.count; ++i) {
+                    if (sm.keys[i] && strcmp(sm.keys[i], lhs) == 0) {
+                        graph->nodes[i].pos = (Vector2){{{(f32)x, (f32)y}}};
+                        graph->nodes[i].has_explicit_layout = true;
+                        graph->nodes[i].collapsed = (collapsed != 0);
+                        break;
+                    }
+                }
+            }
+        } else if (section == SEC_DRAFT_NODES && apply_drafts && lhs[0] == 'd' && isdigit((unsigned char)lhs[1])) {
+            i32 didx = atoi(lhs + 1);
+            if (didx < 0 || didx > 4096) continue;
+            i32 kind = 0, x = 0, y = 0, collapsed = 0, op = 0, is_const = 0;
+            char name[YSGRAPH_NAME_MAX] = {0};
+            char type_name[YSGRAPH_TYPE_MAX] = {0};
+            char* raw_code = 0;
+            char* pin_defs[YSGRAPH_MAX_PINS] = {0};
+
+            while (*vp) {
+                while (*vp == ' ' || *vp == '\t') ++vp;
+                if (strncmp(vp, "kind=", 5) == 0) { vp += 5; (void)parse_int_token(&vp, &kind); }
+                else if (strncmp(vp, "x=", 2) == 0) { vp += 2; (void)parse_int_token(&vp, &x); }
+                else if (strncmp(vp, "y=", 2) == 0) { vp += 2; (void)parse_int_token(&vp, &y); }
+                else if (strncmp(vp, "collapsed=", 10) == 0) { vp += 10; (void)parse_int_token(&vp, &collapsed); }
+                else if (strncmp(vp, "op=", 3) == 0) { vp += 3; (void)parse_int_token(&vp, &op); }
+                else if (strncmp(vp, "const=", 6) == 0) { vp += 6; (void)parse_int_token(&vp, &is_const); }
+                else if (strncmp(vp, "name=", 5) == 0) {
+                    vp += 5;
+                    if (parse_quoted_value(&vp, &tmp) && tmp.data) ys_copy_z(name, sizeof(name), tmp.data, tmp.len);
+                } else if (strncmp(vp, "type=", 5) == 0) {
+                    vp += 5;
+                    if (parse_quoted_value(&vp, &tmp) && tmp.data) ys_copy_z(type_name, sizeof(type_name), tmp.data, tmp.len);
+                } else if (strncmp(vp, "code=", 5) == 0) {
+                    vp += 5;
+                    if (parse_quoted_value(&vp, &tmp)) {
+                        ys_strfree(alloc, &raw_code);
+                        raw_code = ys_strdup_n(alloc, tmp.data ? tmp.data : "", tmp.len);
+                    }
+                } else if (*vp == 'p' && isdigit((unsigned char)vp[1])) {
+                    ++vp;
+                    i32 pnum = 0;
+                    if (parse_int_token(&vp, &pnum) && *vp == '=' && pnum >= 0 && (u32)pnum < YSGRAPH_MAX_PINS) {
+                        ++vp;
+                        if (parse_quoted_value(&vp, &tmp)) {
+                            ys_strfree(alloc, &pin_defs[pnum]);
+                            pin_defs[pnum] = ys_strdup_n(alloc, tmp.data ? tmp.data : "", tmp.len);
+                        }
+                    } else {
+                        while (*vp && *vp != ' ' && *vp != '\t') ++vp;
+                    }
+                } else {
+                    while (*vp && *vp != ' ' && *vp != '\t') ++vp;
+                }
+            }
+
+            if ((E_YSGRAPH_NODE_KIND)kind == YSGRAPH_NODE_EVENT && yscript_graph_is_lifecycle_event(name)) {
+                ys_strfree(alloc, &raw_code);
+                for (u32 p = 0; p < YSGRAPH_MAX_PINS; ++p) ys_strfree(alloc, &pin_defs[p]);
+                continue;
+            }
+            const char* add_arg = name[0] ? name : (raw_code ? raw_code : "");
+            if ((E_YSGRAPH_NODE_KIND)kind == YSGRAPH_NODE_MATH && op > 0) add_arg = ys_op_str((u32)op);
+            else if ((E_YSGRAPH_NODE_KIND)kind == YSGRAPH_NODE_MAKE_VEC && type_name[0]) add_arg = type_name;
+            u32 nid = yscript_graph_node_add(graph, (E_YSGRAPH_NODE_KIND)kind, add_arg, (Vector2){{{(f32)x, (f32)y}}});
+            if (nid != YSGRAPH_NONE) {
+                YSGRAPH_NODE* n = node_get_mut(graph, nid);
+                if (n) {
+                    n->collapsed = (collapsed != 0);
+                    n->is_const = (is_const != 0);
+                    if (type_name[0]) snprintf(n->type_name, sizeof(n->type_name), "%s", type_name);
+                    if (op > 0) n->op = (u32)op;
+                    if (raw_code && (n->kind == YSGRAPH_NODE_CODE || n->kind == YSGRAPH_NODE_EXPR || n->kind == YSGRAPH_NODE_CONST)) {
+                        ys_strfree(alloc, &n->raw_code);
+                        n->raw_code = raw_code;
+                        raw_code = 0;
+                    }
+                    for (u32 p = 0; p < YSGRAPH_MAX_PINS; ++p) {
+                        if (pin_defs[p] && p < n->input_count) {
+                            ys_strfree(alloc, &n->inputs[p].default_expr);
+                            n->inputs[p].default_expr = pin_defs[p];
+                            pin_defs[p] = 0;
+                        }
+                    }
+                }
+                if ((u32)didx >= draft_cap) {
+                    u32 old_cap = draft_cap;
+                    u32 ncap = draft_cap ? draft_cap * 2U : 16U;
+                    while (ncap <= (u32)didx) ncap *= 2U;
+                    u32* next = allocator_reallocate(alloc, draft_ids, (u64)old_cap * sizeof(u32), (u64)ncap * sizeof(u32), _Alignof(u32), MEMORY_TAG_GAME);
+                    if (next) {
+                        for (u32 k = old_cap; k < ncap; ++k) next[k] = YSGRAPH_NONE;
+                        draft_ids = next;
+                        draft_cap = ncap;
+                    }
+                }
+                if ((u32)didx < draft_cap) draft_ids[didx] = nid;
+            }
+            ys_strfree(alloc, &raw_code);
+            for (u32 p = 0; p < YSGRAPH_MAX_PINS; ++p) ys_strfree(alloc, &pin_defs[p]);
+        } else if (section == SEC_DRAFT_LINKS && apply_drafts) {
+            char fkey[256] = {0}, tkey[256] = {0};
+            u32 fpin = 0, tpin = 0;
+            i32 is_flow = 0;
+            b8 got_f = false, got_t = false;
+            while (*vp) {
+                while (*vp == ' ' || *vp == '\t') ++vp;
+                if (strncmp(vp, "from=", 5) == 0) { vp += 5; got_f = sidecar_parse_endpoint(&vp, fkey, sizeof(fkey), &fpin); }
+                else if (strncmp(vp, "to=", 3) == 0) { vp += 3; got_t = sidecar_parse_endpoint(&vp, tkey, sizeof(tkey), &tpin); }
+                else if (strncmp(vp, "flow=", 5) == 0) { vp += 5; (void)parse_int_token(&vp, &is_flow); }
+                else { while (*vp && *vp != ' ' && *vp != '\t') ++vp; }
+            }
+            if (got_f && got_t) {
+                u32 fn = resolve_sidecar_node(graph, &sm, draft_ids, draft_cap, fkey);
+                u32 tn = resolve_sidecar_node(graph, &sm, draft_ids, draft_cap, tkey);
+                if (fn != YSGRAPH_NONE && tn != YSGRAPH_NONE) {
+                    (void)graph_push_link_raw(graph, fn, fpin, tn, tpin, is_flow != 0);
+                }
+            }
+        }
+    }
+
+    sb_destroy(&tmp);
+    if (draft_ids) allocator_free(alloc, draft_ids, (u64)draft_cap * sizeof(u32));
+    sem_map_destroy(&sm);
+    return true;
+}
+
+b8 yscript_graph_sidecar_apply_text(YSCRIPT_GRAPH* graph, const char* text, u64 length) {
+    b8 ok = sidecar_apply_internal(graph, text, length, true, true);
+    if (ok) yscript_graph_auto_layout(graph, false);
+    return ok;
+}
+
 // ---- Live diff / sync from source ----
 
-b8 yscript_graph_sync_from_source(YSCRIPT_GRAPH* graph, const char* source, u64 length) {
+b8 yscript_graph_sync_from_source_ex(YSCRIPT_GRAPH* graph, const char* source, u64 length, b8 auto_layout) {
     if (!graph) return false;
-    YSCRIPT_GRAPH* fresh = yscript_graph_from_source(source, length, &graph->allocator);
-    if (!fresh) return false;
+    ALLOCATOR alloc = graph->allocator;
 
-    // Match unchanged nodes by (kind, name, raw_code, occurrence) to carry over UI state
-    // and existing auto-layout positions so typing doesn't jump unrelated nodes.
-    b8* old_used = graph->node_count ? allocator_allocate(&graph->allocator, graph->node_count, 1, MEMORY_TAG_GAME) : 0;
+    // Preserve unwired draft nodes & links before swapping graph.
+    u64 draft_len = 0;
+    u64 draft_cap = 0;
+    char* draft_text = sidecar_emit_internal(graph, &alloc, &draft_len, &draft_cap, false, true);
+
+    YSCRIPT_GRAPH* fresh = yscript_graph_from_source(source, length, &alloc);
+    if (!fresh) {
+        if (draft_text) allocator_free(&alloc, draft_text, draft_cap);
+        return false;
+    }
+
+    // Match unchanged nodes by (kind, name, raw_code, occurrence) to carry over stable IDs,
+    // UI state, and layout positions so live typing doesn't break selection or jump nodes.
+    b8* old_used = graph->node_count ? allocator_allocate(&alloc, graph->node_count, 1, MEMORY_TAG_GAME) : 0;
     if (old_used) memset(old_used, 0, graph->node_count);
 
+    u32* old_ids = fresh->node_count ? allocator_allocate(&alloc, (u64)fresh->node_count * sizeof(u32), _Alignof(u32), MEMORY_TAG_GAME) : 0;
+    u32* new_ids = fresh->node_count ? allocator_allocate(&alloc, (u64)fresh->node_count * sizeof(u32), _Alignof(u32), MEMORY_TAG_GAME) : 0;
+    b8* matched = fresh->node_count ? allocator_allocate(&alloc, fresh->node_count, 1, MEMORY_TAG_GAME) : 0;
+    if (matched) memset(matched, 0, fresh->node_count);
+
+    u32 max_id = 0;
     for (u32 i = 0; i < fresh->node_count; ++i) {
         YSGRAPH_NODE* nn = &fresh->nodes[i];
+        if (old_ids) old_ids[i] = nn->id;
+        if (new_ids) new_ids[i] = nn->id;
         for (u32 j = 0; j < graph->node_count; ++j) {
             if (old_used && old_used[j]) continue;
             const YSGRAPH_NODE* on = &graph->nodes[j];
@@ -1971,16 +2558,85 @@ b8 yscript_graph_sync_from_source(YSCRIPT_GRAPH* graph, const char* source, u64 
             if ((on->raw_code != 0) != (nn->raw_code != 0)) continue;
             if (on->raw_code && strcmp(on->raw_code, nn->raw_code) != 0) continue;
             if (old_used) old_used[j] = true;
+            if (matched) matched[i] = true;
             nn->selected = on->selected;
             nn->exec_highlight = on->exec_highlight;
-            if (!nn->has_explicit_layout) {
-                nn->collapsed = on->collapsed;
-                if (!on->has_explicit_layout) nn->pos = on->pos;
+            nn->collapsed = on->collapsed;
+            if (on->has_explicit_layout && !nn->has_explicit_layout) {
+                nn->pos = on->pos;
+                nn->has_explicit_layout = true;
+            } else if (!nn->has_explicit_layout && (!auto_layout || !on->has_explicit_layout)) {
+                nn->pos = on->pos;
             }
+            if (new_ids) new_ids[i] = on->id;
             break;
         }
     }
-    if (old_used) allocator_free(&graph->allocator, old_used, graph->node_count);
+
+    // Resolve any ID collisions for unmatched fresh nodes so every ID stays unique.
+    for (u32 i = 0; i < fresh->node_count; ++i) {
+        if (new_ids && new_ids[i] > max_id) max_id = new_ids[i];
+    }
+    u32 next_free = max_id + 1U;
+    if (matched && new_ids) {
+        for (u32 i = 0; i < fresh->node_count; ++i) {
+            if (matched[i]) continue;
+            for (u32 k = 0; k < fresh->node_count; ++k) {
+                if (k != i && new_ids[k] == new_ids[i]) {
+                    new_ids[i] = next_free++;
+                    break;
+                }
+            }
+            if (new_ids[i] >= next_free) next_free = new_ids[i] + 1U;
+        }
+        // Apply remapped IDs to nodes, links, and top_items.
+        for (u32 i = 0; i < fresh->node_count; ++i) fresh->nodes[i].id = new_ids[i];
+        for (u32 l = 0; l < fresh->link_count; ++l) {
+            u32 fn = fresh->links[l].from_node;
+            u32 tn = fresh->links[l].to_node;
+            for (u32 i = 0; i < fresh->node_count; ++i) {
+                if (old_ids[i] == fn) { fresh->links[l].from_node = new_ids[i]; break; }
+            }
+            for (u32 i = 0; i < fresh->node_count; ++i) {
+                if (old_ids[i] == tn) { fresh->links[l].to_node = new_ids[i]; break; }
+            }
+        }
+        for (u32 t = 0; t < fresh->top_item_count; ++t) {
+            if (fresh->top_items[t].is_var) continue;
+            u32 nid = fresh->top_items[t].index_or_node_id;
+            for (u32 i = 0; i < fresh->node_count; ++i) {
+                if (old_ids[i] == nid) { fresh->top_items[t].index_or_node_id = new_ids[i]; break; }
+            }
+        }
+        fresh->next_node_id = next_free;
+    }
+
+    // Carry over explicit variable positions matched by name.
+    for (u32 i = 0; i < fresh->var_count; ++i) {
+        if (fresh->vars[i].has_explicit_layout) continue;
+        for (u32 j = 0; j < graph->var_count; ++j) {
+            if (graph->vars[j].has_explicit_layout && strcmp(graph->vars[j].name, fresh->vars[i].name) == 0) {
+                fresh->vars[i].pos = graph->vars[j].pos;
+                fresh->vars[i].has_explicit_layout = true;
+                break;
+            }
+        }
+    }
+
+    if (old_used) allocator_free(&alloc, old_used, graph->node_count);
+    if (old_ids) allocator_free(&alloc, old_ids, (u64)fresh->node_count * sizeof(u32));
+    if (new_ids) allocator_free(&alloc, new_ids, (u64)fresh->node_count * sizeof(u32));
+    if (matched) allocator_free(&alloc, matched, fresh->node_count);
+
+    // Re-apply preserved unwired draft nodes and draft links.
+    if (draft_text && draft_len > 0) {
+        (void)sidecar_apply_internal(fresh, draft_text, draft_len, false, true);
+    }
+    if (draft_text) allocator_free(&alloc, draft_text, draft_cap);
+
+    if (auto_layout) {
+        yscript_graph_auto_layout(fresh, false);
+    }
 
     // Swap contents in place.
     graph_destroy_contents(graph);
@@ -1989,16 +2645,31 @@ b8 yscript_graph_sync_from_source(YSCRIPT_GRAPH* graph, const char* source, u64 
     return true;
 }
 
+b8 yscript_graph_sync_from_source(YSCRIPT_GRAPH* graph, const char* source, u64 length) {
+    return yscript_graph_sync_from_source_ex(graph, source, length, true);
+}
+
 // ---- Graph mutation APIs ----
 
 u32 yscript_graph_node_add(YSCRIPT_GRAPH* graph, E_YSGRAPH_NODE_KIND kind, const char* name, Vector2 pos) {
     if (!graph) return YSGRAPH_NONE;
+    const char* nm = (name && name[0]) ? name : "";
+    if (kind == YSGRAPH_NODE_EVENT && yscript_graph_is_lifecycle_event(nm)) {
+        i32 existing = find_event_node(graph, nm);
+        if (existing >= 0) {
+            YSGRAPH_NODE* en = &graph->nodes[existing];
+            en->is_ghost = false;
+            en->is_lifecycle = true;
+            en->pos = pos;
+            en->has_explicit_layout = true;
+            return en->id;
+        }
+    }
     YSGRAPH_NODE* n = graph_push_node(graph, kind);
     if (!n) return YSGRAPH_NONE;
     n->pos = pos;
     n->has_explicit_layout = true;
     const ALLOCATOR* alloc = &graph->allocator;
-    const char* nm = (name && name[0]) ? name : "";
 
     switch (kind) {
         case YSGRAPH_NODE_EVENT: {
@@ -2182,6 +2853,19 @@ b8 yscript_graph_node_delete(YSCRIPT_GRAPH* graph, u32 node_id) {
     i32 idx = yscript_graph_node_find(graph, node_id);
     if (idx < 0) return false;
 
+    // Built-in lifecycle hooks stay on the canvas as ghost stubs instead of being deleted.
+    if (graph->nodes[idx].is_lifecycle) {
+        u32 w = 0;
+        for (u32 i = 0; i < graph->link_count; ++i) {
+            if (graph->links[i].from_node == node_id) continue;
+            graph->links[w++] = graph->links[i];
+        }
+        graph->link_count = w;
+        graph->nodes[idx].is_ghost = true;
+        graph->nodes[idx].has_explicit_layout = false;
+        return true;
+    }
+
     // Remove incident links.
     u32 w = 0;
     for (u32 i = 0; i < graph->link_count; ++i) {
@@ -2292,6 +2976,8 @@ b8 yscript_graph_link_connect(YSCRIPT_GRAPH* graph, u32 from_node, u32 from_pin,
     } else {
         (void)yscript_graph_link_disconnect_input(graph, to_node, to_pin);
     }
+    YSGRAPH_NODE* src_mut = node_get_mut(graph, from_node);
+    if (src_mut && src_mut->is_ghost) src_mut->is_ghost = false;
     return graph_push_link_raw(graph, from_node, from_pin, to_node, to_pin, is_flow);
 }
 
@@ -2357,6 +3043,22 @@ b8 yscript_graph_var_rename(YSCRIPT_GRAPH* graph, u32 var_index, const char* new
             else snprintf(n->title, sizeof(n->title), "Set %s %s", new_name, ys_op_str(n->op));
         }
     }
+    return true;
+}
+
+b8 yscript_graph_var_update(YSCRIPT_GRAPH* graph, u32 var_index, const char* name, const char* type_name, const char* init_expr, b8 is_const) {
+    if (!graph || var_index >= graph->var_count) return false;
+    YSGRAPH_VAR* v = &graph->vars[var_index];
+    if (name && name[0] && strcmp(v->name, name) != 0) {
+        (void)yscript_graph_var_rename(graph, var_index, name);
+    }
+    if (type_name) {
+        snprintf(v->type_name, sizeof(v->type_name), "%s", type_name);
+    }
+    v->is_const = is_const;
+    ys_strfree(&graph->allocator, &v->init_expr);
+    v->has_init = (init_expr && init_expr[0]);
+    if (v->has_init) v->init_expr = ys_strdup(&graph->allocator, init_expr);
     return true;
 }
 

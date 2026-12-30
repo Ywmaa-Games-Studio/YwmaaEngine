@@ -1526,11 +1526,32 @@ static void pose_graph_frame_all(PANEL_ANIM_GRAPH_STATE* state) {
     ui_graph_show(&state->pose_graph_ui, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
 }
 
+static b8 ag_str_contains_ci(const char* hay, const char* needle) {
+    if (!needle || !needle[0]) return true;
+    if (!hay) return false;
+    const u64 nlen = strlen(needle);
+    const u64 hlen = strlen(hay);
+    if (nlen > hlen) return false;
+    for (u64 i = 0; i + nlen <= hlen; ++i) {
+        b8 match = true;
+        for (u64 j = 0; j < nlen; ++j) {
+            char a = hay[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) { match = false; break; }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
 static void request_add_menu(PANEL_ANIM_GRAPH_STATE* state, Vector2 screen_pos, b8 at_pointer, Vector2 world_pos) {
     state->add_menu_requested = true;
     state->add_menu_pos = screen_pos;
     state->add_at_pointer = at_pointer;
     state->add_world_pos = world_pos;
+    state->add_filter[0] = '\0';
     engine_request_redraw();
 }
 
@@ -1913,35 +1934,54 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
 //START Toolbar & Add Menu
 static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
     if (!ui_menu_begin("##ag_add_menu", state->add_menu_pos)) return;
+    const UI_ID filter_id = ui_id_from_label("##ag_add_filter");
+    const b8 is_new = !ui_box_from_id(filter_id);
+    const u32 typed = ui_text_input("##ag_add_filter", state->add_filter, sizeof(state->add_filter));
+    if (is_new) ui_focus_move(filter_id);
+    ui_accessible_name("Search nodes");
+    b8 takes_first = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED);
+    b8 any_shown = false;
+
     if (state->in_sm_view && state->active_sm_node < state->doc->node_count) {
-        if (ui_menu_item("New State")) {
-            ANIM_DOC_NODE* sm = &state->doc->nodes[state->active_sm_node];
-            char* snap = snapshot_doc(state);
-            Vector2 pos = state->add_world_pos;
-            if (!state->add_at_pointer) {
-                pos = (Vector2){{{120.0f + (f32)(sm->sm.state_count * 28U), 120.0f + (f32)((sm->sm.state_count % 4U) * 32U)}}};
-                if (state->sm_graph_ui.viewport_rect.w > 0.0f) {
-                    const f32 z = state->sm_graph_ui.zoom > 0.0f ? state->sm_graph_ui.zoom : 1.0f;
-                    pos = (Vector2){{{(state->sm_graph_ui.viewport_rect.w * 0.5f - state->sm_graph_ui.pan.x) / z - GRAPH_STATE_WIDTH * 0.5f,
-                                      (state->sm_graph_ui.viewport_rect.h * 0.5f - state->sm_graph_ui.pan.y) / z - 40.0f}}};
+        if (ag_str_contains_ci("New State", state->add_filter)) {
+            any_shown = true;
+            if (ui_menu_item("New State") || takes_first) {
+                ANIM_DOC_NODE* sm = &state->doc->nodes[state->active_sm_node];
+                char* snap = snapshot_doc(state);
+                Vector2 pos = state->add_world_pos;
+                if (!state->add_at_pointer) {
+                    pos = (Vector2){{{120.0f + (f32)(sm->sm.state_count * 28U), 120.0f + (f32)((sm->sm.state_count % 4U) * 32U)}}};
+                    if (state->sm_graph_ui.viewport_rect.w > 0.0f) {
+                        const f32 z = state->sm_graph_ui.zoom > 0.0f ? state->sm_graph_ui.zoom : 1.0f;
+                        pos = (Vector2){{{(state->sm_graph_ui.viewport_rect.w * 0.5f - state->sm_graph_ui.pan.x) / z - GRAPH_STATE_WIDTH * 0.5f,
+                                          (state->sm_graph_ui.viewport_rect.h * 0.5f - state->sm_graph_ui.pan.y) / z - 40.0f}}};
+                    }
                 }
+                const i32 si = anim_graph_doc_sm_state_add(sm, "state", pos);
+                if (si >= 0) {
+                    for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
+                    state->selected_state = si;
+                    state->selected_transition = -1;
+                    commit_doc_change(state, snap, "Add state", 0);
+                    sync_bufs_mark_dirty(state);
+                }
+                if (snap) yfree(snap);
+                state->add_filter[0] = '\0';
+                if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
+                ui_popup_close();
+                ui_menu_end();
+                return;
             }
-            const i32 si = anim_graph_doc_sm_state_add(sm, "state", pos);
-            if (si >= 0) {
-                for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
-                state->selected_state = si;
-                state->selected_transition = -1;
-                commit_doc_change(state, snap, "Add state", 0);
-                sync_bufs_mark_dirty(state);
-            }
-            if (snap) yfree(snap);
         }
     } else {
         static const E_YANIM_NODE_TYPE types[7] = {
             YANIM_NODE_CLIP, YANIM_NODE_BLEND_1D, YANIM_NODE_BLEND_2D,
             YANIM_NODE_STATE_MACHINE, YANIM_NODE_LAYERED, YANIM_NODE_ADDITIVE, YANIM_NODE_SLOT};
         for (u32 i = 0; i < 7; ++i) {
-            if (ui_menu_item(anim_graph_doc_node_type_label(types[i]))) {
+            const char* lbl = anim_graph_doc_node_type_label(types[i]);
+            if (!ag_str_contains_ci(lbl, state->add_filter)) continue;
+            any_shown = true;
+            if (ui_menu_item(lbl) || takes_first) {
                 char* snap = snapshot_doc(state);
                 Vector2 pos = state->add_world_pos;
                 if (!state->add_at_pointer) {
@@ -1961,8 +2001,16 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state) {
                     sync_bufs_mark_dirty(state);
                 }
                 if (snap) yfree(snap);
+                state->add_filter[0] = '\0';
+                if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
+                ui_popup_close();
+                ui_menu_end();
+                return;
             }
         }
+    }
+    if (!any_shown) {
+        ui_menu_item_ex("(No matching nodes)", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
     }
     ui_menu_end();
 }

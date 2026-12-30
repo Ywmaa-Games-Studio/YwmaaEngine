@@ -136,6 +136,19 @@ static void companion_add(const char* path, void* user) {
 }
 
 // A darray of what goes along with a file, without its .import file.
+static b8 script_graph_sidecar_path(const char* path, char out[VFS_PATH_MAX]) {
+    const char* ext = ".yscript";
+    const u64 len = strlen(path);
+    const u64 elen = 8;
+    if (len < elen) return false;
+    for (u64 i = 0; i < elen; ++i) {
+        char c = path[len - elen + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != ext[i]) return false;
+    }
+    return snprintf(out, VFS_PATH_MAX, "%s.graph", path) < VFS_PATH_MAX;
+}
+
 static const char** companions_find(ASSET_REGISTRY* registry, LINEAR_ALLOCATOR* arena, const char* path) {
     COMPANIONS companions = {.registry = registry, .arena = arena, .model = path, .paths = darray_create(const char*)};
     const ASSET_FILE_TYPE* type = asset_file_type(path);
@@ -241,6 +254,7 @@ static void mover_create(MOVER* mover, ASSET_REGISTRY* registry, const ASSET_MOV
         const ASSET_FILE_TYPE* type = is_folder(move->from) ? 0 : asset_file_type(move->from);
         char from[VFS_PATH_MAX], to[VFS_PATH_MAX];
         if (type && type->importer && asset_import_path(move->from, from) && asset_import_path(move->to, to) && filesystem_exists(from)) move_add(mover, from, to);
+        if (script_graph_sidecar_path(move->from, from) && script_graph_sidecar_path(move->to, to) && filesystem_exists(from)) move_add(mover, from, to);
         // The model names them, so they keep their names.
         if (!type || same_folder(move->from, move->to)) continue;
         const char** companions = companions_find(registry, &mover->arena, move->from);
@@ -603,6 +617,10 @@ b8 asset_files_remove(ASSET_REGISTRY* registry, const char* const* paths, u32 co
         darray_push(all, paths[i]);
         const ASSET_FILE_TYPE* type = is_folder(paths[i]) ? 0 : asset_file_type(paths[i]);
         char import_path[VFS_PATH_MAX];
+        if (script_graph_sidecar_path(paths[i], import_path) && filesystem_exists(import_path)) {
+            const char* kept = text_keep(&arena, import_path);
+            darray_push(all, kept);
+        }
         if (!type || !type->importer || !asset_import_path(paths[i], import_path)) continue;
         if (filesystem_exists(import_path)) {
             const char* kept = text_keep(&arena, import_path);

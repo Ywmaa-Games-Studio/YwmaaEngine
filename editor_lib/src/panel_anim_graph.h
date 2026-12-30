@@ -64,6 +64,7 @@ typedef struct PANEL_ANIM_GRAPH_STATE {
     char param_name_bufs[ANIM_DOC_MAX_PARAMS][ANIM_DOC_NAME_MAX];
     b8 param_bufs_dirty;
     char new_marker_buf[ANIM_DOC_NAME_MAX];
+    char add_filter[64];
 } PANEL_ANIM_GRAPH_STATE;
 
 void panel_anim_graph_init(PANEL_ANIM_GRAPH_STATE* state);

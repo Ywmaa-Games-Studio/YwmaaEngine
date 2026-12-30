@@ -36,7 +36,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help", "Export", "Animation Graph", "Script Graph"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport", "Assets", "Help", "Export", "Animation Graph", "Script Graph", "Script Code"};
 
 //START Scene lifecycle & undo
 // At once, not when they are built: what is folded can be asked for before that.
@@ -181,7 +181,7 @@ static void layout_load(EDITOR* editor) {
     // Panes that this editor has got since the layout was saved. Afterwards they stay closed if somebody closes them.
     const b8 has_new = pane_count < EDITOR_PANE_COUNT;
     for (u32 pane = pane_count; pane < EDITOR_PANE_COUNT; ++pane) {
-        if (pane == EDITOR_PANE_EXPORT || pane == EDITOR_PANE_ANIM_GRAPH || pane == EDITOR_PANE_SCRIPT_GRAPH) continue;  // opened on demand or from View menu
+        if (pane == EDITOR_PANE_EXPORT || pane == EDITOR_PANE_ANIM_GRAPH || pane == EDITOR_PANE_SCRIPT_GRAPH || pane == EDITOR_PANE_SCRIPT_CODE) continue;  // opened on demand or from View menu
         const u32 console = ui_dock_find(&editor->dock, EDITOR_PANE_CONSOLE);
         if (ui_dock_find(&editor->dock, pane) != UI_DOCK_NONE) continue;
         // Long texts need room. It stays behind the pane that is there.
@@ -680,6 +680,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_EXPORT) panel_export_build(editor);
     else if (pane == EDITOR_PANE_ANIM_GRAPH) panel_anim_graph_build(editor);
     else if (pane == EDITOR_PANE_SCRIPT_GRAPH) panel_script_graph_build(editor);
+    else if (pane == EDITOR_PANE_SCRIPT_CODE) panel_script_code_build(editor);
 }
 
 static void look_menus_build(EDITOR* editor) {
@@ -777,7 +778,7 @@ static void menus_build(EDITOR* editor) {
 #ifdef YASSETS_COOKED_ONLY
             if (i == EDITOR_PANE_EXPORT) continue;
 #endif
-            if (i == EDITOR_PANE_SCRIPT_GRAPH && !yscript_graph_is_available()) continue;
+            if ((i == EDITOR_PANE_SCRIPT_GRAPH || i == EDITOR_PANE_SCRIPT_CODE) && !yscript_graph_is_available()) continue;
             const b8 is_shown = ui_dock_find(&editor->dock, i) != UI_DOCK_NONE;
             if (!ui_menu_item_ex(pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
             if (is_shown) ui_dock_close(&editor->dock, i);
@@ -979,8 +980,8 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_O) editor_dialog_open(editor, has_scene && !shift ? EDITOR_DIALOG_SCENE_OPEN : EDITOR_DIALOG_PROJECT_OPEN);
         if (editor->shortcut == KEY_N && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
         if (editor->shortcut == KEY_S && has_scene) {
-            if (panel_anim_graph_wants_shortcuts(editor) && !is_typing && !shift) panel_anim_graph_save(editor);
-            else if (panel_script_graph_wants_shortcuts(editor) && !is_typing && !shift) panel_script_graph_save(editor);
+            if (panel_script_graph_wants_save(editor) && !shift) panel_script_graph_save(editor);
+            else if (panel_anim_graph_wants_shortcuts(editor) && !is_typing && !shift) panel_anim_graph_save(editor);
             else editor_request(editor, shift ? EDITOR_REQUEST_SAVE_AS : EDITOR_REQUEST_SAVE, 0);
         }
         if (editor->shortcut == KEY_W && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_CLOSE, 0);

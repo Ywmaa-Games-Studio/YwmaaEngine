@@ -121,6 +121,8 @@ typedef struct YSGRAPH_NODE {
     b8 has_explicit_layout;
     b8 collapsed;
     b8 selected;
+    b8 is_lifecycle;  // True for the 5 built-in engine lifecycle event hooks.
+    b8 is_ghost;      // True for unused lifecycle stubs omitted from `.yscript` until wired.
     u32 source_line;
     f32 exec_highlight;
 
@@ -202,12 +204,25 @@ typedef struct YSCRIPT_GRAPH {
 YAPI YSCRIPT_GRAPH* yscript_graph_from_source(const char* source, u64 length, const ALLOCATOR* alloc);
 /** @brief Frees a YSCRIPT_GRAPH and all owned strings/arrays. */
 YAPI void yscript_graph_destroy(YSCRIPT_GRAPH* graph);
-/** @brief Emits canonical formatted `.yscript` source (including `# @layout` only where explicit or collapsed). */
+/** @brief Emits canonical formatted `.yscript` source (pure code, no `# @layout` comments; ghost lifecycle stubs omitted). */
 YAPI char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc, u64* out_length);
-/** @brief Rebuilds/diffs `graph` live from updated `.yscript` text, preserving UI state for matched nodes and auto-laying out new statements. */
+/** @brief Rebuilds/diffs `graph` live from updated `.yscript` text, preserving stable node IDs, drafts, and UI state. */
 YAPI b8 yscript_graph_sync_from_source(YSCRIPT_GRAPH* graph, const char* source, u64 length);
+/** @brief Like `yscript_graph_sync_from_source`, with explicit control over auto-layout on live updates. */
+YAPI b8 yscript_graph_sync_from_source_ex(YSCRIPT_GRAPH* graph, const char* source, u64 length, b8 auto_layout);
 /** @brief Deterministic left-to-right topological layout. When `force_all` is false, only un-positioned nodes are placed. */
 YAPI void yscript_graph_auto_layout(YSCRIPT_GRAPH* graph, b8 force_all);
+/** @brief Returns true if `name` is one of the 5 built-in engine lifecycle hooks. */
+YAPI b8 yscript_graph_is_lifecycle_event(const char* name);
+
+/** @brief Computes the sidecar path (`foo.yscript` -> `foo.yscript.graph`). Returns false if not a `.yscript` path or buffer too small. */
+YAPI b8 yscript_graph_sidecar_path(const char* script_path, char* out_path, u32 out_cap);
+/** @brief Returns true when any node/var has explicit layout/collapsed state or any non-ghost unwired draft node exists. */
+YAPI b8 yscript_graph_has_sidecar_data(const YSCRIPT_GRAPH* graph);
+/** @brief Serializes layout metadata, collapsed flags, unwired draft nodes, and draft links into `.yscript.graph` text. */
+YAPI char* yscript_graph_sidecar_to_text(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc, u64* out_length);
+/** @brief Applies `.yscript.graph` sidecar text (layout, collapsed flags, unwired draft nodes, and draft links) onto `graph`. */
+YAPI b8 yscript_graph_sidecar_apply_text(YSCRIPT_GRAPH* graph, const char* text, u64 length);
 
 /** @brief Returns the index into `graph->nodes` for `node_id`, or -1 if missing. */
 YAPI i32 yscript_graph_node_find(const YSCRIPT_GRAPH* graph, u32 node_id);
@@ -237,6 +252,8 @@ YAPI i32 yscript_graph_var_add(YSCRIPT_GRAPH* graph, const char* name, const cha
 YAPI b8 yscript_graph_var_delete(YSCRIPT_GRAPH* graph, u32 var_index);
 /** @brief Renames a top-level variable (updating matching Get/Set var nodes in the graph). */
 YAPI b8 yscript_graph_var_rename(YSCRIPT_GRAPH* graph, u32 var_index, const char* new_name);
+/** @brief Updates a top-level variable's name, type, initializer, and const flag (updating matching Get/Set var nodes if renamed). */
+YAPI b8 yscript_graph_var_update(YSCRIPT_GRAPH* graph, u32 var_index, const char* name, const char* type_name, const char* init_expr, b8 is_const);
 
 /** @brief Highlights all nodes matching any executed source line in `lines`. */
 YAPI void yscript_graph_mark_active_lines(YSCRIPT_GRAPH* graph, const u32* lines, u32 line_count, f32 duration);

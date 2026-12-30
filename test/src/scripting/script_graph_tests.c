@@ -108,72 +108,134 @@ static u8 test_script_graph_lossless_roundtrip(void) {
     return true;
 }
 
-// ---- Test 2: Compact `# @layout` metadata & live sync auto-layout ----
+// ---- Test 2: Pure `.yscript`, `.yscript.graph` sidecar, ghost lifecycle hooks & live sync ----
 
 static u8 test_script_graph_layout_and_sync(void) {
     YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
 
     const char* src =
-        "# @layout x=10 y=20\n"
         "var speed: float = 5.0;\n"
         "\n"
-        "# @layout x=100 y=120\n"
         "func on_update(dt: float) {\n"
-        "    # @layout x=350 y=120 d0=50,240\n"
         "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
         "}\n";
 
     YSCRIPT_GRAPH* g = yscript_graph_from_source(src, (u64)strlen(src), 0);
     expect_to_be_true(g != 0);
 
+    // All 5 canonical lifecycle hooks exist by default (on_update active, others ghost stubs).
+    u32 lc_total = 0, lc_ghost = 0, ev_id = YSGRAPH_NONE;
+    for (u32 i = 0; i < g->node_count; ++i) {
+        const YSGRAPH_NODE* n = &g->nodes[i];
+        if (n->kind == YSGRAPH_NODE_EVENT && n->is_lifecycle) {
+            ++lc_total;
+            if (n->is_ghost) ++lc_ghost;
+            if (strcmp(n->name, "on_update") == 0) {
+                ev_id = n->id;
+                expect_to_be_false(n->is_ghost);
+            }
+        }
+    }
+    expect_should_be(5LL, (long long)lc_total);
+    expect_should_be(4LL, (long long)lc_ghost);
+    expect_to_be_true(ev_id != YSGRAPH_NONE);
+
+    // Re-adding an existing lifecycle hook reuses it instead of duplicating.
+    const u32 reused = yscript_graph_node_add(g, YSGRAPH_NODE_EVENT, "on_create", (Vector2){{{55.0f, 66.0f}}});
+    expect_to_be_true(reused != YSGRAPH_NONE);
+    u32 create_count = 0;
+    for (u32 i = 0; i < g->node_count; ++i) {
+        if (g->nodes[i].kind == YSGRAPH_NODE_EVENT && strcmp(g->nodes[i].name, "on_create") == 0) {
+            ++create_count;
+            expect_to_be_false(g->nodes[i].is_ghost);
+        }
+    }
+    expect_should_be(1LL, (long long)create_count);
+    // Deleting a lifecycle hook resets it to ghost instead of removing it.
+    expect_to_be_true(yscript_graph_node_delete(g, reused));
+    i32 cidx = yscript_graph_node_find(g, reused);
+    expect_to_be_true(cidx >= 0 && g->nodes[cidx].is_ghost);
+
+    // Emitted `.yscript` must be pure code with NO `# @layout` or `# @node` comments and no ghost stubs.
     u64 out_len = 0;
     char* out = yscript_graph_to_source(g, 0, &out_len);
     expect_to_be_true(out != 0);
-    expect_to_be_true(strstr(out, "# @layout x=10 y=20\n") != 0);
-    expect_to_be_true(strstr(out, "# @layout x=100 y=120\n") != 0);
-    expect_to_be_true(strstr(out, "# @layout x=350 y=120 d0=50,240\n") != 0);
+    expect_to_be_true(strstr(out, "# @layout") == 0);
+    expect_to_be_true(strstr(out, "# @node") == 0);
+    expect_to_be_true(strstr(out, "func on_destroy") == 0);
+    expect_to_be_true(strstr(out, "func on_update") != 0);
     yfree(out);
 
-    // Move on_update node and verify emitted `# @layout` updates deterministically.
-    u32 ev_id = YSGRAPH_NONE;
-    for (u32 i = 0; i < g->node_count; ++i) {
-        if (g->nodes[i].kind == YSGRAPH_NODE_EVENT && strcmp(g->nodes[i].name, "on_update") == 0) {
-            ev_id = g->nodes[i].id;
-            break;
+    // Move on_update, collapse it, and add two linked unwired draft nodes.
+    expect_to_be_true(yscript_graph_node_move(g, ev_id, (Vector2){{{222.0f, 333.0f}}}));
+    g->nodes[yscript_graph_node_find(g, ev_id)].collapsed = true;
+    const u32 draft_math = yscript_graph_node_add(g, YSGRAPH_NODE_MATH, "+", (Vector2){{{500.0f, 200.0f}}});
+    const u32 draft_call = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_log", (Vector2){{{760.0f, 200.0f}}});
+    expect_to_be_true(yscript_graph_pin_set_default(g, draft_math, 0, "42.0"));
+    expect_to_be_true(yscript_graph_link_connect(g, draft_math, 0, draft_call, 2U, 0, 0));
+    expect_to_be_true(yscript_graph_has_sidecar_data(g));
+
+    // Sidecar path & round-trip serialization.
+    char sc_path[128];
+    expect_to_be_true(yscript_graph_sidecar_path("res://scripts/demo.yscript", sc_path, sizeof(sc_path)));
+    expect_to_be_true(strcmp(sc_path, "res://scripts/demo.yscript.graph") == 0);
+    u64 sc_len = 0;
+    char* sc_text = yscript_graph_sidecar_to_text(g, 0, &sc_len);
+    expect_to_be_true(sc_text != 0 && sc_len > 0);
+    expect_to_be_true(strstr(sc_text, "ev:on_update = x=222 y=333 collapsed=1") != 0);
+    expect_to_be_true(strstr(sc_text, "[draft_nodes]") != 0);
+    expect_to_be_true(strstr(sc_text, "[draft_links]") != 0);
+
+    // Load into a fresh graph and verify layout, collapsed, draft nodes, and draft links restore cleanly.
+    YSCRIPT_GRAPH* g2 = yscript_graph_from_source(src, (u64)strlen(src), 0);
+    expect_to_be_true(yscript_graph_sidecar_apply_text(g2, sc_text, sc_len));
+    b8 g2_ev_ok = false, g2_draft_math = false, g2_draft_link = false;
+    for (u32 i = 0; i < g2->node_count; ++i) {
+        const YSGRAPH_NODE* n = &g2->nodes[i];
+        if (n->kind == YSGRAPH_NODE_EVENT && strcmp(n->name, "on_update") == 0) {
+            expect_float_to_be(222.0f, n->pos.x);
+            expect_float_to_be(333.0f, n->pos.y);
+            expect_to_be_true(n->collapsed);
+            g2_ev_ok = true;
+        }
+        if (n->kind == YSGRAPH_NODE_MATH && n->inputs[0].default_expr && strcmp(n->inputs[0].default_expr, "42.0") == 0) {
+            expect_float_to_be(500.0f, n->pos.x);
+            g2_draft_math = true;
         }
     }
-    expect_to_be_true(ev_id != YSGRAPH_NONE);
-    expect_to_be_true(yscript_graph_node_move(g, ev_id, (Vector2){{{222.0f, 333.0f}}}));
-    out = yscript_graph_to_source(g, 0, &out_len);
-    expect_to_be_true(out != 0 && strstr(out, "# @layout x=222 y=333\n") != 0);
+    for (u32 i = 0; i < g2->link_count; ++i) {
+        if (!g2->links[i].is_flow && g2->links[i].to_pin == 2U) g2_draft_link = true;
+    }
+    expect_to_be_true(g2_ev_ok && g2_draft_math && g2_draft_link);
+    yfree(sc_text);
+    yscript_graph_destroy(g2);
 
-    // Syncing a hand-written new statement preserves the moved node's position and auto-layouts the new node.
+    // Live sync preserves stable node IDs, unwired draft nodes, and existing positions when auto_layout=false.
     const char* edited =
-        "# @layout x=10 y=20\n"
         "var speed: float = 5.0;\n"
         "\n"
-        "# @layout x=222 y=333\n"
         "func on_update(dt: float) {\n"
-        "    # @layout x=350 y=120 d0=50,240\n"
         "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
         "    yhost_log(1, \"added\");\n"
         "}\n";
-    expect_to_be_true(yscript_graph_sync_from_source(g, edited, (u64)strlen(edited)));
-    b8 found_ev = false, found_log = false;
+    expect_to_be_true(yscript_graph_sync_from_source_ex(g, edited, (u64)strlen(edited), false));
+    i32 ev_idx_after = yscript_graph_node_find(g, ev_id);
+    expect_to_be_true(ev_idx_after >= 0 && strcmp(g->nodes[ev_idx_after].name, "on_update") == 0);
+    expect_float_to_be(222.0f, g->nodes[ev_idx_after].pos.x);
+    expect_float_to_be(333.0f, g->nodes[ev_idx_after].pos.y);
+
+    b8 draft_kept = false, log_added = false;
     for (u32 i = 0; i < g->node_count; ++i) {
-        if (g->nodes[i].kind == YSGRAPH_NODE_EVENT && strcmp(g->nodes[i].name, "on_update") == 0) {
-            expect_float_to_be(222.0f, g->nodes[i].pos.x);
-            expect_float_to_be(333.0f, g->nodes[i].pos.y);
-            found_ev = true;
-        } else if (g->nodes[i].kind == YSGRAPH_NODE_CALL && strcmp(g->nodes[i].name, "yhost_log") == 0) {
-            expect_to_be_false(g->nodes[i].has_explicit_layout);
-            expect_to_be_true(g->nodes[i].pos.x > 0.0f && g->nodes[i].pos.y > 0.0f);
-            found_log = true;
+        if (g->nodes[i].kind == YSGRAPH_NODE_MATH && g->nodes[i].inputs[0].default_expr && strcmp(g->nodes[i].inputs[0].default_expr, "42.0") == 0) {
+            draft_kept = true;
+        }
+        if (g->nodes[i].kind == YSGRAPH_NODE_CALL && strcmp(g->nodes[i].name, "yhost_log") == 0 &&
+            g->nodes[i].inputs[2].default_expr && strcmp(g->nodes[i].inputs[2].default_expr, "\"added\"") == 0) {
+            log_added = true;
         }
     }
-    expect_to_be_true(found_ev && found_log);
+    expect_to_be_true(draft_kept && log_added);
 
-    yfree(out);
     yscript_graph_destroy(g);
     expect_to_be_true(ymemory_checkpoint_end(&cp, "test_script_graph_layout_and_sync"));
     return true;

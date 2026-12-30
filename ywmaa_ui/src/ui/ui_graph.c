@@ -71,6 +71,8 @@ void ui_graph_init(UI_GRAPH_STATE* state) {
     state->zoom = 1.0f;
 }
 
+static b8 pointer_is_over(const UI_CONTEXT* context, const UI_BOX* graph);
+
 UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 height) {
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_CLIP | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_ZOOM);
@@ -95,11 +97,20 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             if (state->prev_pointer_down) state->linking = false;
             state->prev_pointer_down = false;
         }
-        // Previous frame ended a drag release without hitting a target socket: disconnect or cancel.
+        // Previous frame ended a drag release without hitting a target socket: disconnect or drop on empty canvas.
         if (state->linking && state->link_just_released && state->link_pointer_moved && !state->link_handled_this_frame) {
             if (state->link_from_was_linked && !state->link_from_is_output) {
                 state->link_event = (UI_GRAPH_LINK){0, 0, state->link_from_node, state->link_from_socket, true};
                 state->has_link_event = true;
+            } else {
+                state->link_drop = (UI_GRAPH_LINK_DROP){
+                    .from_node = state->link_from_node,
+                    .from_socket = state->link_from_socket,
+                    .from_is_output = state->link_from_is_output,
+                    .drop_world_pos = ui_graph_pointer_world(state),
+                    .drop_screen_pos = context->pointer.position,
+                };
+                state->has_link_drop = true;
             }
             state->linking = false;
         }
@@ -134,24 +145,37 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             state->linking = false;
         }
 
-        // Pan via dragging graph background (skip while dragging a node or linking a wire).
+        // Pan via middle-mouse drag anywhere over graph (Blender-style) or dragging graph background.
+        const b8 mid_down = context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_MIDDLE) != 0;
         if (!state->dragging_node && !state->linking && !state->is_moving) {
             f32 dx = 0.0f, dy = 0.0f;
-            if (ui_box_external_drag(box, &dx, &dy)) {
-                state->pan.x += dx;
-                state->pan.y += dy;
-            } else if (sig.press_started) {
-                state->panning = true;
+            if (mid_down && !state->mid_panning && pointer_is_over(context, box)) {
+                state->mid_panning = true;
+                state->panning = false;
                 state->pan_last = context->pointer.position;
-            } else if (sig.pressed && state->panning) {
+            } else if (mid_down && state->mid_panning) {
                 state->pan.x += context->pointer.position.x - state->pan_last.x;
                 state->pan.y += context->pointer.position.y - state->pan_last.y;
                 state->pan_last = context->pointer.position;
-            } else if (!sig.pressed) {
-                state->panning = false;
+            } else {
+                state->mid_panning = false;
+                if (ui_box_external_drag(box, &dx, &dy)) {
+                    state->pan.x += dx;
+                    state->pan.y += dy;
+                } else if (sig.press_started) {
+                    state->panning = true;
+                    state->pan_last = context->pointer.position;
+                } else if (sig.pressed && state->panning) {
+                    state->pan.x += context->pointer.position.x - state->pan_last.x;
+                    state->pan.y += context->pointer.position.y - state->pan_last.y;
+                    state->pan_last = context->pointer.position;
+                } else if (!sig.pressed) {
+                    state->panning = false;
+                }
             }
-        } else if (!context->pointer_down) {
-            state->panning = false;
+        } else {
+            if (!mid_down) state->mid_panning = false;
+            if (!context->pointer_down) state->panning = false;
         }
 
         UI_ZOOM zoom;
@@ -615,7 +639,8 @@ void ui_graph_node_end(void) {
     ui_pop_id();
 }
 
-b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos) {
+static b8 socket_row_begin_internal(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos, b8 leave_open, b8* out_interacted) {
+    if (out_interacted) *out_interacted = false;
     if (!state) return false;
     u32 row_idx = state->current_node_row_idx++;
     f32 z = state->zoom > 0.0f ? state->zoom : 1.0f;
@@ -636,50 +661,91 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
     const f32 row_px = is_touch ? ((graph_row_height() * z < UI_GRAPH_TOUCH_MIN) ? UI_GRAPH_TOUCH_MIN : graph_row_height() * z) : (UI_GRAPH_ROW_HEIGHT * z);
 
     ui_push_id_u64(((u64)socket_id << 1) | (is_output ? 1u : 0u));
-    UI_BOX* row = ui_box_begin("##gsock_row", is_touch ? (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE) : 0);
-    if (row) {
-        row->layout.axis = UI_AXIS_X;
-        row->layout.cross_align = UI_ALIGN_CENTER;
-        row->layout.gap = 6.0f * z;
-        row->size[UI_AXIS_X] = UI_GROW(1);
-        row->size[UI_AXIS_Y] = UI_FIXED(row_px);
-        if (is_touch) {
-            row->role = UI_ROLE_BUTTON;
-            row->aria_label = label ? label : is_output ? "Out" : "In";
-        }
-        UI_SIGNAL row_sig = is_touch ? ui_box_signal(row) : (UI_SIGNAL){0};
+    UI_BOX* row = ui_box_begin("##gsock_row", is_touch && !leave_open ? (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE) : 0);
+    if (!row) {
+        ui_pop_id();
+        return false;
+    }
+    row->layout.axis = UI_AXIS_X;
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    row->layout.gap = 6.0f * z;
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->size[UI_AXIS_Y] = UI_FIXED(row_px);
+    if (is_touch && !leave_open) {
+        row->role = UI_ROLE_BUTTON;
+        row->aria_label = label ? label : is_output ? "Out" : "In";
+    }
+    UI_SIGNAL row_sig = is_touch && !leave_open ? ui_box_signal(row) : (UI_SIGNAL){0};
 
-        if (is_output) {
-            UI_BOX* text = ui_box_make("##gslbl", 0);
-            if (text) {
-                text->role = UI_ROLE_TEXT;
-                text->size[UI_AXIS_X] = UI_GROW(1);
-                text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
-                ui_box_text_set(text, label ? label : "Out");
+    if (is_output) {
+        UI_BOX* text = ui_box_make("##gslbl", 0);
+        if (text) {
+            text->role = UI_ROLE_TEXT;
+            text->size[UI_AXIS_X] = leave_open ? UI_FIT() : UI_GROW(1);
+            text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
+            text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
+            ui_box_text_set(text, label ? label : "Out");
+        }
+    }
+
+    const b8 dot_clickable = !is_touch || leave_open;
+    UI_BOX* dot = ui_box_make("##gsdot", dot_clickable ? (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE) : 0);
+    if (dot) {
+        UI_SIGNAL sig = dot_clickable ? ui_box_signal(dot) : row_sig;
+        f32 sz = (is_touch ? 14.0f : UI_GRAPH_SOCKET_SIZE) * z;
+        if (dot_clickable) {
+            dot->role = UI_ROLE_BUTTON;
+            dot->aria_label = label ? label : is_output ? "Out" : "In";
+        }
+        dot->size[UI_AXIS_X] = UI_FIXED(sz);
+        dot->size[UI_AXIS_Y] = UI_FIXED(sz);
+        dot->style.corner_radius = sz * 0.5f;
+        dot->style.background = is_linked ? col : (Color){{{col.r * 0.55f, col.g * 0.55f, col.b * 0.55f, 1.0f}}};
+        dot->style.border_color = sig.hovered ? (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}} : (Color){{{0.08f, 0.08f, 0.09f, 1.0f}}};
+        dot->style.border_width = sig.hovered ? 2.0f : 1.0f;
+
+        // Start linking on press_started (RENDERED drag-to-connect).
+        if (sig.press_started && !state->linking && !state->ignores_press) {
+            state->linking = true;
+            state->link_from_node = node_id;
+            state->link_from_socket = socket_id;
+            state->link_from_is_output = is_output;
+            state->link_from_was_linked = is_linked;
+            state->link_from_world = anchor_world;
+            state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
+            state->link_color = col;
+            state->link_pointer_moved = false;
+            state->link_started_this_frame = true;
+            state->link_handled_this_frame = true;
+            interacted = true;
+        }
+        // Complete drag-to-connect when pointer is released over a compatible opposite socket.
+        else if (state->linking && !state->link_started_this_frame && state->link_just_released && sig.hovered) {
+            if (state->link_from_is_output != is_output && state->link_from_node != node_id) {
+                UI_GRAPH_LINK ev;
+                yzero_memory(&ev, sizeof(ev));
+                if (state->link_from_is_output) {
+                    ev.from_node = state->link_from_node;
+                    ev.from_socket = state->link_from_socket;
+                    ev.to_node = node_id;
+                    ev.to_socket = socket_id;
+                } else {
+                    ev.from_node = node_id;
+                    ev.from_socket = socket_id;
+                    ev.to_node = state->link_from_node;
+                    ev.to_socket = state->link_from_socket;
+                }
+                state->link_event = ev;
+                state->has_link_event = true;
+                state->linking = false;
+                state->link_handled_this_frame = true;
+                interacted = true;
             }
         }
-
-        UI_BOX* dot = ui_box_make("##gsdot", is_touch ? 0 : (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE));
-        if (dot) {
-            UI_SIGNAL sig = is_touch ? row_sig : ui_box_signal(dot);
-            f32 sz = (is_touch ? 14.0f : UI_GRAPH_SOCKET_SIZE) * z;
-            if (!is_touch) {
-                dot->role = UI_ROLE_BUTTON;
-                dot->aria_label = label ? label : is_output ? "Out" : "In";
-            }
-            dot->size[UI_AXIS_X] = UI_FIXED(sz);
-            dot->size[UI_AXIS_Y] = UI_FIXED(sz);
-            dot->style.corner_radius = sz * 0.5f;
-            dot->style.background = is_linked ? col : (Color){{{col.r * 0.55f, col.g * 0.55f, col.b * 0.55f, 1.0f}}};
-            dot->style.border_color = sig.hovered ? (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}} : (Color){{{0.08f, 0.08f, 0.09f, 1.0f}}};
-            dot->style.border_width = sig.hovered ? 2.0f : 1.0f;
-
-            b8 pointer_down = context ? context->pointer_down : false;
-            (void)pointer_down;
-
-            // Start linking on press_started (RENDERED drag-to-connect).
-            if (sig.press_started && !state->linking && !state->ignores_press) {
+        // Click-to-connect (works identically on HTML and RENDERED).
+        else if (sig.clicked) {
+            interacted = true;
+            if (!state->linking) {
                 state->linking = true;
                 state->link_from_node = node_id;
                 state->link_from_socket = socket_id;
@@ -691,94 +757,78 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 state->link_pointer_moved = false;
                 state->link_started_this_frame = true;
                 state->link_handled_this_frame = true;
-                interacted = true;
-            }
-            // Complete drag-to-connect when pointer is released over a compatible opposite socket.
-            else if (state->linking && !state->link_started_this_frame && state->link_just_released && sig.hovered) {
-                if (state->link_from_is_output != is_output && state->link_from_node != node_id) {
-                    UI_GRAPH_LINK ev;
-                    yzero_memory(&ev, sizeof(ev));
-                    if (state->link_from_is_output) {
-                        ev.from_node = state->link_from_node;
-                        ev.from_socket = state->link_from_socket;
-                        ev.to_node = node_id;
-                        ev.to_socket = socket_id;
-                    } else {
-                        ev.from_node = node_id;
-                        ev.from_socket = socket_id;
-                        ev.to_node = state->link_from_node;
-                        ev.to_socket = state->link_from_socket;
-                    }
-                    state->link_event = ev;
-                    state->has_link_event = true;
-                    state->linking = false;
-                    state->link_handled_this_frame = true;
-                    interacted = true;
-                }
-            }
-            // Click-to-connect (works identically on HTML and RENDERED).
-            else if (sig.clicked) {
-                interacted = true;
-                if (!state->linking) {
-                    state->linking = true;
-                    state->link_from_node = node_id;
-                    state->link_from_socket = socket_id;
-                    state->link_from_is_output = is_output;
-                    state->link_from_was_linked = is_linked;
-                    state->link_from_world = anchor_world;
-                    state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
-                    state->link_color = col;
-                    state->link_pointer_moved = false;
-                    state->link_started_this_frame = true;
-                    state->link_handled_this_frame = true;
-                } else if (state->link_from_node == node_id && state->link_from_socket == socket_id && state->link_from_is_output == is_output) {
-                    if (!state->link_started_this_frame) {
-                        state->linking = false;
-                        state->link_handled_this_frame = true;
-                    }
-                } else if (state->link_from_is_output != is_output && state->link_from_node != node_id) {
-                    UI_GRAPH_LINK ev;
-                    yzero_memory(&ev, sizeof(ev));
-                    if (state->link_from_is_output) {
-                        ev.from_node = state->link_from_node;
-                        ev.from_socket = state->link_from_socket;
-                        ev.to_node = node_id;
-                        ev.to_socket = socket_id;
-                    } else {
-                        ev.from_node = node_id;
-                        ev.from_socket = socket_id;
-                        ev.to_node = state->link_from_node;
-                        ev.to_socket = state->link_from_socket;
-                    }
-                    state->link_event = ev;
-                    state->has_link_event = true;
+            } else if (state->link_from_node == node_id && state->link_from_socket == socket_id && state->link_from_is_output == is_output) {
+                if (!state->link_started_this_frame) {
                     state->linking = false;
                     state->link_handled_this_frame = true;
                 }
+            } else if (state->link_from_is_output != is_output && state->link_from_node != node_id) {
+                UI_GRAPH_LINK ev;
+                yzero_memory(&ev, sizeof(ev));
+                if (state->link_from_is_output) {
+                    ev.from_node = state->link_from_node;
+                    ev.from_socket = state->link_from_socket;
+                    ev.to_node = node_id;
+                    ev.to_socket = socket_id;
+                } else {
+                    ev.from_node = node_id;
+                    ev.from_socket = socket_id;
+                    ev.to_node = state->link_from_node;
+                    ev.to_socket = state->link_from_socket;
+                }
+                state->link_event = ev;
+                state->has_link_event = true;
+                state->linking = false;
+                state->link_handled_this_frame = true;
             }
         }
-
-        if (!is_output) {
-            UI_BOX* text = ui_box_make("##gslbl", 0);
-            if (text) {
-                text->role = UI_ROLE_TEXT;
-                text->size[UI_AXIS_X] = UI_GROW(1);
-                text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
-                ui_box_text_set(text, label ? label : "In");
-            }
-        }
-
-        ui_box_end();  // row
     }
-    ui_pop_id();
+
+    if (!is_output) {
+        UI_BOX* text = ui_box_make("##gslbl", 0);
+        if (text) {
+            text->role = UI_ROLE_TEXT;
+            text->size[UI_AXIS_X] = leave_open ? UI_FIT() : UI_GROW(1);
+            text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
+            text->style.font_size = quantize_font_size(is_touch ? 14.0f * z : 11.0f * z);
+            ui_box_text_set(text, label ? label : "In");
+        }
+    }
+
+    if (out_interacted) *out_interacted = interacted;
+    if (!leave_open) {
+        ui_box_end();  // row
+        ui_pop_id();
+    }
+    return true;
+}
+
+b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos) {
+    b8 interacted = false;
+    (void)socket_row_begin_internal(state, node_id, socket_id, is_output, type, custom_color, label, is_linked, out_world_pos, false, &interacted);
     return interacted;
+}
+
+b8 ui_graph_socket_row_begin(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos) {
+    return socket_row_begin_internal(state, node_id, socket_id, is_output, type, custom_color, label, is_linked, out_world_pos, true, 0);
+}
+
+void ui_graph_socket_row_end(void) {
+    ui_box_end();  // row
+    ui_pop_id();
 }
 
 b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link) {
     if (!state || !state->has_link_event) return false;
     if (out_link) *out_link = state->link_event;
     state->has_link_event = false;
+    return true;
+}
+
+b8 ui_graph_link_drop_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK_DROP* out_drop) {
+    if (!state || !state->has_link_drop) return false;
+    if (out_drop) *out_drop = state->link_drop;
+    state->has_link_drop = false;
     return true;
 }
 

@@ -28,12 +28,23 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     YSCRIPT_GRAPH* graph;
     char* current_text;
     char* saved_text;
+    char* saved_sidecar;
     char* drag_before_text;
+    char* drag_before_sidecar;
     b8 is_dirty;
     b8 was_dragging;
+    b8 was_key_moving;
     b8 is_hovered;
+    b8 code_is_hovered;
+    b8 code_is_focused;
     b8 needs_frame_all;
-    b8 show_code_view;
+    b8 show_inspector;
+    b8 auto_layout_on_sync;
+
+    // External edit conflict state (when both editor and disk changed).
+    b8 external_conflict;
+    char* external_disk_text;
+    char* external_disk_sidecar;
 
     YUNDO* undo;
     u32 undo_type;
@@ -42,22 +53,52 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     u32 selected_node_id;
     i32 selected_var;
 
+    // Searchable Add / drag-from-socket menu state.
     Vector2 add_menu_pos;
     Vector2 add_world_pos;
     b8 add_menu_requested;
     b8 add_at_pointer;
+    char add_filter[64];
+    b8 has_pending_drop;
+    UI_GRAPH_LINK_DROP pending_drop;
+    E_YSGRAPH_SOCKET_TYPE pending_drop_type;
+    // Blueprint-style variable drag-from-sidebar drop menu.
+    i32 var_drop_index;
+    Vector2 var_drop_menu_pos;
+    Vector2 var_drop_world_pos;
+    b8 var_drop_requested;
     char status_msg[192];
 
-    // Live split Code View edit buffer synced bi-directionally with the graph.
+    // Live Script Code pane edit buffer synced bi-directionally with the graph.
     char* code_buf;
     u32 code_buf_cap;
     b8 code_buf_dirty;
 
-    // Inspector sync buffers for the currently selected node & new variable form.
+    // Inline node value / default edit buffer.
+    b8 inline_edit_active;
+    b8 inline_edit_dirty;
+    b8 inline_edit_seen;
+    u32 inline_edit_node_id;
+    u32 inline_edit_pin;  // YSGRAPH_NONE edits raw_code on Const/Expr/Code nodes.
+    char inline_edit_buf[128];
+
+    // Inspector sync buffers for the currently selected node, variable & new variable form.
     u32 synced_node_id;
     char node_name_buf[YSGRAPH_NAME_MAX];
     char node_code_buf[512];
     char pin_default_bufs[YSGRAPH_MAX_PINS][128];
+    b8 insp_name_active;
+    b8 insp_name_dirty;
+    b8 insp_pin_active[YSGRAPH_MAX_PINS];
+    b8 insp_pin_dirty[YSGRAPH_MAX_PINS];
+
+    i32 synced_var_idx;
+    char var_name_buf[YSGRAPH_NAME_MAX];
+    char var_init_buf[128];
+    i32 var_type_idx;
+    b8 var_is_const;
+    b8 var_edit_dirty;
+
     char new_var_name[YSGRAPH_NAME_MAX];
     char new_var_init[64];
     i32 new_var_type;
@@ -80,7 +121,10 @@ b8 panel_script_graph_undo(struct EDITOR* editor);
 b8 panel_script_graph_redo(struct EDITOR* editor);
 b8 panel_script_graph_is_unsaved(const struct EDITOR* editor);
 b8 panel_script_graph_wants_shortcuts(const struct EDITOR* editor);
+b8 panel_script_graph_wants_save(const struct EDITOR* editor);
 void panel_script_graph_file_changed(struct EDITOR* editor, u32 watch);
+b8 panel_script_graph_reload_from_disk(struct EDITOR* editor);
+void panel_script_graph_keep_editor(struct EDITOR* editor);
 
 /** @brief Applies updated `.yscript` text live to the open graph (with optional yundo step). */
 b8 panel_script_graph_apply_source(struct EDITOR* editor, const char* source, u64 length, b8 record_undo, const char* undo_label, u64 join_key);
@@ -92,6 +136,7 @@ b8 panel_script_graph_test_tick(struct EDITOR* editor, f32 dt);
 void panel_script_graph_code_unload(struct EDITOR* editor);
 void panel_script_graph_code_load(struct EDITOR* editor);
 void panel_script_graph_build(struct EDITOR* editor);
+void panel_script_code_build(struct EDITOR* editor);
 
 #else
 
@@ -109,7 +154,10 @@ static inline b8 panel_script_graph_undo(struct EDITOR* editor) { (void)editor; 
 static inline b8 panel_script_graph_redo(struct EDITOR* editor) { (void)editor; return false; }
 static inline b8 panel_script_graph_is_unsaved(const struct EDITOR* editor) { (void)editor; return false; }
 static inline b8 panel_script_graph_wants_shortcuts(const struct EDITOR* editor) { (void)editor; return false; }
+static inline b8 panel_script_graph_wants_save(const struct EDITOR* editor) { (void)editor; return false; }
 static inline void panel_script_graph_file_changed(struct EDITOR* editor, u32 watch) { (void)editor; (void)watch; }
+static inline b8 panel_script_graph_reload_from_disk(struct EDITOR* editor) { (void)editor; return false; }
+static inline void panel_script_graph_keep_editor(struct EDITOR* editor) { (void)editor; }
 static inline b8 panel_script_graph_apply_source(struct EDITOR* editor, const char* source, u64 length, b8 record_undo, const char* undo_label, u64 join_key) {
     (void)editor; (void)source; (void)length; (void)record_undo; (void)undo_label; (void)join_key;
     return false;
@@ -119,5 +167,6 @@ static inline b8 panel_script_graph_test_tick(struct EDITOR* editor, f32 dt) { (
 static inline void panel_script_graph_code_unload(struct EDITOR* editor) { (void)editor; }
 static inline void panel_script_graph_code_load(struct EDITOR* editor) { (void)editor; }
 static inline void panel_script_graph_build(struct EDITOR* editor) { (void)editor; }
+static inline void panel_script_code_build(struct EDITOR* editor) { (void)editor; }
 
 #endif

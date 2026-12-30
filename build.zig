@@ -3421,6 +3421,15 @@ const determinism_c_base = [_][]const u8{
 
 const determinism_c_threaded = determinism_c_base ++ [_][]const u8{"engine/src/memory/small_blocks.c"};
 
+const determinism_script_srcs = [_][]const u8{
+    "engine/src/scripting/script_components.c",
+    "engine/src/scripting/yscript_backend.c",
+    "engine/src/scripting/yhost_api.c",
+    "engine/src/input/input_action.c",
+    "engine/src/io/vfs_pak.c",
+    "test/scripting/input_stub.c",
+};
+
 fn determinismCSources(no_threads: bool) []const []const u8 {
     return if (no_threads) &determinism_c_base else &determinism_c_threaded;
 }
@@ -3435,7 +3444,7 @@ fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const
     module.addIncludePath(b.path("engine/src"));
     module.addIncludePath(b.path("test/src"));
     var shared: std.ArrayList([]const u8) = .empty;
-    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
+    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
     if (debug_memory) try shared.append(b.allocator, "-D_DEBUG");
     if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
     if (jolt) |library| {
@@ -3451,6 +3460,9 @@ fn addDeterminismProgram(b: *std.Build, name: []const u8, tests: []const []const
     try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off" });
     for (tests) |path| module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
     for (determinismCSources(no_threads)) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
+    }
+    for (determinism_script_srcs) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
     }
     return program;
@@ -3777,7 +3789,7 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
     reload_v2.addArg("-o");
     const reload_v2_obj = reload_v2.addOutputFileArg("reload_v2_tsan.o");
 
-    const scene_compile = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DRELOAD_STATIC", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off", "-Iengine/src", "-Itest/src" });
+    const scene_compile = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY", "-DYMEMORY_DEBUG=0", "-DRELOAD_STATIC", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-ffp-contract=off", "-Iengine/src", "-Itest/src" });
     const scene_tsan_srcs = [_][]const u8{
         "engine/src/scene/yecs.c",
         "engine/src/scene/yworld.c",
@@ -3788,6 +3800,12 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/core/clock.c",
         "engine/src/scene/builtin_components.c",
         "engine/src/scene/scene_tree.c",
+        "engine/src/scripting/script_components.c",
+        "engine/src/scripting/yscript_backend.c",
+        "engine/src/scripting/yhost_api.c",
+        "engine/src/input/input_action.c",
+        "engine/src/io/vfs_pak.c",
+        "test/scripting/input_stub.c",
         "engine/src/scene/scene_sync.c",
         "engine/src/resources/text_model_name.c",
         "engine/src/scene/scene_text.c",
@@ -3894,8 +3912,8 @@ fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, det
         "engine/src/memory/small_blocks.c",
     };
     addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
-    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
-    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded), &.{}, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, &(determinism_c_tests ++ determinism_c_threaded ++ determinism_script_srcs), &.{ "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY" }, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
+    addTsanRunBinary(b, tsan_step, "scene_physics_test_tsan", true, &(scene_physics_c_tests ++ determinism_c_threaded ++ determinism_script_srcs), &.{ "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY" }, &jolt_plugin_sources, &.{jolt_tsan_archive}, deterministic);
 }
 
 fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool, deterministic: bool) !*std.Build.Step.Compile {
@@ -3907,7 +3925,7 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
     module.addIncludePath(b.path("engine/src"));
     module.addIncludePath(b.path("test/src"));
     var shared: std.ArrayList([]const u8) = .empty;
-    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
+    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
     if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
     if (jolt) |library| {
         var flags: std.ArrayList([]const u8) = .empty;
@@ -4006,7 +4024,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
     program.root_module.addIncludePath(b.path("engine/src"));
     program.root_module.addIncludePath(b.path("test/src"));
     var flags_list: std.ArrayList([]const u8) = .empty;
-    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", "-ffp-contract=off", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_INPUT_STUB_ONLY", "-Wall", "-Werror", "-Wno-missing-braces", "-ffp-contract=off", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
@@ -4019,6 +4037,11 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "core/clock.c",
         "scene/builtin_components.c",
         "scene/scene_tree.c",
+        "scripting/script_components.c",
+        "scripting/yscript_backend.c",
+        "scripting/yhost_api.c",
+        "input/input_action.c",
+        "io/vfs_pak.c",
         "scene/scene_sync.c",
         "resources/text_model_name.c",
         "scene/scene_text.c",
@@ -4057,6 +4080,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
     program.root_module.addCSourceFile(.{ .file = b.path("test/memory/platform.c"), .flags = flags });
+    program.root_module.addCSourceFile(.{ .file = b.path("test/scripting/input_stub.c"), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path("test/scene/engine_mock.c"), .flags = flags });
     if (std.mem.eql(u8, main, "main.c")) {

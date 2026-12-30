@@ -75,6 +75,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID switched_off;  // For scene_switch.h: a sparse tag for those that an AreaSwitch has switched off.
     COMPONENT_ID joint_attachment;
     COMPONENT_ID timeline_player;
+    COMPONENT_ID script;  // SCRIPT_COMP (scripting/script_components.h)
 } SCENE_TREE;
 ```
 

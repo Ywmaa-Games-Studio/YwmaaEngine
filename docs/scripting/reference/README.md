@@ -27,6 +27,7 @@ New here? Start with the [guide](../README.md).
 - [TimelinePlayer](components/TimelinePlayer.md): Plays a .y_anim timeline clip driving reflected component properties and events on this entity or its subtree.
 - [Text](components/Text.md): Letters in the world, such as on a sign.
 - [AreaSwitch](components/AreaSwitch.md): Switches entities on or off when a character comes near, such as the light in a room.
+- [Script](components/Script.md): Attaches a script module instance from any registered SCRIPT_BACKEND.
 
 ## Functions and types
 

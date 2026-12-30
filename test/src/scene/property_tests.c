@@ -84,7 +84,7 @@ static u8 builtin_tables(void) {
     // These are made while the program runs.
     u32 with_properties = 0;
     for (COMPONENT_ID id = 1; id <= yworld_component_count(world); ++id) with_properties += yworld_component_desc(world, id)->properties != 0;
-    expect_should_be(21, with_properties);
+    expect_should_be(22, with_properties);
     scene_tree_destroy(tree);
     return true;
 }

@@ -651,7 +651,7 @@ static void components_write(HELP_WRITER* index) {
                   {tree->rigid_body, "rigid_body"}, {tree->collider, "collider"}, {tree->trigger_area, "trigger_area"},
                   {tree->character_controller, "character_controller"}, {tree->audio_source, "audio_source"}, {tree->audio_listener, "audio_listener"}, {tree->animator, "animator"},
                   {tree->joint_attachment, "joint_attachment"}, {tree->timeline_player, "timeline_player"},
-                  {tree->text, "text"}, {tree->area_switch, "area_switch"}};
+                  {tree->text, "text"}, {tree->area_switch, "area_switch"}, {tree->script, "script"}};
     for (u32 id = 1; id <= tree->engine_component_count; ++id) {
         const COMPONENT_DESC* desc = yworld_component_desc(tree->world, (COMPONENT_ID)id);
         if (!help_component_is_shown(desc)) continue;
@@ -662,11 +662,16 @@ static void components_write(HELP_WRITER* index) {
         const b8 is_physics = id == tree->rigid_body || id == tree->collider || id == tree->trigger_area || id == tree->area_switch;
         const b8 is_character = id == tree->character_controller;
         const b8 is_sound = id == tree->audio_source || id == tree->audio_listener, is_animation = id == tree->animator || id == tree->joint_attachment || id == tree->timeline_player;
+        const b8 is_script = id == tree->script;
         char in_code[512], anchor[96];
         help_anchor(desc->properties ? desc->properties->name : "", anchor, sizeof(anchor));
-        snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [%s](../../%s.md).",
-                 field ? field : "", desc->properties ? desc->properties->name : "", anchor, is_animation ? "Animation" : is_sound ? "Sound" : is_character ? "Characters" : is_physics ? "Physics" : "Scenes and entities",
-                 is_animation ? "animation" : is_sound ? "sound" : is_character ? "characters" : is_physics ? "physics" : "scenes");
+        if (is_script) {
+            snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is `SCRIPT_COMP` in `scripting/script_components.h`. How to use it: [YScript](../../yscript.md) and [WebAssembly](../../wasm.md).", field ? field : "");
+        } else {
+            snprintf(in_code, sizeof(in_code), "Its number is `game->tree->%s`, and its struct is [`%s`](../components-in-code.md#%s). How to use them: [%s](../../%s.md).",
+                     field ? field : "", desc->properties ? desc->properties->name : "", anchor, is_animation ? "Animation" : is_sound ? "Sound" : is_character ? "Characters" : is_physics ? "Physics" : "Scenes and entities",
+                     is_animation ? "animation" : is_sound ? "sound" : is_character ? "characters" : is_physics ? "physics" : "scenes");
+        }
         help_component_write(file_add("reference/components/%s.md", desc->name), desc, "A component of the engine.", in_code);
         help_write(index, "- [%s](components/%s.md)", desc->name, desc->name);
         if (desc->description) {

@@ -15,6 +15,9 @@
 #include <stdio.h>
 
 static void clear(GAME_RUN* run) {
+    // While the scene is still there: on_destroy of the scripts can look at it.
+    script_host_destroy(run->scripts);
+    run->scripts = 0;
     if (run->game.schedule) plugin_schedule_destroy(run->game.schedule);
     if (run->game.fixed_schedule) plugin_schedule_destroy(run->game.fixed_schedule);
     scene_animation_destroy(run->game.animation);
@@ -47,6 +50,7 @@ static void step_begin(SCENE_PHYSICS* physics, void* user_data) {
     if (game->quits) return;
     game->delta_time = scene_physics_step_time(physics);
     if (run->library->fixed_update) run->library->fixed_update(game);
+    script_host_fixed_update(run->scripts, game->delta_time, game->time, game->step);
     stages_run(game, game->fixed_schedule, STAGE_INPUT, STAGE_PRE_PHYSICS);
 }
 
@@ -110,6 +114,11 @@ b8 game_run_start(GAME_RUN* run, const GAME_RUN_CONFIG* config) {
     // First, so that the scene's components have their types.
     else if (run->library->types_register && !run->library->types_register(game->tree->world)) problem = "its library couldn't register its component types";
     if (!problem) {
+        // The scripts of entities. No library is needed for them.
+        run->scripts = script_host_create(&(SCRIPT_HOST_CONFIG){.tree = game->tree, .physics = game->physics, .audio = game->audio, .input_map = config->input_map, .input_snapshot = config->input_snapshot, .resolve = config->script_resolve, .resolve_user = config->script_resolve_user});
+        if (!run->scripts) problem = "its scripts can't be started";
+    }
+    if (!problem) {
         game->scene = scene_file_load(game->tree, config->scene_path, ENTITY_HANDLE_INVALID);
         if (!entity_handle_is_valid(game->scene)) problem = "its scene couldn't be loaded";
     }
@@ -141,6 +150,7 @@ void game_run_update(GAME_RUN* run, f32 delta_time) {
     game->delta_time = delta_time;
     game->time += delta_time;
     if (run->library->update) run->library->update(game);
+    if (!game->is_paused) script_host_update(run->scripts, delta_time, game->time, game->frame);
     stages_run(game, game->schedule, STAGE_INPUT, STAGE_PRE_PHYSICS);
     scene_physics_update(game->physics, game->is_paused ? 0.0f : delta_time);
     game->delta_time = delta_time;

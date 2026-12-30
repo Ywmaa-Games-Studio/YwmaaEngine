@@ -812,7 +812,7 @@ static u8 test_mod_wasm_code_and_asset_end_to_end(void) {
     expect_to_be_true(base_pak != 0);
 
     SCENE_TREE* tree = scene_tree_create(0);
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
     YSCRIPT_WORLD_HANDLE wh = yhost_world_register(rt, &(YHOST_WORLD_BINDING){.tree = tree});
     YMOD_LOADER* loader = ymod_loader_create(rt, 0);

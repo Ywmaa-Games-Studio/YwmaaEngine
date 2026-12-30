@@ -58,14 +58,14 @@ const char* editor_assets_icon(E_ASSET_TYPE type) {
         [ASSET_TYPE_NONE] = UI_ICON_FILE, [ASSET_TYPE_TEXTURE] = UI_ICON_IMAGE, [ASSET_TYPE_MODEL] = UI_ICON_BOX, [ASSET_TYPE_FONT] = UI_ICON_TYPE,
         [ASSET_TYPE_SHADER] = UI_ICON_FILE_CODE, [ASSET_TYPE_MATERIAL] = UI_ICON_PALETTE, [ASSET_TYPE_SCENE] = UI_ICON_FILE_BOX, [ASSET_TYPE_PREFAB] = UI_ICON_PACKAGE,
         [ASSET_TYPE_SKY] = UI_ICON_CLOUD_SUN, [ASSET_TYPE_MESH] = UI_ICON_BOXES, [ASSET_TYPE_SKELETON] = UI_ICON_BONE, [ASSET_TYPE_ANIMATION] = UI_ICON_FILM,
-        [ASSET_TYPE_AUDIO] = UI_ICON_MUSIC, [ASSET_TYPE_ANIM_GRAPH] = UI_ICON_GIT_BRANCH, [ASSET_TYPE_ANIM_CLIP] = UI_ICON_FILM};
+        [ASSET_TYPE_AUDIO] = UI_ICON_MUSIC, [ASSET_TYPE_ANIM_GRAPH] = UI_ICON_GIT_BRANCH, [ASSET_TYPE_ANIM_CLIP] = UI_ICON_FILM, [ASSET_TYPE_SCRIPT] = UI_ICON_FILE_CODE};
     return (u32)type < ASSET_TYPE_COUNT ? icons[type] : icons[0];
 }
 
 Color editor_assets_icon_color(E_ASSET_TYPE type, Color otherwise) {
     switch (type) {
         case ASSET_TYPE_TEXTURE: case ASSET_TYPE_SHADER: case ASSET_TYPE_MATERIAL: case ASSET_TYPE_SKY: return editor_icon_color(EDITOR_ICON_SHADING, otherwise);
-        case ASSET_TYPE_MODEL: case ASSET_TYPE_FONT: case ASSET_TYPE_MESH: case ASSET_TYPE_SKELETON: case ASSET_TYPE_ANIMATION: case ASSET_TYPE_AUDIO: case ASSET_TYPE_ANIM_GRAPH: case ASSET_TYPE_ANIM_CLIP: return editor_icon_color(EDITOR_ICON_DATA, otherwise);
+        case ASSET_TYPE_MODEL: case ASSET_TYPE_FONT: case ASSET_TYPE_MESH: case ASSET_TYPE_SKELETON: case ASSET_TYPE_ANIMATION: case ASSET_TYPE_AUDIO: case ASSET_TYPE_ANIM_GRAPH: case ASSET_TYPE_ANIM_CLIP: case ASSET_TYPE_SCRIPT: return editor_icon_color(EDITOR_ICON_DATA, otherwise);
         case ASSET_TYPE_SCENE: return editor_icon_color(EDITOR_ICON_SCENE, otherwise);
         case ASSET_TYPE_PREFAB: return editor_icon_color(EDITOR_ICON_ENTITY, otherwise);
         default: return otherwise;
@@ -211,6 +211,7 @@ static void on_moved(const char* from, const char* to, void* user) {
     editor_scene_files_moved(editor, from, to);
     editor_clipboard_moved(editor, from, to);
     panel_asset_browser_moved(editor, from, to);
+    editor_scripts_update(editor);
     if (path_follow(editor->project.entry_scene_path, from, to, path)) snprintf(editor->project.entry_scene_path, sizeof(editor->project.entry_scene_path), "%s", path);
     char** selected = editor->assets.selected;
     for (u32 i = 0; i < darray_length(selected); ++i) {

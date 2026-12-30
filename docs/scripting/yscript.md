@@ -61,4 +61,13 @@ If a reloaded `.yscript` fails to parse or lower, the previous module and all li
 - **Runtime traps:** division/modulo by zero and out-of-bounds array indexing return `YSCRIPT_ERR_RUNTIME_TRAP`.
 - **Capabilities:** every `yhost_*` call enforces the module's granted `YSCRIPT_CAPABILITIES` bitmask.
 
+## Using YScript in the Editor and `ywmaa --run`
+
+No C or Zig `game_lib` is required to attach and run `.yscript` (or `.wasm`) scripts:
+
+- **Create and attach:** Right-click in the Asset Browser and choose **Create New → New Script** to create a starter `.yscript` asset (also filterable under **Scripts**). Add a **Script** component to any entity in the Inspector and select the `.yscript` or `.wasm` asset.
+- **Edit properties:** Top-level mutable `var` declarations appear dynamically under **Script Properties** in the Inspector. Edits are saved as per-entity overrides inside `.y_scene`, support **Undo/Redo** (`yundo`), and include a reset-to-default button.
+- **Live hot-reload:** In the Editor, `file_watch` reloads reflected property schemas on file save without executing script code. If a save fails to parse or lower, the previous schema stays active and the error is shown above the fields and in the Console. While playing, changed `.yscript` files reload automatically with live state migration.
+- **Run everywhere:** Play scenes directly via Editor Play (`F5`/`F6`), `ywmaa --run`, exported `.ypak` bundles, or headless `GAME_RUN` (`core/game_run.h`). Script execution pauses automatically when `game->is_paused` is set.
+
 Back to the [overview](README.md).

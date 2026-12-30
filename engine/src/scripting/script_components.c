@@ -16,10 +16,10 @@ YPROPERTY_STRUCT(SCRIPT_PROPERTY_OVERRIDE, ((SCRIPT_PROPERTY_OVERRIDE){0}),
     YPROPERTY_STRING(SCRIPT_PROPERTY_OVERRIDE, str_val, YPROP_ALL));
 
 YPROPERTY_STRUCT(SCRIPT_COMP, SCRIPT_COMP_DEFAULT,
-    YPROPERTY_YNAME(SCRIPT_COMP, backend_name, YPROP_ALL, .tooltip = YHELP("Scripting backend name")),
-    YPROPERTY_ASSET_ID(SCRIPT_COMP, script_asset, YPROP_ALL, .tooltip = YHELP("Script asset ID")),
+    YPROPERTY_YNAME(SCRIPT_COMP, backend_name, YPROP_ALL, .label = "Backend", .tooltip = YHELP("Scripting backend name (leave empty to infer from the script file)")),
+    YPROPERTY_ASSET_ID(SCRIPT_COMP, script_asset, YPROP_ALL, .label = "Script", .asset_type = ASSET_TYPE_SCRIPT, .tooltip = YHELP("Script asset (.yscript or .wasm)")),
     YPROPERTY_BOOL(SCRIPT_COMP, enabled, YPROP_ALL, .label = "Enabled", .tooltip = YHELP("Whether lifecycle hooks run for this entity")),
-    YPROPERTY_LIST(SCRIPT_COMP, overrides, YPROPERTY_NESTED(SCRIPT_COMP, overrides.items[0], SCRIPT_PROPERTY_OVERRIDE, 0), YPROP_ALL, .tooltip = YHELP("Per-entity reflected property overrides")));
+    YPROPERTY_LIST(SCRIPT_COMP, overrides, YPROPERTY_NESTED(SCRIPT_COMP, overrides.items[0], SCRIPT_PROPERTY_OVERRIDE, 0), YPROP_SERIALIZE, .tooltip = YHELP("Per-entity reflected property overrides")));
 
 const YSTRUCT_DESC* script_component_struct_desc(void) {
     return YSTRUCT_OF(SCRIPT_COMP);
@@ -284,7 +284,7 @@ E_YSCRIPT_STATUS script_override_capture_all(YSCRIPT_RUNTIME* runtime, SCRIPT_CO
     for (u32 i = 0; i < schema->property_count && comp->overrides.count < SCRIPT_MAX_PROPERTY_OVERRIDES; ++i) {
         const YPROPERTY_DESC* prop = &schema->properties[i];
         if (!prop->name || prop->size == 0 || prop->size > schema->size) continue;
-        yname name = yname_hash(prop->name);
+        yname name = yname_create(prop->name);
         E_YSCRIPT_STATUS st = yscript_instance_property_get(runtime, comp->instance_handle, name, tmp_buf, prop->size);
         if (st != YSCRIPT_OK) continue;
         (void)script_override_set(comp, name, prop->type, tmp_buf, prop->size);
@@ -375,14 +375,15 @@ void script_world_runner_sync(SCRIPT_WORLD_RUNNER* runner) {
         b8 alive = yworld_is_alive(runner->world, b.entity);
         SCRIPT_COMP* sc = alive ? yworld_get(runner->world, b.entity, runner->script_comp_id) : 0;
         b8 inst_valid = yscript_instance_is_valid(runner->runtime, b.instance);
-        b8 still_attached = alive && sc && inst_valid && yscript_instance_handle_equals(sc->instance_handle, b.instance);
+        b8 same_module = inst_valid && sc && yscript_module_handle_equals(yscript_instance_module(runner->runtime, b.instance), sc->module_handle);
+        b8 still_attached = alive && sc && inst_valid && yscript_instance_handle_equals(sc->instance_handle, b.instance) && same_module;
         if (!still_attached) {
             if (inst_valid) {
                 YSCRIPT_CALL_ARGS args = {.world = runner->host_world, .entity = b.entity};
                 (void)yscript_instance_call(runner->runtime, b.instance, YSCRIPT_LIFECYCLE_ON_DESTROY, &args);
                 (void)yscript_instance_destroy(runner->runtime, b.instance);
             }
-            if (sc && !inst_valid) {
+            if (sc && yscript_instance_handle_equals(sc->instance_handle, b.instance)) {
                 sc->instance_handle = YSCRIPT_INSTANCE_HANDLE_INVALID;
                 sc->created_called = false;
             }

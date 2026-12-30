@@ -137,6 +137,7 @@ void editor_scene_tree_pane_build(EDITOR* editor) {
 //START Inspector
 static void component_below_build(EDIT_CONTEXT* context, COMPONENT_ID component, void* user) {
     if (component == context->tree->animator) editor_animation_build(user);
+    else if (component == context->tree->script) editor_scripts_inspector_build(user);
 }
 
 static PANEL_INSPECTOR_CONFIG inspector_config(EDITOR* editor) {

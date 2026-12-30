@@ -9,13 +9,16 @@
 //     }
 //
 // A frame:
-// 1. The library's `update`, and the systems of STAGE_INPUT and STAGE_PRE_PHYSICS.
-// 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the systems of
-//    game->fixed_schedule for these two stages, the bodies move, and then its other systems.
+// 1. The library's `update`, the on_update of the scripts that entities have, and the systems of STAGE_INPUT and STAGE_PRE_PHYSICS.
+// 2. The physics, as many steps as the time needs, which can be none. Each step: the library's `fixed_update`, the on_fixed_update
+//    of the scripts, the systems of game->fixed_schedule for these two stages, the bodies move, and then its other systems.
 // 3. The systems up to STAGE_TRANSFORM. Everything that moved is brought to where it is drawn.
 // 4. Animations, which tell their events to the next `update`.
 // 5. The systems of the last stages.
 // 6. Sounds, from where everything is now.
+//
+// Scripts need no library: `.yscript` and `.wasm` assets that Script components name (scripting/script_host.h) run in
+// every game, also from a `.ypak`. They wait while game->is_paused, and files that change are loaded again while the game runs.
 
 #include "assets/asset_memory_analyzer.h"
 #include "core/game_lib.h"
@@ -24,6 +27,7 @@
 #include "scene/scene_audio.h"
 #include "scene/scene_physics.h"
 #include "scene/scene_surroundings.h"
+#include "scripting/script_host.h"
 
 typedef struct GAME_RUN_CONFIG {
     /** @brief The scene to start with. */
@@ -37,12 +41,18 @@ typedef struct GAME_RUN_CONFIG {
     SCENE_PHYSICS_CONFIG physics;
     /** @brief As in SCENE_AUDIO_CONFIG. */
     b8 leaves_audio_output_closed;
+    /** @brief Optional: what scripts read as input actions (they have to stay until game_run_stop), and where script assets are. 0: the resource system's. */
+    const INPUT_ACTION_MAP* input_map;
+    const INPUT_ACTION_SNAPSHOT* input_snapshot;
+    PFN_script_host_resolve script_resolve;
+    void* script_resolve_user;
 } GAME_RUN_CONFIG;
 
 typedef struct GAME_RUN {
     GAME game;
     const GAME_LIB* library;
     SCENE_SURROUNDINGS surroundings;  // of game.scene
+    SCRIPT_HOST* scripts;             // the Script components of game.scene
     LINEAR_ALLOCATOR level_arena;
     b8 has_level_arena;
     LEVEL_MEMORY_MANIFEST level_manifest;

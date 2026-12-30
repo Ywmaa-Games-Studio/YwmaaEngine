@@ -167,7 +167,7 @@ static u8 test_wasm_samples_parity(void) {
     for (u32 s = 0; s < 3U; ++s) {
         SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){0});
         expect_to_be_true(tree != 0);
-        COMPONENT_ID script_id = script_components_register(tree->world);
+        COMPONENT_ID script_id = tree->script;
         YSCRIPT_WORLD_HANDLE hw = yhost_world_register(rt, &(YHOST_WORLD_BINDING){.tree = tree});
         expect_to_be_true(yscript_world_handle_is_valid(hw));
 
@@ -279,7 +279,7 @@ static u8 test_wasm_yhost_and_properties(void) {
     expect_should_be((long long)YSCRIPT_OK, (long long)script_wasm_backend_register(rt, 0, &wasm_id));
 
     SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){0});
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
 
     INPUT_ACTION_MAP input_map = {0};
     input_action_map_init(&input_map);

@@ -637,7 +637,7 @@ static u8 test_yhost_api_and_dirty_and_services(void) {
     expect_to_be_true(tree != 0);
 
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
 
     MOCK_SERVICES svcs = {0};
     const YHOST_PHYSICS_OPS phys_ops = {
@@ -783,7 +783,7 @@ static u8 test_capabilities_and_stale_handles(void) {
     YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
     SCENE_TREE* tree = scene_tree_create(0);
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
 
     MOCK_BACKEND_STATE state = {0};
     SCRIPT_BACKEND backend = make_mock_backend(&state);
@@ -1052,7 +1052,7 @@ static u8 test_native_behavior_and_reload(void) {
 
     SCENE_TREE* tree = scene_tree_create(0);
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
     YSCRIPT_BACKEND_ID bid = YSCRIPT_BACKEND_ID_INVALID;
     expect_should_be((long long)YSCRIPT_OK, (long long)script_native_backend_register(rt, 0, &bid));
     YSCRIPT_WORLD_HANDLE host = yhost_world_register(rt, &(YHOST_WORLD_BINDING){.tree = tree});

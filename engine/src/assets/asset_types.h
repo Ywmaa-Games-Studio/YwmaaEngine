@@ -21,6 +21,7 @@ typedef enum E_ASSET_TYPE {
     ASSET_TYPE_AUDIO,
     ASSET_TYPE_ANIM_GRAPH,
     ASSET_TYPE_ANIM_CLIP,
+    ASSET_TYPE_SCRIPT,  // .yscript and .wasm, for the Script component
     ASSET_TYPE_COUNT
 } E_ASSET_TYPE;
 

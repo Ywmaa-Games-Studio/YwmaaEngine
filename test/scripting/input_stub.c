@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef YSCRIPT_INPUT_STUB_ONLY
 u64 string_length(const char* str) { return str ? (u64)strlen(str) : 0; }
 b8 strings_equal(const char* str0, const char* str1) {
     if (!str0 || !str1) return str0 == str1;
@@ -22,11 +23,13 @@ i32 string_format(char* dest, const char* format, ...) {
 char* string_ncopy(char* dest, const char* source, i64 length) {
     return strncpy(dest, source, (size_t)length);
 }
+#endif
 
 u64 input_tick_get(void) { return 0; }
 const char* input_keycode_str(E_KEYS key) { (void)key; return ""; }
 void input_actions_held_set(void) {}
 
+#ifndef YSCRIPT_INPUT_STUB_ONLY
 b8 platform_dynamic_library_load(const char* name, DYNAMIC_LIBRARY* out_library) {
     (void)name;
     if (out_library) memset(out_library, 0, sizeof(*out_library));
@@ -34,6 +37,7 @@ b8 platform_dynamic_library_load(const char* name, DYNAMIC_LIBRARY* out_library)
 }
 b8 platform_dynamic_library_unload(DYNAMIC_LIBRARY* library) { (void)library; return true; }
 b8 platform_dynamic_library_load_function(const char* name, DYNAMIC_LIBRARY* library) { (void)name; (void)library; return false; }
+#endif
 
 b8 input_keymaps_suspended(void) { return false; }
 b8 input_pointer_suspended(void) { return false; }

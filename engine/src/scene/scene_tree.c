@@ -7,6 +7,7 @@
 #include "scene_source.h"
 #include "scene_sync.h"
 #include "scene_undo.h"
+#include "scripting/script_components.h"
 #include "systems/job_system.h"
 #include "yworld_internal.h"
 #include "yworld_jobs.h"
@@ -669,6 +670,8 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(physics_body, "PhysicsBody", PHYSICS_LINK_COMP);
     REGISTER(physics_collider, "PhysicsCollider", PHYSICS_LINK_COMP);
 #undef REGISTER
+    tree->script = script_components_register(world);
+    if (tree->script == COMPONENT_ID_INVALID) return false;
     tree->unseen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Unseen));
     tree->moved = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Moved));
     tree->audio_seen = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(AudioSeen));

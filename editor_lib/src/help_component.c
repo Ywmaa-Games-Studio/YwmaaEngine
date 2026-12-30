@@ -50,6 +50,7 @@ static const char* asset_text(u32 type) {
         case ASSET_TYPE_ANIM_GRAPH: return "Animation Graph";
         case ASSET_TYPE_SCENE: return "Scene";
         case ASSET_TYPE_TEXTURE: return "Texture";
+        case ASSET_TYPE_SCRIPT: return "Script";
         default: return "Any asset";
     }
 }

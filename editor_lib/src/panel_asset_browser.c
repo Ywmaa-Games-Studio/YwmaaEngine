@@ -40,7 +40,7 @@ static const struct {
     const char* name;
     E_ASSET_TYPE type;
 } filters[] = {{"All Kinds", ASSET_TYPE_NONE}, {"Scenes", ASSET_TYPE_SCENE}, {"Models", ASSET_TYPE_MODEL}, {"Materials", ASSET_TYPE_MATERIAL}, {"Textures", ASSET_TYPE_TEXTURE},
-               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Anim Clips", ASSET_TYPE_ANIM_CLIP}, {"Anim Graphs", ASSET_TYPE_ANIM_GRAPH}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}, {"Code", ASSET_TYPE_NONE}};
+               {"Skies", ASSET_TYPE_SKY}, {"Sounds", ASSET_TYPE_AUDIO}, {"Anim Clips", ASSET_TYPE_ANIM_CLIP}, {"Anim Graphs", ASSET_TYPE_ANIM_GRAPH}, {"Fonts", ASSET_TYPE_FONT}, {"Shaders", ASSET_TYPE_SHADER}, {"Prefabs", ASSET_TYPE_PREFAB}, {"Scripts", ASSET_TYPE_SCRIPT}, {"Code", ASSET_TYPE_NONE}};
 #define FILTER_COUNT (sizeof(filters) / sizeof(filters[0]))
 #define FILTER_CODE (FILTER_COUNT - 1)  // files that aren't assets
 
@@ -677,6 +677,14 @@ b8 panel_asset_browser_anim_graph_new(EDITOR* editor) {
     return true;
 }
 
+b8 panel_asset_browser_script_new(EDITOR* editor) {
+    PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
+    char path[VFS_PATH_MAX];
+    if (!can_change(editor, state->folder) || editor_code_is_path(state->folder) || !editor_scripts_file_new(editor, state->folder, path)) return false;
+    new_begin(editor, path);
+    return true;
+}
+
 b8 panel_asset_browser_scene_new(EDITOR* editor) {
     PANEL_ASSET_BROWSER_STATE* state = &editor->asset_browser;
     if (!can_change(editor, state->folder) || editor_code_is_path(state->folder)) return false;
@@ -1038,7 +1046,7 @@ typedef struct ACTIONS {
     char expand[VFS_PATH_MAX];
     b8 expands;
     i32 step;
-    b8 copies, pastes, duplicates, renames, moves, deletes, makes_folder, makes_code, makes_material, makes_anim_graph, makes_scene, asks_twins;
+    b8 copies, pastes, duplicates, renames, moves, deletes, makes_folder, makes_code, makes_material, makes_anim_graph, makes_script, makes_scene, asks_twins;
     E_EDITOR_CODE_FILE code;
 } ACTIONS;
 
@@ -1206,8 +1214,21 @@ static void rename_build(EDITOR* editor) {
 }
 
 //START Menus
+static b8 is_yscript_path(const char* path) {
+    const u64 len = strlen(path);
+    static const char ending[] = ".yscript";
+    const u64 elen = sizeof(ending) - 1u;
+    if (len < elen) return false;
+    for (u64 i = 0; i < elen; ++i) {
+        char c = path[len - elen + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c != ending[i]) return false;
+    }
+    return true;
+}
+
 static b8 is_text(E_ASSET_TYPE type, b8 is_folder, const char* path) {
-    return !is_folder && editor_text_editor_is_supported() && (type == ASSET_TYPE_SHADER || editor_code_is_path(path));
+    return !is_folder && editor_text_editor_is_supported() && (type == ASSET_TYPE_SHADER || (type == ASSET_TYPE_SCRIPT && is_yscript_path(path)) || editor_code_is_path(path));
 }
 
 static void code_menu_build(EDITOR* editor, const char* folder, ACTIONS* actions) {
@@ -1231,9 +1252,10 @@ static void new_menu_build(EDITOR* editor, const char* folder, ACTIONS* actions)
         if (ui_menu_item_ex("New Scene", &(UI_MENU_ITEM_CONFIG){.icon = editor_assets_icon(ASSET_TYPE_SCENE), .is_disabled = !is_changeable})) actions->makes_scene = true;
         if (ui_menu_item_ex("New Material", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PALETTE, .is_disabled = !is_changeable})) actions->makes_material = true;
         if (ui_menu_item_ex("New Animation Graph", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_GIT_BRANCH, .is_disabled = !is_changeable})) actions->makes_anim_graph = true;
+        if (ui_menu_item_ex("New Script", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_CODE, .is_disabled = !is_changeable})) actions->makes_script = true;
     }
     if (ui_menu_item_ex("New Folder", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_PLUS, .is_disabled = !is_changeable})) actions->makes_folder = true;
-    if (actions->makes_code || actions->makes_scene || actions->makes_material || actions->makes_anim_graph || actions->makes_folder) snprintf(actions->place, sizeof(actions->place), "%s", folder);
+    if (actions->makes_code || actions->makes_scene || actions->makes_material || actions->makes_anim_graph || actions->makes_script || actions->makes_folder) snprintf(actions->place, sizeof(actions->place), "%s", folder);
 }
 
 static void more_menu_build(const char* path, b8 is_folder, ACTIONS* actions) {
@@ -1750,6 +1772,7 @@ static void actions_do(EDITOR* editor, const ACTIONS* actions) {
     if (actions->makes_scene) panel_asset_browser_scene_new(editor);
     if (actions->makes_material) panel_asset_browser_material_new(editor);
     if (actions->makes_anim_graph) panel_asset_browser_anim_graph_new(editor);
+    if (actions->makes_script) panel_asset_browser_script_new(editor);
     if (actions->makes_folder) panel_asset_browser_folder_new(editor);
     if (actions->copies) editor_copy(editor);
     if (actions->pastes) editor_paste(editor);

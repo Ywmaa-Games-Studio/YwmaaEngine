@@ -179,3 +179,38 @@ Ported and upgraded the early `y_script` branch prototype (`fc8b047`, `engine/pl
 
 ### Next
 - **Step 5.5 (`game_run` & Editor Inspector Integration — `.yscript` / `.wasm` Live Play & Hot-Reload)** fits cleanly in the next session.
+
+## Step 5.5: `game_run` & Editor Inspector Integration (`.yscript` / `.wasm` Live Play & Hot-Reload) (2026-12-30)
+
+Wired `SCRIPT_COMP`, `YSCRIPT_RUNTIME`, `yhost_world_register`, and `SCRIPT_WORLD_RUNNER` into `GAME_RUN` and the Editor so zero-compiler projects with no C/Zig `game_lib` can attach, edit, save, hot-reload, and run `.yscript` and `.wasm` scripts end-to-end.
+
+### What was added
+- **Assets & scene tree:**
+  - `engine/src/assets/asset_types.{h,c}`: added `ASSET_TYPE_SCRIPT` (`"script"`) for `.yscript` and `.wasm`.
+  - `engine/src/scene/scene_tree.{h,c}`: registered `tree->script` via `script_components_register(world)`.
+  - `engine/src/scripting/script_components.c`: set `.asset_type = ASSET_TYPE_SCRIPT` on `script_asset`, added labels/tooltips, moved `overrides` to `YPROP_SERIALIZE` (hidden from generic Inspector loop while remaining serialized and undoable), switched `script_override_capture_all` to `yname_create`, and extended `script_world_runner_sync` to cleanly tear down and respawn instances when `sc->module_handle` changes.
+- **Runtime host (`engine/src/scripting/script_host.{h,c}`) & `GAME_RUN` (`engine/src/core/game_run.{h,c}`):**
+  - Auto-registers available `"yscript"` and `"wasm"` backends without requiring a `game_lib`.
+  - Resolves script assets from `resource_system_registry()` with fallback to `vfs_pak_find_by_id("res", ...)` for `.ypak` bundles, supports explicit `backend_name` overrides, tracks per-script error messages (`script_host_error`), refreshes watched paths when assets move (`script_host_refresh_paths`), handles live module switching/clearing, and hot-reloads via polling (`script_host_reload_changed`) or `io/file_watch.h` (`script_host_file_changed`).
+  - Integrated into `game_run_start`, `step_begin` (`on_fixed_update`), `game_run_update` (`on_update`, paused when `game->is_paused`), and `clear` (`on_destroy` before scene teardown).
+- **Editor & Asset Browser:**
+  - `editor_lib/src/editor_scripts.{h,c}`: edit-mode `SCRIPT_HOST` (no `SCENE_TREE`, so scripts never execute while editing) with `file_watch` schema hot-reload, dynamic reflected `YPROPERTY_DESC` property override editors across all reflectable types (with `yundo`, multi-select mixed detection, reset-to-default, error/previous-schema warnings, and **Edit Script** button for `.yscript`), and `editor_scripts_file_new` starter `.yscript` creation.
+  - Wired into `editor_lib/src/{editor_internal.h,editor.c,editor_context.c,editor_assets.c}` (works even when `project.game_lib` is empty).
+  - `editor_lib/src/panel_asset_browser.{h,c}`: added **Scripts** filter, **Create New → New Script** action, and text-editor opening for `.yscript` (not `.wasm`).
+- **Build & standalone harnesses (`build.zig`, `test/scripting/input_stub.c`):**
+  - Added `#ifndef YSCRIPT_INPUT_STUB_ONLY` in `test/scripting/input_stub.c` and extracted `determinism_script_srcs` so standalone `scene_test`, `scene_physics_test`, `determinism_test`, `scene_test_tsan`, `determinism_test_tsan`, and `scene_physics_test_tsan` link `script_components.c` without duplicating symbols in `scripting_test`.
+- **Tests & docs:**
+  - `test/src/core/game_run_tests.c`: added `scripts_run_without_library` (loose `.yscript`, pause, broken/live reload, `.y_scene` override round-trip, scene switch, schema-only host), `scripts_run_from_ypak_without_library`, and `wasm_script_runs_without_library`.
+  - `test/src/editor/editor_script_tests.{h,c}` (registered in `test/src/main.c`): verifies zero-`game_lib` Inspector reflection, `yundo` edit/undo/redo/reset, `.y_scene` save/load into headless `GAME_RUN`, and live `.yscript` schema hot-reload with error preservation and recovery.
+  - Updated `test/src/scripting/*.c` to use `tree->script`, `test/src/scene/property_tests.c` component count (`21` → `22`), `editor_lib/src/help_component.c`, `engine/tools/docs_tool.c`, regenerated `docs/scripting/reference/` (including `components/Script.md`), and updated `docs/scripting/yscript.md` and `docs/roadmap-scripting.md`.
+
+### Verification
+- `zig build test -Dui=ywmaa,imgui`: passed (exit 0; `test-unit` shards `225 + 169 + 206 + 266 = 866 passed, 0 failed, 1 skipped`; `test-docs`: `All examples of docs/scripting work.`; `ui-pictures`: `60 screens look as saved.`; `editor-pictures`: `21/21/22/21 screens look as saved.`; `Worlds`: `100–103 passed`; `Physics` / `Physics of scenes`: `36/36` and `26/26`; `Determinism`: `7–10 passed`; `Schedule`: `10/10`; `Memory`: `22–25 passed`; `test-tsan` and `test-scripting` all passed).
+- `zig build test-scripting -Dscript-yscript=false` and `-Dscript-wasm=false`: passed (exit 0).
+- Opt-out builds & ELF symbol checks: `-Dscript-yscript=false` (only the 5 stub `script_yscript_*` symbols remain; zero parser/formatter/IR/VM symbols), `-Dscript-wasm=false` (only the 4 stub `script_wasm_*` symbols remain; zero WAMR symbols), and `-Dui=none` all passed (exit 0).
+- `zig build pictures -Doptimize=ReleaseFast` and Debug: both passed (`PICTURES: all the same` across `vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`).
+- Stress runs (`.zig-cache/out-stress/bin/testbed`): `STRESS_SWAP_RESULT count=2 failures=0 max_leaked=0` and `STRESS_REBUILD_RESULT count=2 failures=0 max_leaked=0`.
+- Cross-builds: Windows (`x86_64-windows-gnu`), Web (`wasm32-emscripten` + `emcc` link via `nix-shell`), Android (`aarch64-linux-android`, ReleaseFast), and Quest (`aarch64-linux-android -Dopenxr=true`, ReleaseFast) all passed (exit 0).
+
+### Next
+- **Step 6 (`Live Bi-Directional Visual Scripting — -Dscript-graph, ui_graph.c ⇄ .yscript`)** fits cleanly in the next session.

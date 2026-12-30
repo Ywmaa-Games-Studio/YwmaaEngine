@@ -22,6 +22,7 @@
 #include "editor/editor_file_tests.h"
 #include "editor/edit_context_tests.h"
 #include "editor/editor_scene_tests.h"
+#include "editor/editor_script_tests.h"
 #include "editor/editor_viewport_tests.h"
 #include "editor/editor_code_tests.h"
 #include "editor/editor_settings_tests.h"
@@ -187,6 +188,7 @@ int main(int argument_count, char** arguments) {
     test_manager_group(editor_settings_register_tests);
     test_manager_group(editor_code_register_tests);
     test_manager_group(editor_help_register_tests);
+    test_manager_group(editor_script_register_tests);
     test_manager_group(edit_context_register_tests);
     test_manager_group(editor_scene_register_tests);
     test_manager_group(editor_file_register_tests);

@@ -241,7 +241,7 @@ static u8 test_yscript_vm_execution_and_yhost(void) {
 
     SCENE_TREE* tree = scene_tree_create(0);
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
-    COMPONENT_ID script_id = script_components_register(tree->world);
+    COMPONENT_ID script_id = tree->script;
 
     YSCRIPT_BACKEND_ID bid = YSCRIPT_BACKEND_ID_INVALID;
     expect_to_be_true(script_yscript_is_available());

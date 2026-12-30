@@ -5,14 +5,24 @@
 
 #include <core/game_run.h>
 #include <core/plugin_schedule.h>
+#include <core/ymemory.h>
 #include <core/yname.h>
 #include <core/yreflect.h>
+#include <data_structures/darray.h>
 #include <io/filesystem.h>
 #include <io/vfs.h>
+#include <io/vfs_pak.h>
 #include <math/ymath.h>
 #include <physics/yphysics.h>
+#include <scene/scene_file.h>
 #include <scene/scene_physics.h>
 #include <scene/scene_tree.h>
+#include <scripting/script_components.h>
+#include <scripting/script_host.h>
+#include <scripting/script_wasm.h>
+#include <scripting/script_yscript.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FOLDER ".zig-cache/game_run_test"
@@ -307,7 +317,325 @@ static u8 scenes_change(void) {
 }
 //END A game with physics
 
+
+
+//START Scripts that entities have
+static const char script_scene_text[] =
+    "!version = 1\n"
+    "id = \"22222222-0000-4000-8000-000000000002\"\n\n"
+    "[ext_resource]\n"
+    "1 = { id = \"1b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9\", path = \"res://mover.yscript\" }\n\n"
+    "[entity id=\"1\" name=\"Main\"]\n"
+    "Transform = {}\n\n"
+    "[entity id=\"2\" name=\"Mover\" parent=\"1\"]\n"
+    "Transform = {}\n"
+    "Script = { script_asset = @ext(1) }\n";
+
+static const char mover_v1[] =
+    "var speed: float = 10.0;\n"
+    "var fixed_ticks: int = 0;\n"
+    "func on_fixed_update(dt: float) {\n"
+    "    fixed_ticks += 1;\n"
+    "}\n"
+    "func on_update(dt: float) {\n"
+    "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "}\n";
+
+static const char mover_v2[] =
+    "var speed: float = 10.0;\n"
+    "var extra: int = 7;\n"
+    "func on_update(dt: float) {\n"
+    "    yhost_translate(self, Vector3(speed * dt * 2.0, 0.0, 0.0));\n"
+    "}\n";
+
+static b8 script_resolve(void* user, ASSET_ID id, char* out_path, u32 path_size) {
+    (void)user;
+    (void)id;
+    snprintf(out_path, path_size, "res://mover.yscript");
+    return true;
+}
+
+static SCRIPT_COMP* script_find(const GAME* game, ENTITY_HANDLE* out_entity) {
+    SCRIPT_COMP* result = 0;
+    YQUERY query = yquery_begin(game->tree->world, &(YQUERY_DESC){.with = {game->tree->script}});
+    while (yquery_next(&query)) {
+        SCRIPT_COMP* scripts = yquery_column(&query, game->tree->script);
+        if (query.count && !result) {
+            result = &scripts[0];
+            *out_entity = query.entities[0];
+        }
+    }
+    return result;
+}
+
+static f32 mover_x(const GAME* game, ENTITY_HANDLE entity) {
+    const TRANSFORM_COMP* place = yworld_get(game->tree->world, entity, game->tree->transform);
+    return place ? place->position.x : -1000.0f;
+}
+
+typedef struct GR_PAK_ITEM {
+    const char* rel_path;
+    const u8* data;
+    u64 size;
+    ASSET_ID id;
+} GR_PAK_ITEM;
+
+static int gr_cmp_pak_items(const void* a, const void* b) {
+    return strcmp(((const GR_PAK_ITEM*)a)->rel_path, ((const GR_PAK_ITEM*)b)->rel_path);
+}
+
+static u8* gr_build_pak(GR_PAK_ITEM* items, u32 count, u64* out_size) {
+    if (count) qsort(items, count, sizeof(GR_PAK_ITEM), gr_cmp_pak_items);
+    char* strings = darray_create(char);
+    const char nul = 0;
+    darray_push(strings, nul);
+    YPAK_ENTRY* entries = yallocate_aligned(sizeof(YPAK_ENTRY) * (count ? count : 1u), 8, MEMORY_TAG_RESOURCE);
+    YPAK_ID_ENTRY* ids = darray_create(YPAK_ID_ENTRY);
+    u8* payloads = darray_create(u8);
+    for (u32 i = 0; i < count; ++i) {
+        const u32 po = (u32)darray_length(strings);
+        for (const char* c = items[i].rel_path;; ++c) {
+            darray_push(strings, *c);
+            if (!*c) break;
+        }
+        const u8 zero = 0;
+        while (darray_length(payloads) % 16 != 0) darray_push(payloads, zero);
+        const u64 off = darray_length(payloads);
+        for (u64 b = 0; b < items[i].size; ++b) darray_push(payloads, items[i].data[b]);
+        entries[i] = (YPAK_ENTRY){
+            .id = items[i].id,
+            .path_offset = po,
+            .asset_type = ASSET_TYPE_NONE,
+            .data_offset = off,
+            .stored_size = items[i].size,
+            .uncompressed_size = items[i].size,
+            .compression = YPAK_COMPRESS_NONE,
+            .crc32 = ypak_crc32(items[i].data, items[i].size),
+        };
+        if (asset_id_is_valid(items[i].id)) {
+            const YPAK_ID_ENTRY ide = {.id = items[i].id, .entry_index = i, .source_entry_index = YPAK_NONE_INDEX};
+            darray_push(ids, ide);
+        }
+    }
+    const u32 id_count = (u32)darray_length(ids);
+    const u64 strings_sz = darray_length(strings);
+    const u64 entries_sz = sizeof(YPAK_ENTRY) * count;
+    const u64 ids_sz = sizeof(YPAK_ID_ENTRY) * id_count;
+    const u64 payload_sz = darray_length(payloads);
+    const u64 entries_off = sizeof(YPAK_HEADER);
+    const u64 ids_off = entries_off + entries_sz;
+    const u64 strings_off = ids_off + ids_sz;
+    const u64 data_base = (strings_off + strings_sz + 15ULL) & ~15ULL;
+    const u64 total = data_base + payload_sz;
+    for (u32 i = 0; i < count; ++i) entries[i].data_offset += data_base;
+    YPAK_HEADER h = {
+        .magic = YPAK_MAGIC,
+        .version = YPAK_VERSION,
+        .target = ASSET_TARGET_PC,
+        .entry_count = count,
+        .id_entry_count = id_count,
+        .entries_offset = entries_off,
+        .id_table_offset = ids_off,
+        .strings_offset = strings_off,
+        .strings_size = strings_sz,
+        .total_file_size = total,
+    };
+    u8* buf = yallocate_aligned(total, 16, MEMORY_TAG_RESOURCE);
+    memcpy(buf, &h, sizeof(h));
+    if (entries_sz) memcpy(buf + entries_off, entries, entries_sz);
+    if (ids_sz) memcpy(buf + ids_off, ids, ids_sz);
+    memcpy(buf + strings_off, strings, strings_sz);
+    if (payload_sz) memcpy(buf + data_base, payloads, payload_sz);
+    yfree(entries);
+    darray_destroy(ids);
+    darray_destroy(strings);
+    darray_destroy(payloads);
+    *out_size = total;
+    return buf;
+}
+
+// A project without any library: a .yscript that an entity names moves it, has its values changed by the scene, waits while
+// the game is paused, round-trips overrides through .y_scene, and is loaded again when its file is saved.
+static u8 scripts_run_without_library(void) {
+    if (!script_yscript_is_available()) return true;
+    expect_to_be_true(begin());
+    expect_to_be_true(filesystem_write_file(SCENE, script_scene_text, strlen(script_scene_text)));
+    expect_to_be_true(filesystem_write_file("res://mover.yscript", mover_v1, strlen(mover_v1)));
+    GAME_RUN run;
+    expect_to_be_true(game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = SCENE, .script_resolve = script_resolve}));
+    ENTITY_HANDLE entity;
+    SCRIPT_COMP* script = script_find(&run.game, &entity);
+    expect_to_be_true(script && script->enabled && asset_id_is_valid(script->script_asset));
+    const ASSET_ID id = script->script_asset;
+    const f32 two = 2.0f;
+    expect_to_be_true(script_override_set(script, yname_create("speed"), YPROPERTY_TYPE_F32, &two, sizeof(two)));
+
+    // Verify scene_file_save preserves overrides cleanly.
+    expect_to_be_true(scene_file_save(run.game.tree, run.game.scene, "res://saved.y_scene", 0));
+
+    game_run_update(&run, 0.5f);
+    expect_float_to_be(1.0f, mover_x(&run.game, entity));
+    expect_to_be_true(script_host_active_count(run.scripts) == 1);
+    i32 fixed_ticks = 0;
+    expect_to_be_true(yscript_instance_property_get(script_host_runtime(run.scripts), script->instance_handle, yname_hash("fixed_ticks"), &fixed_ticks, sizeof(fixed_ticks)) == YSCRIPT_OK && fixed_ticks > 0);
+
+    // A pause stops them.
+    run.game.is_paused = true;
+    game_run_update(&run, 0.5f);
+    expect_float_to_be(1.0f, mover_x(&run.game, entity));
+    run.game.is_paused = false;
+
+    // A broken file is told about, and the script before goes on.
+    static const char broken[] = "var speed = ;\n";
+    expect_to_be_true(filesystem_write_file("res://mover.yscript", broken, strlen(broken)));
+    const u32 generation = script_host_generation(run.scripts);
+    for (u32 i = 0; i < 3; ++i) game_run_update(&run, 0.3f);
+    expect_to_be_true(script_host_generation(run.scripts) == generation);
+    expect_to_be_true(script_host_error(run.scripts, id)[0] != 0);
+    const f32 before = mover_x(&run.game, entity);
+    game_run_update(&run, 0.5f);
+    expect_float_to_be(before + 1.0f, mover_x(&run.game, entity));
+
+    // A saved file is loaded again, and the values stay: it moves twice as far now, with the speed of 2.
+    expect_to_be_true(filesystem_write_file("res://mover.yscript", mover_v2, strlen(mover_v2)));
+    for (u32 i = 0; i < 3; ++i) game_run_update(&run, 0.3f);
+    expect_to_be_true(script_host_generation(run.scripts) == generation + 1);
+    expect_to_be_true(script_host_error(run.scripts, id)[0] == 0);
+    const f32 after = mover_x(&run.game, entity);
+    i32 extra = 0;
+    expect_to_be_true(yscript_instance_property_get(script_host_runtime(run.scripts), script->instance_handle, yname_hash("extra"), &extra, sizeof(extra)) == YSCRIPT_OK && extra == 7);
+    game_run_update(&run, 0.5f);
+    expect_float_to_be(after + 2.0f, mover_x(&run.game, entity));
+
+    // Another scene: the old instance is gone, and the new one starts.
+    expect_to_be_true(game_scene_change(&run.game, 0));
+    game_run_update(&run, 0.1f);
+    expect_to_be_true(script_host_active_count(run.scripts) == 1);
+    game_run_stop(&run);
+
+    // Reload saved scene with overrides and verify they apply automatically.
+    expect_to_be_true(game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = "res://saved.y_scene", .script_resolve = script_resolve}));
+    game_run_update(&run, 0.5f);
+    script = script_find(&run.game, &entity);
+    expect_to_be_true(script != 0);
+    expect_float_to_be(2.0f, mover_x(&run.game, entity));
+    game_run_stop(&run);
+
+    // The editor's way: no scene, only the properties of the script.
+    SCRIPT_HOST* schema = script_host_create(&(SCRIPT_HOST_CONFIG){.resolve = script_resolve});
+    expect_to_be_true(schema != 0);
+    const YSTRUCT_DESC* properties = script_host_schema(schema, id);
+    expect_to_be_true(properties && ystruct_property_find(properties, yname_hash("speed")) && ystruct_property_find(properties, yname_hash("extra")));
+    script_host_destroy(schema);
+    vfs_unmount("res");
+    return true;
+}
+
+// Packed .ypak bundle with zero game_lib and default resolver (vfs_pak_find_by_id).
+static u8 scripts_run_from_ypak_without_library(void) {
+    if (!script_yscript_is_available()) return true;
+    expect_to_be_true(yname_system_init());
+    ASSET_ID script_id = ASSET_ID_NONE;
+    expect_to_be_true(asset_id_from_string("1b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9", &script_id));
+    GR_PAK_ITEM items[] = {
+        {.rel_path = "run.y_scene", .data = (const u8*)script_scene_text, .size = strlen(script_scene_text), .id = ASSET_ID_NONE},
+        {.rel_path = "mover.yscript", .data = (const u8*)mover_v1, .size = strlen(mover_v1), .id = script_id},
+    };
+    u64 pak_size = 0;
+    u8* pak_bytes = gr_build_pak(items, 2, &pak_size);
+    expect_to_be_true(pak_bytes != 0);
+    VFS_PAK* pak = vfs_pak_mount_memory("res", pak_bytes, pak_size, false, 100);
+    expect_to_be_true(pak != 0);
+
+    GAME_RUN run;
+    const b8 started = game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = "res://run.y_scene"});
+    ENTITY_HANDLE entity = ENTITY_HANDLE_INVALID;
+    SCRIPT_COMP* script = 0;
+    u32 active = 0;
+    f32 x = -1000.0f;
+    i32 fixed_ticks = 0;
+    if (started) {
+        game_run_update(&run, 0.5f);
+        script = script_find(&run.game, &entity);
+        active = script_host_active_count(run.scripts);
+        if (script) {
+            x = mover_x(&run.game, entity);
+            (void)yscript_instance_property_get(script_host_runtime(run.scripts), script->instance_handle, yname_hash("fixed_ticks"), &fixed_ticks, sizeof(fixed_ticks));
+        }
+        game_run_stop(&run);
+    }
+    vfs_pak_unmount(pak);
+    yfree(pak_bytes);
+
+    expect_to_be_true(started);
+    expect_to_be_true(script != 0 && active == 1);
+    expect_float_to_be(5.0f, x);
+    expect_to_be_true(fixed_ticks > 0);
+    return true;
+}
+
+#if defined(YSCRIPT_WASM_ENABLED) && YSCRIPT_WASM_ENABLED && defined(YSCRIPT_WASM_TEST_FIXTURES)
+extern const u8 g_wasm_sample_c_spinner[];
+extern const u64 g_wasm_sample_c_spinner_size;
+
+static const char wasm_scene_text[] =
+    "!version = 1\n"
+    "id = \"22222222-0000-4000-8000-000000000003\"\n\n"
+    "[ext_resource]\n"
+    "1 = { id = \"3b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9\", path = \"res://spinner.wasm\" }\n\n"
+    "[entity id=\"1\" name=\"Main\"]\n"
+    "Transform = {}\n\n"
+    "[entity id=\"2\" name=\"Spinner\" parent=\"1\"]\n"
+    "Transform = {}\n"
+    "Script = { script_asset = @ext(1) }\n";
+
+static u8 wasm_script_runs_without_library(void) {
+    if (!script_wasm_is_available()) return true;
+    expect_to_be_true(yname_system_init());
+    ASSET_ID wasm_id = ASSET_ID_NONE;
+    expect_to_be_true(asset_id_from_string("3b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9", &wasm_id));
+    GR_PAK_ITEM items[] = {
+        {.rel_path = "wasm.y_scene", .data = (const u8*)wasm_scene_text, .size = strlen(wasm_scene_text), .id = ASSET_ID_NONE},
+        {.rel_path = "spinner.wasm", .data = g_wasm_sample_c_spinner, .size = g_wasm_sample_c_spinner_size, .id = wasm_id},
+    };
+    u64 pak_size = 0;
+    u8* pak_bytes = gr_build_pak(items, 2, &pak_size);
+    expect_to_be_true(pak_bytes != 0);
+    VFS_PAK* pak = vfs_pak_mount_memory("res", pak_bytes, pak_size, false, 100);
+    expect_to_be_true(pak != 0);
+
+    GAME_RUN run;
+    const b8 started = game_run_start(&run, &(GAME_RUN_CONFIG){.scene_path = "res://wasm.y_scene"});
+    ENTITY_HANDLE entity = ENTITY_HANDLE_INVALID;
+    SCRIPT_COMP* script = 0;
+    u32 active = 0;
+    f32 pos_y = -1000.0f;
+    if (started) {
+        game_run_update(&run, 0.5f);
+        game_run_update(&run, 0.5f);
+        script = script_find(&run.game, &entity);
+        active = script_host_active_count(run.scripts);
+        const TRANSFORM_COMP* tr = script ? yworld_get(run.game.tree->world, entity, run.game.tree->transform) : 0;
+        if (tr) pos_y = tr->position.y;
+        game_run_stop(&run);
+    }
+    vfs_pak_unmount(pak);
+    yfree(pak_bytes);
+
+    expect_to_be_true(started);
+    expect_to_be_true(script != 0 && active == 1);
+    expect_float_to_be(0.5f, pos_y);
+    return true;
+}
+#endif
+//END Scripts that entities have
+
 void game_run_register_tests(void) {
+    test_manager_register_test(scripts_run_without_library, "Game: .yscript assets of Script components run without a library, and load again when saved");
+    test_manager_register_test(scripts_run_from_ypak_without_library, "Game: .yscript assets run from a .ypak without a library");
+#if defined(YSCRIPT_WASM_ENABLED) && YSCRIPT_WASM_ENABLED && defined(YSCRIPT_WASM_TEST_FIXTURES)
+    test_manager_register_test(wasm_script_runs_without_library, "Game: .wasm assets run from a .ypak without a library");
+#endif
     test_manager_register_test(scenes_change, "Game: another scene in the place of the first, the same again, and a pause");
     test_manager_register_test(games_with_physics_run, "Game: bodies fall, with fixed_update and both schedules in their order");
     test_manager_register_test(games_run, "Game: a scene is played with start, update, systems and stop");

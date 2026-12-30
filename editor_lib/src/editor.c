@@ -287,6 +287,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
         editor_play_close(editor);
         editor_scene_tabs_close_all(editor);
         editor_scene_io_destroy(editor);
+        editor_scripts_close(editor);
         editor_game_lib_close(editor);
     }
     editor->project = editor->project_saved = project;
@@ -317,6 +318,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     if (!editor->is_embedded) {
         editor_engine_tell(&editor->project, editor->play.program);
         editor_game_lib_open(editor);  // first, so that the scene's components have their types
+        editor_scripts_open(editor);   // always open, even with no game_lib
         if (!editor_scene_tabs_restore(editor)) scene_open_entry(editor);
     }
     layout_load(editor);
@@ -496,6 +498,7 @@ static b8 on_file(u16 code, void* sender, void* listener, EVENT_CONTEXT context)
     (void)sender;
     editor_scene_file_changed(listener, context.data.u32[0]);
     editor_game_lib_file_changed(listener, context.data.u32[0]);
+    editor_scripts_file_changed(listener, context.data.u32[0]);
     return false;
 }
 
@@ -601,6 +604,7 @@ void editor_destroy(EDITOR* editor) {
     editor_play_close(editor);
     editor_scene_tabs_close_all(editor);
     if (!editor->is_embedded) editor_game_lib_close(editor);
+    editor_scripts_close(editor);
     editor_scene_io_destroy(editor);
     editor_scene_tabs_destroy(editor);
     editor_materials_destroy(editor);
@@ -1078,6 +1082,7 @@ static void parts_build(EDITOR* editor) {
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);
         editor_game_lib_update(editor);
+        editor_scripts_update(editor);
         panel_export_update(editor);
         editor_new_project_build(editor);
         editor_text_editor_question_build(editor);

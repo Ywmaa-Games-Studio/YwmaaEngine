@@ -18,6 +18,7 @@
 #include "editor_preview.h"
 #include "editor_scene_io.h"
 #include "editor_scene_tabs.h"
+#include "editor_scripts.h"
 #include "editor_settings.h"
 #include "editor_text_editor.h"
 #include "editor_theme.h"
@@ -98,6 +99,7 @@ struct EDITOR {
     EDITOR_SCENE_IO scene_io;
     EDITOR_SCENE_TABS scene_tabs;  // the other scenes that are open
     EDITOR_GAME_LIB game_lib;
+    EDITOR_SCRIPTS scripts;
     EDITOR_PLAY play;
     EDITOR_ASSETS assets;
     EDITOR_ANIMATION animation;

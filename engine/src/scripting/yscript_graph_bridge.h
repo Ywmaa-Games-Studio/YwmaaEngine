@@ -123,6 +123,8 @@ typedef struct YSGRAPH_NODE {
     b8 selected;
     b8 is_lifecycle;  // True for the 5 built-in engine lifecycle event hooks.
     b8 is_ghost;      // True for unused lifecycle stubs omitted from `.yscript` until wired.
+    b8 has_breakpoint;
+    b8 is_debug_current;
     u32 source_line;
     f32 exec_highlight;
 
@@ -196,6 +198,11 @@ typedef struct YSCRIPT_GRAPH {
     u32 diagnostic_count;
     u32 diagnostic_cap;
 
+    u32* breakpoints;
+    u32 breakpoint_count;
+    u32 breakpoint_cap;
+    u32 debug_current_line;
+
     u32 next_node_id;
     b8 has_errors;
 } YSCRIPT_GRAPH;
@@ -264,5 +271,14 @@ YAPI b8 yscript_graph_link_is_active(const YSCRIPT_GRAPH* graph, u32 link_index)
 
 /** @brief Returns true if an output socket of `out_type` can wire into an input socket of `in_type`. */
 YAPI b8 yscript_graph_sockets_compatible(E_YSGRAPH_SOCKET_TYPE out_type, E_YSGRAPH_SOCKET_TYPE in_type);
+
+// ---- Synced Breakpoints & Debug Current Line ----
+YAPI b8 yscript_graph_breakpoint_toggle_line(YSCRIPT_GRAPH* graph, u32 line);
+YAPI b8 yscript_graph_breakpoint_set_line(YSCRIPT_GRAPH* graph, u32 line, b8 enabled);
+YAPI b8 yscript_graph_breakpoint_has_line(const YSCRIPT_GRAPH* graph, u32 line);
+YAPI b8 yscript_graph_breakpoint_toggle_node(YSCRIPT_GRAPH* graph, u32 node_id);
+YAPI void yscript_graph_breakpoint_clear_all(YSCRIPT_GRAPH* graph);
+YAPI u32 yscript_graph_breakpoint_lines(const YSCRIPT_GRAPH* graph, u32* out_lines, u32 max_lines);
+YAPI void yscript_graph_debug_set_current_line(YSCRIPT_GRAPH* graph, u32 line);
 
 #endif  // YSCRIPT_GRAPH_ENABLED

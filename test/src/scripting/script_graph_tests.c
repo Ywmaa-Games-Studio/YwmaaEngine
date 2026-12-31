@@ -445,12 +445,61 @@ static u8 test_script_graph_exec_highlight(void) {
     return true;
 }
 
+static u8 test_script_graph_breakpoints_and_debug_sync(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+
+    const char* src =
+        "var speed: float = 2.0;\n"
+        "func on_update(dt: float) {\n"
+        "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
+        "}\n";
+    YSCRIPT_GRAPH* g = yscript_graph_from_source(src, strlen(src), 0);
+    expect_to_be_true(g != 0);
+
+    // Find the `translate` call node and toggle breakpoint via node.
+    u32 call_id = YSGRAPH_NONE;
+    for (u32 i = 0; i < g->node_count; ++i) {
+        if (g->nodes[i].kind == YSGRAPH_NODE_CALL) { call_id = g->nodes[i].id; break; }
+    }
+    expect_to_be_true(call_id != YSGRAPH_NONE);
+    expect_to_be_true(yscript_graph_breakpoint_toggle_node(g, call_id));
+    i32 cidx = yscript_graph_node_find(g, call_id);
+    expect_to_be_true(cidx >= 0 && g->nodes[cidx].has_breakpoint);
+    const u32 orig_line = g->nodes[cidx].source_line;
+    expect_to_be_true(yscript_graph_breakpoint_has_line(g, orig_line));
+
+    // Debug current line sets is_debug_current.
+    yscript_graph_debug_set_current_line(g, orig_line);
+    expect_to_be_true(g->nodes[cidx].is_debug_current);
+
+    // Sync with an inserted blank line at top remaps breakpoint to shifted line.
+    const char* shifted =
+        "\n"
+        "var speed: float = 2.0;\n"
+        "func on_update(dt: float) {\n"
+        "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
+        "}\n";
+    expect_to_be_true(yscript_graph_sync_from_source(g, shifted, strlen(shifted)));
+    cidx = yscript_graph_node_find(g, call_id);
+    expect_to_be_true(cidx >= 0 && g->nodes[cidx].has_breakpoint);
+    expect_to_be_true(g->nodes[cidx].source_line == orig_line + 1U);
+    expect_to_be_true(yscript_graph_breakpoint_has_line(g, orig_line + 1U));
+
+    yscript_graph_breakpoint_clear_all(g);
+    expect_should_be(0, (long long)yscript_graph_breakpoint_lines(g, 0, 0));
+
+    yscript_graph_destroy(g);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_script_graph_breakpoints_and_debug_sync"));
+    return true;
+}
+
 void script_graph_register_tests(void) {
     test_manager_register_test(test_script_graph_lossless_roundtrip, "script_graph: lossless text -> graph -> text round-trip and error recovery");
     test_manager_register_test(test_script_graph_layout_and_sync, "script_graph: compact # @layout metadata and live sync auto-layout");
     test_manager_register_test(test_script_graph_authoring_runs_in_vm, "script_graph: visual authoring OnUpdate/OnTriggerEnter runs in VM");
     test_manager_register_test(test_script_graph_validation_and_fuel_guard, "script_graph: socket types, cycle rejection, and While(true) fuel guard");
     test_manager_register_test(test_script_graph_exec_highlight, "script_graph: live execution trace highlighting and decay");
+    test_manager_register_test(test_script_graph_breakpoints_and_debug_sync, "script_graph: synced breakpoints remap across live sync and debug line");
 }
 
 #else

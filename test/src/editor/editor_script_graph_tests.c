@@ -7,6 +7,7 @@
 #include <assets/asset_registry.h>
 #include <core/ymemory.h>
 #include <core/yname.h>
+#include <core/ystring.h>
 #include <editor_internal.h>
 #include <io/file_watch.h>
 #include <io/filesystem.h>
@@ -336,9 +337,233 @@ static u8 test_editor_anim_and_script_graph_unification(void) {
     return true;
 }
 
+static u8 test_editor_script_code_ide_and_debugger(void) {
+    if (!yname_system_init()) return false;
+    if (filesystem_exists(SG_TEST_FOLDER "_ide")) {
+        filesystem_list(SG_TEST_FOLDER "_ide", sg_remove_entry, SG_TEST_FOLDER "_ide");
+        filesystem_remove(SG_TEST_FOLDER "_ide");
+    }
+    expect_to_be_true(filesystem_create_parent_folders(SG_TEST_FOLDER "_ide/.ywmaa/x"));
+    const char* api_json =
+        "{\"components\":[{\"name\":\"Stamina\",\"doc\":\"Energy pool\",\"properties\":[{\"name\":\"current\",\"type\":\"float\",\"doc\":\"Current stamina\"}]}]}";
+    expect_to_be_true(filesystem_write_file(SG_TEST_FOLDER "_ide/.ywmaa/yscript_api.json", api_json, strlen(api_json)));
+
+    const char* script_src =
+        "var speed: float = 3.0;\n"           // line 1
+        "func calc(x: float) -> float {\n"    // line 2
+        "    return x * 2.0;\n"               // line 3
+        "}\n"                                 // line 4
+        "func on_update(dt: float) {\n"       // line 5
+        "    var d: float = speed * dt;\n"    // line 6
+        "    var total: float = calc(d);\n"   // line 7
+        "    speed = total;\n"                // line 8
+        "}\n";                                // line 9
+
+    EDITOR* editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
+    memset(editor, 0, sizeof(EDITOR));
+    snprintf(editor->project.folder, sizeof(editor->project.folder), "%s", SG_TEST_FOLDER "_ide");
+    editor->has_project = editor->is_open = true;
+    editor_context_init(editor);
+    panel_script_graph_init(&editor->script_graph);
+    PANEL_SCRIPT_GRAPH_STATE* st = &editor->script_graph;
+    st->graph = yscript_graph_from_source(script_src, strlen(script_src), 0);
+    st->current_text = string_duplicate(script_src);
+    st->saved_text = string_duplicate(script_src);
+
+    UI_CONTEXT ui;
+    ui_context_create(&(UI_CONFIG){.measure_text = sg_measure_text, .default_backend = UI_BACKEND_RENDERED}, &ui);
+    ui_context_set_current(&ui);
+
+    // Build Script Code pane -> attaches syntax highlight runs and loads API JSON.
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_code_build(editor);
+    ui_end_frame();
+    UI_BOX* area = ui_box_from_id(st->code.area_id);
+    expect_to_be_true(area != 0 && area->run_count > 0);
+    expect_to_be_true((area->flags & UI_BOX_FLAG_ACCEPT_TAB) != 0);
+    expect_to_be_true(st->code.api_catalog.component_count >= 1U);
+
+    // Tab while focused in Script Code inserts 4 spaces and keeps focus inside the editor.
+    ui_focus_set(st->code.area_id);
+    ui.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 0, .anchor = 0};
+    ui_event_key(UI_KEY_TAB, 0);
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_code_build(editor);
+    ui_end_frame();
+    expect_should_be(st->code.area_id, ui_focus_get());
+    expect_to_be_true(strncmp(st->code_buf, "    var speed", 13) == 0);
+    ui_event_key(UI_KEY_TAB, UI_MODIFIER_SHIFT);
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_code_build(editor);
+    ui_end_frame();
+    expect_should_be(st->code.area_id, ui_focus_get());
+    expect_to_be_true(strncmp(st->code_buf, "var speed", 9) == 0);
+
+    // Toggle breakpoint on line 7 -> syncs directly to graph node on line 7.
+    expect_to_be_true(yscript_graph_breakpoint_toggle_line(st->graph, 7U));
+    b8 bp_on_node = false;
+    for (u32 i = 0; i < st->graph->node_count; ++i) {
+        if (st->graph->nodes[i].source_line == 7U && st->graph->nodes[i].has_breakpoint) bp_on_node = true;
+    }
+    expect_to_be_true(bp_on_node);
+
+    // Start interactive debug session -> pauses at line 7 and marks graph node current.
+    expect_to_be_true(panel_script_code_debug_start(editor, false, 0.5f));
+    YSCRIPT_DEBUG_STATE ds = {0};
+    expect_to_be_true(script_yscript_debug_state_get(st->code.dbg.rt, st->code.dbg.inst, &ds));
+    expect_to_be_true(ds.paused && ds.paused_line == 7U);
+    b8 cur_on_node = false;
+    for (u32 i = 0; i < st->graph->node_count; ++i) {
+        if (st->graph->nodes[i].source_line == 7U && st->graph->nodes[i].is_debug_current) cur_on_node = true;
+    }
+    expect_to_be_true(cur_on_node);
+
+    // Add watch expression & step into `calc`, then continue to finish.
+    expect_to_be_true(panel_script_code_watch_add(editor, "d"));
+    expect_to_be_true(panel_script_code_debug_step(editor, YSCRIPT_DEBUG_STEP_INTO));
+    expect_to_be_true(script_yscript_debug_state_get(st->code.dbg.rt, st->code.dbg.inst, &ds));
+    expect_to_be_true(ds.paused && strcmp(ds.paused_func, "calc") == 0);
+    char wval[128], wtyp[32];
+    expect_to_be_true(script_yscript_debug_eval_watch(st->code.dbg.rt, st->code.dbg.inst, 0, "x", wval, sizeof(wval), wtyp, sizeof(wtyp)));
+    expect_to_be_true(strcmp(wval, "1.5") == 0);
+
+    // Build both panes while paused with drawer open.
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_code_build(editor);
+    panel_script_graph_build(editor);
+    ui_end_frame();
+
+    expect_to_be_true(panel_script_code_debug_continue(editor, 0.5f));
+    panel_script_code_debug_stop(editor);
+
+    // Inline diagnostic appears when editing invalid code; autocomplete completes & applies.
+    const char* bad_src = "func on_update(dt: float) {\n    var x: float = ;\n}\n";
+    expect_to_be_true(panel_script_graph_apply_source(editor, bad_src, strlen(bad_src), false, "Bad", 0));
+    const YSCRIPT_ANALYSIS_DIAG* diags = 0;
+    expect_to_be_true(yscript_analysis_diagnostics(st->code.analysis, &diags) >= 1U);
+
+    // Completion apply test.
+    const char* ac_src = "func on_update(dt: float) {\n    tran\n}\n";
+    expect_to_be_true(panel_script_graph_apply_source(editor, ac_src, strlen(ac_src), false, "AC", 0));
+    const u32 cur = (u32)(strstr(ac_src, "tran") - ac_src) + 4U;
+    st->code.ac_count = yscript_analysis_complete(st->code.analysis, &st->code.api_catalog, cur, st->code.ac_items, SC_MAX_COMPLETIONS, &st->code.ac_replace_start, &st->code.ac_replace_end);
+    u32 tr_idx = 0;
+    b8 found_tr = false;
+    for (u32 i = 0; i < st->code.ac_count; ++i) {
+        if (strcmp(st->code.ac_items[i].label, "translate") == 0) { tr_idx = i; found_tr = true; break; }
+    }
+    expect_to_be_true(found_tr);
+    expect_to_be_true(panel_script_code_apply_completion(editor, tr_idx));
+    expect_to_be_true(strstr(st->code_buf, "translate") != 0);
+
+    panel_script_graph_destroy(st);
+    ui_context_destroy(&ui);
+    yfree(editor);
+    if (filesystem_exists(SG_TEST_FOLDER "_ide")) {
+        filesystem_list(SG_TEST_FOLDER "_ide", sg_remove_entry, SG_TEST_FOLDER "_ide");
+        filesystem_remove(SG_TEST_FOLDER "_ide");
+    }
+    return true;
+}
+
+static const UI_BOX* sg_box_find(const UI_CONTEXT* ui, const char* name) {
+    for (u32 i = 1; i < ui->box_capacity; ++i) {
+        const UI_BOX* box = &ui->boxes[i];
+        if (!box->id || box->last_frame_touched != ui->frame_index) continue;
+        if ((box->label && strcmp(box->label, name) == 0) ||
+            (box->text && box->text_length == strlen(name) && memcmp(box->text, name, box->text_length) == 0)) {
+            return box;
+        }
+    }
+    return 0;
+}
+
+static void sg_frame(EDITOR* editor, const UI_INPUT* input) {
+    ui_input_set(input);
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_graph_build(editor);
+    ui_end_frame();
+}
+
+static b8 sg_click(EDITOR* editor, UI_CONTEXT* ui, const char* name) {
+    const UI_BOX* box = sg_box_find(ui, name);
+    if (!box) return false;
+    const Vector2 pt = {{{box->rect.x + box->rect.w * 0.5f, box->rect.y + box->rect.h * 0.5f}}};
+    UI_INPUT down = {.delta_time = 0.016f, .pointers = {{.position = pt, .buttons = UI_POINTER_BUTTON_LEFT}}, .pointer_count = 1};
+    UI_INPUT up = {.delta_time = 0.016f, .pointers = {{.position = pt, .buttons = 0}}, .pointer_count = 1};
+    sg_frame(editor, &down);
+    sg_frame(editor, &up);
+    return true;
+}
+
+static u8 test_editor_script_graph_categorized_add_menu(void) {
+    if (!yname_system_init()) return false;
+    const UI_THEME saved_theme = *ui_theme_get();
+    UI_CONTEXT ui;
+    ui_context_create(&(UI_CONFIG){.measure_text = sg_measure_text, .default_backend = UI_BACKEND_RENDERED}, &ui);
+    ui_context_set_current(&ui);
+    UI_THEME compact = ui_theme_default_dark();
+    ui_theme_density_set(&compact, UI_DENSITY_COMPACT);
+    ui_theme_set(&compact);
+
+    EDITOR* editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
+    memset(editor, 0, sizeof(EDITOR));
+    panel_script_graph_init(&editor->script_graph);
+    PANEL_SCRIPT_GRAPH_STATE* st = &editor->script_graph;
+    st->graph = yscript_graph_from_source(sg_initial_src, strlen(sg_initial_src), 0);
+    expect_to_be_true(st->graph != 0);
+    const u32 orig_nodes = st->graph->node_count;
+    UI_INPUT idle = {.delta_time = 0.016f};
+
+    // Open categorized Add menu and verify fixed width, scrollable body, and category rows.
+    st->add_menu_requested = true;
+    st->add_menu_pos = (Vector2){{{200.0f, 120.0f}}};
+    st->add_world_pos = (Vector2){{{260.0f, 180.0f}}};
+    sg_frame(editor, &idle);
+    sg_frame(editor, &idle);
+    const UI_BOX* menu = sg_box_find(&ui, "##sg_add_menu");
+    const UI_BOX* scroll = sg_box_find(&ui, "##add_scroll");
+    expect_to_be_true(menu != 0 && menu->rect.w >= 240.0f && menu->rect.w <= 320.0f);
+    expect_to_be_true(scroll != 0 && scroll->rect.h > 0.0f && scroll->rect.h <= 340.0f);
+    expect_to_be_true(sg_box_find(&ui, "Flow") != 0);
+    expect_to_be_true(sg_box_find(&ui, "Transform") != 0);
+    expect_to_be_true(sg_box_find(&ui, "Math") != 0);
+    expect_to_be_true(sg_box_find(&ui, "Variables") != 0);
+
+    // Click "Math" category submenu -> click "Add (+)" -> spawns a Math node.
+    expect_to_be_true(sg_click(editor, &ui, "Math"));
+    sg_frame(editor, &idle);
+    expect_to_be_true(sg_click(editor, &ui, "Add (+)"));
+    expect_should_be(orig_nodes + 1, st->graph->node_count);
+    expect_should_be(YSGRAPH_NODE_MATH, st->graph->nodes[orig_nodes].kind);
+
+    // Re-open menu, filter for "translate", submit with Enter -> spawns translate call node.
+    st->add_menu_requested = true;
+    sg_frame(editor, &idle);
+    strcpy(st->add_filter, "translate");
+    sg_frame(editor, &idle);
+    ui_event_key(UI_KEY_ENTER, 0);
+    sg_frame(editor, &idle);
+    expect_should_be(orig_nodes + 2, st->graph->node_count);
+    expect_should_be(YSGRAPH_NODE_CALL, st->graph->nodes[orig_nodes + 1].kind);
+    expect_to_be_true(strcmp(st->graph->nodes[orig_nodes + 1].name, "translate") == 0);
+
+    panel_script_graph_destroy(st);
+    ui_context_destroy(&ui);
+    ui_theme_set(&saved_theme);
+    yfree(editor);
+    return true;
+}
+
 void editor_script_graph_register_tests(void) {
     test_manager_register_test(test_editor_script_graph_panel_roundtrip_undo_save, "Script Graph Panel: live bi-directional sync, Code node, undo/redo, save, and test tick");
     test_manager_register_test(test_editor_anim_and_script_graph_unification, "Graph Panels: anim link-drop auto-wiring, SM drop, multi-select, and presets");
+    test_manager_register_test(test_editor_script_code_ide_and_debugger, "Script Code Panel: highlight runs, diagnostics, autocomplete, synced breakpoints, VM debugger");
+    test_manager_register_test(test_editor_script_graph_categorized_add_menu, "Script Graph Panel: categorized scrollable Add menu and search submit");
 }
 
 #else

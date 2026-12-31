@@ -100,9 +100,23 @@ static b8 is_punctuation(u32 cp) {
            (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2030 && cp <= 0x205E) || (cp >= 0x3001 && cp <= 0x3003);
 }
 
-// Part of a word for Ctrl+arrow moves: letters, digits, marks.
+// Identifier/connector characters that count as part of a word even though is_punctuation()
+// keeps them neutral for RTL detection.
+static b8 is_word_connector(u32 cp) {
+    return cp == '_' || cp == '$' || cp == 0x203F || cp == 0x2040 || cp == 0x2054 ||
+           cp == 0xFE33 || cp == 0xFE34 || (cp >= 0xFE4D && cp <= 0xFE4F) || cp == 0xFF3F;
+}
+
+// Part of a word for Ctrl+arrow moves and double-click selection: letters, digits, marks,
+// and identifier connectors such as '_'.
 static b8 is_word(u32 cp) {
-    return cp != 0xFFFFFFFF && !is_space(cp) && !is_punctuation(cp);
+    return cp != 0xFFFFFFFF && (is_word_connector(cp) || (!is_space(cp) && !is_punctuation(cp)));
+}
+
+static u8 word_class(u32 cp) {
+    if (is_word(cp)) return 2;
+    if (is_space(cp)) return 1;
+    return 0;
 }
 //END Character classes
 
@@ -212,17 +226,25 @@ void ui_text_edit_set_cursor(const UI_TEXT_EDIT_BUFFER* buffer, UI_TEXT_EDIT_STA
 void ui_text_edit_word_at(const UI_TEXT_EDIT_BUFFER* buffer, u32 offset, u32* out_start, u32* out_end) {
     if (offset > buffer->length) offset = buffer->length;
     offset = utf8_boundary_at_or_before(buffer->text, offset);
-    b8 in_word = offset < buffer->length && is_word(codepoint_at(buffer, offset));
-    if (!in_word && offset > 0 && is_word(codepoint_at(buffer, utf8_previous(buffer->text, offset)))) in_word = true;
+    u8 cls = 1;
+    if (offset < buffer->length) {
+        u32 cp = codepoint_at(buffer, offset);
+        cls = cp == '\n' ? 1 : word_class(cp);
+    }
+    if (cls != 2 && offset > 0) {
+        u32 prev_cp = codepoint_at(buffer, utf8_previous(buffer->text, offset));
+        if (prev_cp != '\n' && is_word(prev_cp)) cls = 2;
+        else if (offset == buffer->length && prev_cp != '\n') cls = word_class(prev_cp);
+    }
     u32 start = offset, end = offset;
     while (start > 0) {
         u32 previous = utf8_previous(buffer->text, start), cp = codepoint_at(buffer, previous);
-        if (is_word(cp) != in_word || cp == '\n') break;
+        if (word_class(cp) != cls || cp == '\n') break;
         start = previous;
     }
     while (end < buffer->length) {
         u32 cp, n = utf8_decode(buffer->text, buffer->length, end, &cp);
-        if (is_word(cp) != in_word || cp == '\n') break;
+        if (word_class(cp) != cls || cp == '\n') break;
         end += n;
     }
     *out_start = start;

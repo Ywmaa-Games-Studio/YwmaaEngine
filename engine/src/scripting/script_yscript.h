@@ -43,3 +43,51 @@ YAPI const struct YSCRIPT_IR* script_yscript_module_ir(const YSCRIPT_RUNTIME* ru
 
 /** @brief Parses and canonically formats YScript source (preserving comments/trivia and recovered errors). Returns NULL when disabled. */
 YAPI char* script_yscript_format_source(const char* source, u64 length, const ALLOCATOR* alloc, u64* out_length);
+
+// ---- Bytecode VM Debugger ----
+
+#define YSCRIPT_DEBUG_MAX_BREAKPOINTS 64U
+
+typedef enum E_YSCRIPT_DEBUG_STEP {
+    YSCRIPT_DEBUG_CONTINUE = 0,
+    YSCRIPT_DEBUG_STEP_INTO,
+    YSCRIPT_DEBUG_STEP_OVER,
+    YSCRIPT_DEBUG_STEP_OUT,
+} E_YSCRIPT_DEBUG_STEP;
+
+typedef struct YSCRIPT_DEBUG_FRAME {
+    char func_name[64];
+    u32 func_idx;
+    u32 line;
+    u32 pc;
+} YSCRIPT_DEBUG_FRAME;
+
+typedef struct YSCRIPT_DEBUG_VAR {
+    char name[64];
+    char type_name[32];
+    char value[128];
+    b8 is_global;
+    b8 is_param;
+    b8 is_const;
+} YSCRIPT_DEBUG_VAR;
+
+typedef struct YSCRIPT_DEBUG_STATE {
+    b8 enabled;
+    b8 paused;
+    u32 paused_line;
+    u32 paused_func_idx;
+    char paused_func[64];
+    u32 stack_depth;
+    u64 fuel_used;
+} YSCRIPT_DEBUG_STATE;
+
+YAPI b8 script_yscript_debug_set_enabled(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, b8 enabled);
+YAPI b8 script_yscript_debug_set_breakpoints(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, const u32* lines, u32 count);
+YAPI b8 script_yscript_debug_request_pause(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance);
+YAPI E_YSCRIPT_STATUS script_yscript_debug_resume(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, E_YSCRIPT_DEBUG_STEP mode);
+YAPI b8 script_yscript_debug_abort(YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance);
+YAPI b8 script_yscript_debug_state_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, YSCRIPT_DEBUG_STATE* out_state);
+YAPI u32 script_yscript_debug_callstack_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, YSCRIPT_DEBUG_FRAME* out_frames, u32 max_frames);
+YAPI u32 script_yscript_debug_locals_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, u32 frame_depth, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars);
+YAPI u32 script_yscript_debug_globals_get(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars);
+YAPI b8 script_yscript_debug_eval_watch(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTANCE_HANDLE instance, u32 frame_depth, const char* expr, char* out_value, u32 out_cap, char* out_type, u32 out_type_cap);

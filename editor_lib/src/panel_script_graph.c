@@ -76,7 +76,11 @@ static Color sg_header_color(const YSGRAPH_NODE* n) {
         c.g = c.g * 0.45f + 0.14f;
         c.b = c.b * 0.45f + 0.16f;
     }
-    if (n->exec_highlight > 0.0f) {
+    if (n->is_debug_current) {
+        c.r = c.r + (0.96f - c.r) * 0.65f;
+        c.g = c.g + (0.74f - c.g) * 0.65f;
+        c.b = c.b + (0.16f - c.b) * 0.65f;
+    } else if (n->exec_highlight > 0.0f) {
         f32 t = n->exec_highlight > 1.0f ? 1.0f : n->exec_highlight;
         c.r = c.r + (0.18f - c.r) * (0.55f * t);
         c.g = c.g + (0.86f - c.g) * (0.55f * t);
@@ -117,26 +121,6 @@ static b8 ends_with_ci(const char* path, const char* ending) {
         if (c != ending[i]) return false;
     }
     return true;
-}
-
-static b8 sg_str_contains_ci(const char* hay, const char* needle) {
-    if (!needle || !needle[0]) return true;
-    if (!hay) return false;
-    const u64 nlen = strlen(needle);
-    const u64 hlen = strlen(hay);
-    if (nlen > hlen) return false;
-    for (u64 i = 0; i + nlen <= hlen; ++i) {
-        b8 match = true;
-        for (u64 j = 0; j < nlen; ++j) {
-            char a = hay[i + j];
-            char b = needle[j];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b) { match = false; break; }
-        }
-        if (match) return true;
-    }
-    return false;
 }
 
 static void str_dup_replace(char** slot, const char* src) {
@@ -204,6 +188,7 @@ static void code_buf_set(PANEL_SCRIPT_GRAPH_STATE* state, const char* text) {
     if (len > 0) memcpy(state->code_buf, s, len);
     state->code_buf[len] = '\0';
     state->code_buf_dirty = false;
+    panel_script_code_on_source_changed(&state->code, s, len);
 }
 
 static void refresh_dirty_and_status(PANEL_SCRIPT_GRAPH_STATE* state) {
@@ -376,6 +361,7 @@ void panel_script_graph_init(PANEL_SCRIPT_GRAPH_STATE* state) {
     state->auto_layout_on_sync = true;
     snprintf(state->new_var_name, sizeof(state->new_var_name), "speed");
     snprintf(state->new_var_init, sizeof(state->new_var_init), "1.0");
+    panel_script_code_init(&state->code);
 }
 
 void panel_script_graph_reset(PANEL_SCRIPT_GRAPH_STATE* state) {
@@ -420,10 +406,12 @@ void panel_script_graph_reset(PANEL_SCRIPT_GRAPH_STATE* state) {
     state->synced_node_id = YSGRAPH_NONE;
     state->synced_var_idx = -1;
     ui_graph_init(&state->graph_ui);
+    panel_script_code_reset(&state->code);
 }
 
 void panel_script_graph_destroy(PANEL_SCRIPT_GRAPH_STATE* state) {
     if (!state) return;
+    panel_script_code_destroy(&state->code);
     panel_script_graph_reset(state);
     if (state->code_buf) {
         yfree(state->code_buf);
@@ -928,7 +916,10 @@ static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
 }
 
 typedef struct SG_ADD_SPEC {
+    const char* category;
+    u32 group;
     const char* label;
+    const char* keywords;
     E_YSGRAPH_NODE_KIND kind;
     const char* name;
     b8 has_flow_in;
@@ -938,44 +929,48 @@ typedef struct SG_ADD_SPEC {
 } SG_ADD_SPEC;
 
 static const SG_ADD_SPEC sg_add_specs[] = {
-    {"Function: Custom",             YSGRAPH_NODE_EVENT,     "helper_fn",                   false, true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
-    {"Flow: If / Branch",            YSGRAPH_NODE_BRANCH,    "",                            true,  true,  YSGRAPH_SOCK_BOOL,   YSGRAPH_SOCK_FLOW},
-    {"Flow: While",                  YSGRAPH_NODE_WHILE,     "",                            true,  true,  YSGRAPH_SOCK_BOOL,   YSGRAPH_SOCK_FLOW},
-    {"Flow: Return",                 YSGRAPH_NODE_RETURN,    "",                            true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
-    {"Call: Log",                    YSGRAPH_NODE_CALL,      "log",                         true,  true,  YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOW},
-    {"Call: Print",                  YSGRAPH_NODE_CALL,      "print",                       true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
-    {"Transform: Translate",         YSGRAPH_NODE_CALL,      "translate",                   true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Transform: Set Position",      YSGRAPH_NODE_CALL,      "set_position",                true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Transform: Get Position",      YSGRAPH_NODE_PURE_CALL, "get_position",                false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_VEC},
-    {"Transform: Rotate Axis",       YSGRAPH_NODE_CALL,      "rotate_axis_angle",           true,  true,  YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_FLOW},
-    {"Transform: Set Scale",         YSGRAPH_NODE_CALL,      "set_scale",                   true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Input: Action Down",           YSGRAPH_NODE_PURE_CALL, "Input.action_down",           false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_BOOL},
-    {"Input: Action Just Pressed",   YSGRAPH_NODE_PURE_CALL, "Input.action_just_pressed",   false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_BOOL},
-    {"Input: Action Value",          YSGRAPH_NODE_PURE_CALL, "Input.action_value",          false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOAT},
-    {"Input: Action Vector2",        YSGRAPH_NODE_PURE_CALL, "Input.action_vector2",        false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_VEC},
-    {"Physics: Add Force",           YSGRAPH_NODE_CALL,      "Physics.add_force",           true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Physics: Add Impulse",         YSGRAPH_NODE_CALL,      "Physics.add_impulse",         true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Physics: Set Velocity",        YSGRAPH_NODE_CALL,      "Physics.set_velocity",        true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
-    {"Audio: Play",                  YSGRAPH_NODE_CALL,      "Audio.play",                  true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
-    {"Audio: Stop",                  YSGRAPH_NODE_CALL,      "Audio.stop",                  true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
-    {"Events: Emit",                 YSGRAPH_NODE_CALL,      "Events.emit",                 true,  true,  YSGRAPH_SOCK_NAME,   YSGRAPH_SOCK_FLOW},
-    {"Entity: Spawn",                YSGRAPH_NODE_CALL,      "Entity.spawn",                true,  true,  YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOW},
-    {"Entity: Despawn",              YSGRAPH_NODE_CALL,      "Entity.despawn",              true,  true,  YSGRAPH_SOCK_ENTITY, YSGRAPH_SOCK_FLOW},
-    {"Entity: Find",                 YSGRAPH_NODE_PURE_CALL, "Entity.find",                 false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_ENTITY},
-    {"Var: Set Variable",            YSGRAPH_NODE_SET_VAR,   "x",                           true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
-    {"Var: Get Variable",            YSGRAPH_NODE_GET_VAR,   "x",                           false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
-    {"Var: Local Variable",          YSGRAPH_NODE_LOCAL_VAR, "tmp",                         true,  true,  YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_FLOW},
-    {"Math: Add (+)",                YSGRAPH_NODE_MATH,      "+",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
-    {"Math: Subtract (-)",           YSGRAPH_NODE_MATH,      "-",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
-    {"Math: Multiply (*)",           YSGRAPH_NODE_MATH,      "*",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
-    {"Math: Divide (/)",             YSGRAPH_NODE_MATH,      "/",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
-    {"Math: Compare (==)",           YSGRAPH_NODE_MATH,      "==",                          false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
-    {"Math: Greater (>)",            YSGRAPH_NODE_MATH,      ">",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
-    {"Math: Less (<)",               YSGRAPH_NODE_MATH,      "<",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
-    {"Math: Vector3",                YSGRAPH_NODE_MAKE_VEC,  "Vector3",                     false, false, YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_VEC},
-    {"Math: Const",                  YSGRAPH_NODE_CONST,     "0.0",                         false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
-    {"Fallback: Code",               YSGRAPH_NODE_CODE,      "# custom code",               true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
-    {"Fallback: Expression",         YSGRAPH_NODE_EXPR,      "0.0",                         false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
+    // Group 0: Control flow & functions
+    {"Flow",      0, "If / Branch",         "branch if",        YSGRAPH_NODE_BRANCH,    "",                            true,  true,  YSGRAPH_SOCK_BOOL,   YSGRAPH_SOCK_FLOW},
+    {"Flow",      0, "While",               "loop",             YSGRAPH_NODE_WHILE,     "",                            true,  true,  YSGRAPH_SOCK_BOOL,   YSGRAPH_SOCK_FLOW},
+    {"Flow",      0, "Return",              "",                 YSGRAPH_NODE_RETURN,    "",                            true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
+    {"Function",  0, "Custom Function",     "func custom event",YSGRAPH_NODE_EVENT,     "helper_fn",                   false, true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
+    // Group 1: Engine APIs
+    {"Transform", 1, "Translate",           "translate move",   YSGRAPH_NODE_CALL,      "translate",                   true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Transform", 1, "Set Position",        "set_position",     YSGRAPH_NODE_CALL,      "set_position",                true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Transform", 1, "Get Position",        "get_position",     YSGRAPH_NODE_PURE_CALL, "get_position",                false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_VEC},
+    {"Transform", 1, "Rotate Axis",         "rotate_axis_angle",YSGRAPH_NODE_CALL,      "rotate_axis_angle",           true,  true,  YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_FLOW},
+    {"Transform", 1, "Set Scale",           "set_scale",        YSGRAPH_NODE_CALL,      "set_scale",                   true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Input",     1, "Action Down",         "action_down",      YSGRAPH_NODE_PURE_CALL, "Input.action_down",           false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_BOOL},
+    {"Input",     1, "Action Just Pressed", "action_just_pressed", YSGRAPH_NODE_PURE_CALL, "Input.action_just_pressed", false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_BOOL},
+    {"Input",     1, "Action Value",        "action_value",     YSGRAPH_NODE_PURE_CALL, "Input.action_value",          false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOAT},
+    {"Input",     1, "Action Vector2",      "action_vector2",   YSGRAPH_NODE_PURE_CALL, "Input.action_vector2",        false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_VEC},
+    {"Physics",   1, "Add Force",           "add_force",        YSGRAPH_NODE_CALL,      "Physics.add_force",           true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Physics",   1, "Add Impulse",         "add_impulse",      YSGRAPH_NODE_CALL,      "Physics.add_impulse",         true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Physics",   1, "Set Velocity",        "set_velocity",     YSGRAPH_NODE_CALL,      "Physics.set_velocity",        true,  true,  YSGRAPH_SOCK_VEC,    YSGRAPH_SOCK_FLOW},
+    {"Audio",     1, "Play",                "audio play",       YSGRAPH_NODE_CALL,      "Audio.play",                  true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
+    {"Audio",     1, "Stop",                "audio stop",       YSGRAPH_NODE_CALL,      "Audio.stop",                  true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
+    {"Entity",    1, "Spawn",               "entity spawn",     YSGRAPH_NODE_CALL,      "Entity.spawn",                true,  true,  YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOW},
+    {"Entity",    1, "Despawn",             "entity despawn",   YSGRAPH_NODE_CALL,      "Entity.despawn",              true,  true,  YSGRAPH_SOCK_ENTITY, YSGRAPH_SOCK_FLOW},
+    {"Entity",    1, "Find",                "entity find",      YSGRAPH_NODE_PURE_CALL, "Entity.find",                 false, false, YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_ENTITY},
+    {"Events",    1, "Emit",                "events emit",      YSGRAPH_NODE_CALL,      "Events.emit",                 true,  true,  YSGRAPH_SOCK_NAME,   YSGRAPH_SOCK_FLOW},
+    // Group 2: Variables & math
+    {"Variables", 2, "Set Variable",        "var set",          YSGRAPH_NODE_SET_VAR,   "x",                           true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
+    {"Variables", 2, "Get Variable",        "var get",          YSGRAPH_NODE_GET_VAR,   "x",                           false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
+    {"Variables", 2, "Local Variable",      "var local",        YSGRAPH_NODE_LOCAL_VAR, "tmp",                         true,  true,  YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_FLOW},
+    {"Math",      2, "Add (+)",             "plus",             YSGRAPH_NODE_MATH,      "+",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
+    {"Math",      2, "Subtract (-)",        "minus",            YSGRAPH_NODE_MATH,      "-",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
+    {"Math",      2, "Multiply (*)",        "mul",              YSGRAPH_NODE_MATH,      "*",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
+    {"Math",      2, "Divide (/)",          "div",              YSGRAPH_NODE_MATH,      "/",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_ANY},
+    {"Math",      2, "Compare (==)",        "eq equal",         YSGRAPH_NODE_MATH,      "==",                          false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
+    {"Math",      2, "Greater (>)",         "gt",               YSGRAPH_NODE_MATH,      ">",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
+    {"Math",      2, "Less (<)",            "lt",               YSGRAPH_NODE_MATH,      "<",                           false, false, YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_BOOL},
+    {"Math",      2, "Vector3",             "vec make",         YSGRAPH_NODE_MAKE_VEC,  "Vector3",                     false, false, YSGRAPH_SOCK_FLOAT,  YSGRAPH_SOCK_VEC},
+    {"Math",      2, "Const",               "constant literal", YSGRAPH_NODE_CONST,     "0.0",                         false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
+    // Group 3: Debug & fallback code
+    {"Debug",     3, "Log",                 "call log",         YSGRAPH_NODE_CALL,      "log",                         true,  true,  YSGRAPH_SOCK_STRING, YSGRAPH_SOCK_FLOW},
+    {"Debug",     3, "Print",               "call print",       YSGRAPH_NODE_CALL,      "print",                       true,  true,  YSGRAPH_SOCK_ANY,    YSGRAPH_SOCK_FLOW},
+    {"Code",      3, "Code Block",          "fallback code",    YSGRAPH_NODE_CODE,      "# custom code",               true,  true,  YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_FLOW},
+    {"Code",      3, "Expression",          "fallback expr",    YSGRAPH_NODE_EXPR,      "0.0",                         false, false, YSGRAPH_SOCK_FLOW,   YSGRAPH_SOCK_ANY},
 };
 
 static b8 add_spec_matches_drop(const PANEL_SCRIPT_GRAPH_STATE* state, b8 has_flow_in, b8 has_flow_out, E_YSGRAPH_SOCKET_TYPE data_in, E_YSGRAPH_SOCKET_TYPE data_out) {
@@ -1031,70 +1026,90 @@ static void spawn_node_and_maybe_connect(PANEL_SCRIPT_GRAPH_STATE* state, E_YSGR
     state->var_drop_index = -1;
     state->add_filter[0] = '\0';
     if (ui_focus_get() == ui_id_from_label("##sg_add_filter")) ui_focus_set(UI_ID_NONE);
-    ui_popup_close();
 }
 
+#define SG_ADD_MAX_VARS 64U
+
 static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened) {
-    if (!ui_menu_begin("##sg_add_menu", state->add_menu_pos)) {
+    if (!state || !state->graph) return;
+    const u32 spec_count = (u32)(sizeof(sg_add_specs) / sizeof(sg_add_specs[0]));
+    const u32 var_count = YMIN(state->graph->var_count, SG_ADD_MAX_VARS);
+    EDITOR_GRAPH_ADD_ITEM items[(sizeof(sg_add_specs) / sizeof(sg_add_specs[0])) + SG_ADD_MAX_VARS * 2U];
+    char var_labels[SG_ADD_MAX_VARS * 2U][96];
+    u32 item_count = 0;
+
+    // Built-in node specs (lifecycle hooks are always present as ghost stubs, never spawnable).
+    for (u32 i = 0; i < spec_count; ++i) {
+        const SG_ADD_SPEC* sp = &sg_add_specs[i];
+        if (!add_spec_matches_drop(state, sp->has_flow_in, sp->has_flow_out, sp->data_in, sp->data_out)) continue;
+        items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+            .category = sp->category,
+            .label = sp->label,
+            .keywords = sp->keywords,
+            .group = sp->group,
+            .user_index = i,
+        };
+    }
+
+    // Dynamic Get/Set entries for script variables placed under Variables.
+    for (u32 i = 0; i < var_count; ++i) {
+        const YSGRAPH_VAR* v = &state->graph->vars[i];
+        if (add_spec_matches_drop(state, false, false, YSGRAPH_SOCK_FLOW, YSGRAPH_SOCK_ANY)) {
+            char* glbl = var_labels[i * 2U];
+            snprintf(glbl, sizeof(var_labels[0]), "Get %s", v->name);
+            items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+                .category = "Variables",
+                .label = glbl,
+                .keywords = v->name,
+                .group = 2,
+                .user_index = spec_count + i * 2U,
+            };
+        }
+        if (add_spec_matches_drop(state, true, true, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_FLOW)) {
+            char* slbl = var_labels[i * 2U + 1U];
+            snprintf(slbl, sizeof(var_labels[0]), "Set %s", v->name);
+            items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+                .category = "Variables",
+                .label = slbl,
+                .keywords = v->name,
+                .group = 2,
+                .user_index = spec_count + i * 2U + 1U,
+            };
+        }
+    }
+
+    const EDITOR_GRAPH_ADD_MENU_DESC desc = {
+        .menu_key = "##sg_add_menu",
+        .filter_key = "##sg_add_filter",
+        .title = "Add",
+        .anchor = state->add_menu_pos,
+        .filter_buf = state->add_filter,
+        .filter_cap = sizeof(state->add_filter),
+        .just_opened = just_opened,
+        .force_flat_results = state->has_pending_drop,
+        .is_touch = sg_is_touch(state),
+        .items = items,
+        .item_count = item_count,
+    };
+
+    b8 picked = false;
+    u32 picked_idx = 0;
+    if (!editor_graph_add_menu_build(&desc, &picked, &picked_idx)) {
         state->has_pending_drop = false;
         return;
     }
-    const UI_ID filter_id = ui_id_from_label("##sg_add_filter");
-    const b8 is_new = just_opened || !ui_box_from_id(filter_id);
-    const u32 typed = ui_text_input("##sg_add_filter", state->add_filter, sizeof(state->add_filter));
-    if (is_new) ui_focus_move(filter_id);
-    ui_accessible_name("Search nodes");
-    b8 takes_first = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED);
-    b8 any_shown = false;
-
-    // Built-in node specs (lifecycle hooks are always present as ghost stubs, never spawnable).
-    const u32 count = (u32)(sizeof(sg_add_specs) / sizeof(sg_add_specs[0]));
-    for (u32 i = 0; i < count; ++i) {
-        const SG_ADD_SPEC* sp = &sg_add_specs[i];
-        if (!add_spec_matches_drop(state, sp->has_flow_in, sp->has_flow_out, sp->data_in, sp->data_out)) continue;
-        if (!sg_str_contains_ci(sp->label, state->add_filter)) continue;
-        any_shown = true;
-        if (ui_menu_item(sp->label) || takes_first) {
-            spawn_node_and_maybe_connect(state, sp->kind, sp->name);
-            ui_menu_end();
-            return;
+    if (!picked) return;
+    if (picked_idx < spec_count) {
+        const SG_ADD_SPEC* sp = &sg_add_specs[picked_idx];
+        spawn_node_and_maybe_connect(state, sp->kind, sp->name);
+    } else {
+        const u32 rel = picked_idx - spec_count;
+        const u32 vidx = rel / 2U;
+        if (vidx < state->graph->var_count) {
+            const YSGRAPH_VAR* v = &state->graph->vars[vidx];
+            spawn_node_and_maybe_connect(state, (rel & 1U) ? YSGRAPH_NODE_SET_VAR : YSGRAPH_NODE_GET_VAR, v->name);
         }
     }
-
-    // Dynamic Get/Set entries for every script variable.
-    for (u32 i = 0; i < state->graph->var_count; ++i) {
-        const YSGRAPH_VAR* v = &state->graph->vars[i];
-        char glbl[96], slbl[96];
-        snprintf(glbl, sizeof(glbl), "Get %s", v->name);
-        snprintf(slbl, sizeof(slbl), "Set %s", v->name);
-        if (add_spec_matches_drop(state, false, false, YSGRAPH_SOCK_FLOW, YSGRAPH_SOCK_ANY) && sg_str_contains_ci(glbl, state->add_filter)) {
-            any_shown = true;
-            ui_push_id_u64(50000U + i);
-            if (ui_menu_item(glbl) || takes_first) {
-                ui_pop_id();
-                spawn_node_and_maybe_connect(state, YSGRAPH_NODE_GET_VAR, v->name);
-                ui_menu_end();
-                return;
-            }
-            ui_pop_id();
-        }
-        if (add_spec_matches_drop(state, true, true, YSGRAPH_SOCK_ANY, YSGRAPH_SOCK_FLOW) && sg_str_contains_ci(slbl, state->add_filter)) {
-            any_shown = true;
-            ui_push_id_u64(60000U + i);
-            if (ui_menu_item(slbl) || takes_first) {
-                ui_pop_id();
-                spawn_node_and_maybe_connect(state, YSGRAPH_NODE_SET_VAR, v->name);
-                ui_menu_end();
-                return;
-            }
-            ui_pop_id();
-        }
-    }
-
-    if (!any_shown) {
-        ui_menu_item_ex("(No matching nodes)", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
-    }
-    ui_menu_end();
 }
 //END Canvas, Wire Drawing & Searchable Add / Drop Menu
 
@@ -1288,7 +1303,18 @@ static void inspector_commit_node_name(PANEL_SCRIPT_GRAPH_STATE* state, YSGRAPH_
     if (snap_sc) yfree(snap_sc);
 }
 
-static void inspector_panel_build(PANEL_SCRIPT_GRAPH_STATE* state) {
+void panel_script_graph_conflict_banner_build(EDITOR* editor) {
+    if (!editor) return;
+    conflict_banner_build(editor, &editor->script_graph);
+}
+
+void panel_script_graph_empty_state_build(EDITOR* editor, const char* key, const char* heading, const char* body) {
+    if (!editor) return;
+    empty_state_build(editor, key, heading, body);
+}
+
+static void inspector_panel_build(EDITOR* editor) {
+    PANEL_SCRIPT_GRAPH_STATE* state = &editor->script_graph;
     const UI_THEME* sizes = editor_sizes();
     UI_BOX* side = ui_column_begin("##sg_insp");
     side->size[UI_AXIS_X] = UI_FIXED(SG_SIDEBAR_RIGHT_W);
@@ -1413,6 +1439,13 @@ static void inspector_panel_build(PANEL_SCRIPT_GRAPH_STATE* state) {
         ui_pop_id();
     }
 
+    if (!n->is_ghost && n->source_line > 0) {
+        if (ui_button_key("sg_bp_toggle", n->has_breakpoint ? "Remove Breakpoint" : "Add Breakpoint")) {
+            (void)yscript_graph_breakpoint_toggle_node(state->graph, n->id);
+            panel_script_code_debug_sync_breakpoints(editor);
+        }
+    }
+
     if (ui_button(n->is_lifecycle ? (UI_ICON_TRASH_2 " Clear Event") : (UI_ICON_TRASH_2 " Delete Node"))) {
         char* snap = snapshot_graph(state);
         char* snap_sc = snapshot_sidecar(state);
@@ -1432,59 +1465,6 @@ static void inspector_panel_build(PANEL_SCRIPT_GRAPH_STATE* state) {
     ui_column_end();
 }
 //END Left Sidebar & Right Inspector
-
-//START Separate Dockable Script Code Pane
-void panel_script_code_build(EDITOR* editor) {
-    if (!editor) return;
-    PANEL_SCRIPT_GRAPH_STATE* state = &editor->script_graph;
-    if (!state->graph) {
-        empty_state_build(editor, "##sc_empty", "Script Code", "Open a .yscript file to edit it as code alongside the Script Graph and Inspector.");
-        return;
-    }
-
-    const UI_THEME* sizes = editor_sizes();
-    UI_BOX* root = ui_column_begin("##sc_root");
-    root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
-    const Vector2 ptr = ui_box_local_pointer(root);
-    state->code_is_hovered = root->rect.w > 0.0f && ptr.x >= 0.0f && ptr.y >= 0.0f && ptr.x <= root->rect.w && ptr.y <= root->rect.h;
-
-    UI_BOX* bar = ui_row_begin("##sc_bar");
-    bar->size[UI_AXIS_X] = UI_GROW(1);
-    bar->layout.gap = sizes->gap_small;
-    bar->layout.padding = (UI_EDGES){sizes->gap_small, sizes->gap_small, sizes->gap_small, sizes->gap_small};
-    bar->layout.cross_align = UI_ALIGN_CENTER;
-
-    char title_buf[VFS_PATH_MAX + 8];
-    const char* base = state->path[0] ? editor_assets_name(state->path) : "script.yscript";
-    snprintf(title_buf, sizeof(title_buf), "%s%s", base, state->is_dirty ? "*" : "");
-    ui_label(title_buf);
-
-    if (ui_button(UI_ICON_GIT_BRANCH " Graph")) ui_dock_show(&editor->dock, EDITOR_PANE_SCRIPT_GRAPH);
-    if (editor_icon_button("##sc_undo", UI_ICON_UNDO_2, "Undo")) panel_script_graph_undo(editor);
-    if (editor_icon_button("##sc_redo", UI_ICON_REDO_2, "Redo")) panel_script_graph_redo(editor);
-    if (editor_icon_button("##sc_save", UI_ICON_SAVE, "Save Script")) panel_script_graph_save(editor);
-    if (state->status_msg[0]) {
-        UI_BOX* msg = ui_label(state->status_msg);
-        msg->style.text_color = ui_theme_get()->accent;
-    }
-    ui_row_end();
-
-    conflict_banner_build(editor, state);
-
-    if (!state->code_buf) code_buf_set(state, state->current_text);
-    const u32 res = ui_text_area("##sg_code_edit", state->code_buf, state->code_buf_cap, 0.0f);
-    UI_BOX* area = ui_last_box();
-    state->code_is_focused = area && ui_focus_get() == area->id;
-    if (area) {
-        area->size[UI_AXIS_X] = UI_GROW(1);
-        area->size[UI_AXIS_Y] = UI_GROW(1);
-    }
-    if (res & UI_TEXT_INPUT_CHANGED) {
-        (void)panel_script_graph_apply_source(editor, state->code_buf, strlen(state->code_buf), true, "Edit Script Text", SG_CODE_UNDO_KEY);
-    }
-    ui_column_end();
-}
-//END Separate Dockable Script Code Pane
 
 static void var_drop_menu_build(PANEL_SCRIPT_GRAPH_STATE* state) {
     if (!ui_menu_begin("##sg_var_drop_menu", state->var_drop_menu_pos)) return;
@@ -1779,9 +1759,10 @@ void panel_script_graph_build(EDITOR* editor) {
         const f32 z = state->graph_ui.zoom > 0.0f ? state->graph_ui.zoom : 1.0f;
         for (u32 i = 0; i < state->graph->node_count; ++i) {
             YSGRAPH_NODE* n = &state->graph->nodes[i];
-            char display_title[YSGRAPH_NAME_MAX + 16];
+            char display_title[YSGRAPH_NAME_MAX + 24];
+            const char* dbg_prefix = n->is_debug_current ? "> " : (n->has_breakpoint ? "* " : "");
             if (n->is_ghost) snprintf(display_title, sizeof(display_title), "%s (Unused)", n->title);
-            else snprintf(display_title, sizeof(display_title), "%s", n->title);
+            else snprintf(display_title, sizeof(display_title), "%s%s", dbg_prefix, n->title);
 
             b8 clicked = false;
             if (!ui_graph_node_begin(&state->graph_ui, n->id, display_title, sg_header_color(n), &n->pos, nw, &n->collapsed, n->selected, &clicked)) {
@@ -1929,7 +1910,7 @@ void panel_script_graph_build(EDITOR* editor) {
         ui_graph_end();
     }
 
-    if (state->show_inspector) inspector_panel_build(state);
+    if (state->show_inspector) inspector_panel_build(editor);
     ui_row_end();     // body
     ui_column_end();  // root
 

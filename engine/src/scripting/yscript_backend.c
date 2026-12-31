@@ -132,6 +132,7 @@ const char* yscript_status_name(E_YSCRIPT_STATUS status) {
         case YSCRIPT_ERR_PROPERTY_NOT_FOUND: return "PROPERTY_NOT_FOUND";
         case YSCRIPT_ERR_NOT_SUPPORTED: return "NOT_SUPPORTED";
         case YSCRIPT_ERR_BUSY: return "BUSY";
+        case YSCRIPT_STATUS_PAUSED: return "PAUSED";
         default: return "UNKNOWN";
     }
 }

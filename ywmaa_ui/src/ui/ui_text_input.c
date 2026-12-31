@@ -23,6 +23,7 @@ static b8 is_multiline(const UI_BOX* box) { return (box->flags & UI_BOX_FLAG_MUL
 
 // The box's content rectangle, as last laid out.
 static UI_RECT content_rect(const UI_BOX* box) {
+    if (box->prev_text.valid) return box->prev_text.content_rect;
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
     return (UI_RECT){box->rect.x + border + pad->left, box->rect.y + border + pad->top,
@@ -36,6 +37,12 @@ static void query_run(UI_CONTEXT* context, const UI_BOX* box, const UI_TEXT_EDIT
     query->text.text = edit->text;
     query->text.length = edit->length;
     query->align = box->style.text_align;
+    if (box->prev_text.valid) {
+        query->text.font = box->prev_text.font;
+        query->text.font_size = box->prev_text.font_size;
+        query->text.max_lines = box->prev_text.max_lines;
+        query->align = box->prev_text.text_align;
+    }
     query->content_width = content_rect(box).w;
     query->is_single_line = is_input && !is_multiline(box);
     query->scroll = context->focused_id == box->id ? context->focus_scroll : 0.0f;
@@ -49,7 +56,7 @@ static u32 hit_offset(UI_CONTEXT* context, const UI_BOX* box, const UI_TEXT_EDIT
     f32 y = context->pointer.position.y - content.y;
     if (is_multiline(box)) {
         // Dragging past the edge scrolls a line at a time.
-        f32 line = box->style.font_size;
+        f32 line = box->prev_text.valid && box->prev_text.font_size > 0.0f ? box->prev_text.font_size : box->style.font_size;
         y = y < -line ? -line : (y > content.h + line ? content.h + line : y);
     }
     UI_TEXT_QUERY query = {.kind = UI_TEXT_QUERY_HIT, .x = context->pointer.position.x - content.x, .y = y + scroll_y, .offset = edit->length};
@@ -130,9 +137,8 @@ static void text_pointer_update(UI_CONTEXT* context, UI_BOX* box, const UI_SIGNA
     }
     if (signal->press_started) {
         u32 offset = hit_offset(context, box, edit);
-        b8 was_focused = context->focused_id == box->id;
         ui_focus_set(box->id);
-        u32 unit = was_focused ? (context->press_count - 1) % 3 + 1 : 1;
+        u32 unit = (context->press_count - 1) % 3 + 1;
         select_begin(context, edit, offset, unit);
         context->caret_time = 0.0f;
     } else if (signal->pressed && context->focused_id == box->id) {
@@ -179,6 +185,30 @@ static void caret_move_line_edge(UI_CONTEXT* context, const UI_BOX* box, const U
     UI_TEXT_QUERY query = {.kind = to_end ? UI_TEXT_QUERY_LINE_END : UI_TEXT_QUERY_LINE_START, .offset = context->focus_edit.cursor};
     query_run(context, box, edit, &query);
     ui_text_edit_set_cursor(edit, &context->focus_edit, query.offset, extend);
+}
+
+static b8 unindent_current_line(UI_TEXT_EDIT_BUFFER* edit, UI_TEXT_EDIT_STATE* state) {
+    if (!edit || !edit->text || edit->length == 0) return false;
+    u32 line_start = state->cursor <= edit->length ? state->cursor : edit->length;
+    while (line_start > 0 && edit->text[line_start - 1] != '\n') --line_start;
+    u32 remove = 0;
+    if (line_start < edit->length && edit->text[line_start] == '\t') {
+        remove = 1;
+    } else {
+        while (remove < 4 && line_start + remove < edit->length && edit->text[line_start + remove] == ' ') ++remove;
+    }
+    if (remove == 0) return false;
+    for (u32 i = line_start + remove; i <= edit->length; ++i) {
+        edit->text[i - remove] = edit->text[i];
+    }
+    edit->length -= remove;
+    if (state->cursor > line_start) {
+        state->cursor = state->cursor > line_start + remove ? state->cursor - remove : line_start;
+    }
+    if (state->anchor > line_start) {
+        state->anchor = state->anchor > line_start + remove ? state->anchor - remove : line_start;
+    }
+    return true;
 }
 
 static b8 text_replace_all(UI_TEXT_EDIT_BUFFER* edit, UI_TEXT_EDIT_STATE* state, const char* text, u32 length) {
@@ -269,6 +299,11 @@ static u32 text_keys_apply(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER
                 case UI_KEY_ENTER:
                     if (multiline && !shortcut) changed = can_edit && ui_text_edit_insert(edit, state, "\n", 1);
                     else result |= UI_TEXT_INPUT_SUBMITTED;
+                    break;
+                case UI_KEY_TAB:
+                    if ((box->flags & UI_BOX_FLAG_ACCEPT_TAB) && !shortcut && can_edit) {
+                        changed = shift ? unindent_current_line(edit, state) : ui_text_edit_insert(edit, state, "    ", 4);
+                    }
                     break;
                 case UI_KEY_ESCAPE:
                     context->number_edit.is_cancelled = true;
@@ -419,16 +454,21 @@ void ui_text_focus_all(const UI_BOX* field) {
     context->focus_edit = (UI_TEXT_EDIT_STATE){.cursor = field->text ? string_length(field->text) : 0, .anchor = 0};
 }
 
-u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u32 flags) {
+u32 ui_text_area_styled(const char* label, char* buffer, u32 capacity, f32 height, u32 flags, u32 font) {
     UI_CONTEXT* context = ui_context_get_current();
-    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_MULTILINE | UI_BOX_FLAG_SCROLL_Y | (flags & UI_BOX_FLAG_READ_ONLY));
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_MULTILINE | UI_BOX_FLAG_SCROLL_Y | (flags & (UI_BOX_FLAG_READ_ONLY | UI_BOX_FLAG_ACCEPT_TAB)));
     if (!context || !box || box->id == UI_ID_NONE || !buffer || capacity == 0) return 0;
     input_style(box);
+    if (font) box->style.font = font;
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
     ui_scrollbar_padding_set(box, TEXT_AREA_SCROLLBAR_WIDTH);
     buffer[capacity - 1] = 0;
     UI_TEXT_EDIT_BUFFER edit = {.text = buffer, .length = buffer_length(buffer, capacity), .capacity = capacity, .is_multiline = true};
     return input_update(context, box, &edit, true);
+}
+
+u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u32 flags) {
+    return ui_text_area_styled(label, buffer, capacity, height, flags, 0);
 }
 
 u32 ui_text_area(const char* label, char* buffer, u32 capacity, f32 height) {

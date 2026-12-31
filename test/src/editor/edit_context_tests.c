@@ -10,6 +10,7 @@
 #include <panel_inspector.h>
 #include <panel_scene_tree.h>
 #include <ui/ui_core.h>
+#include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
 #include <string.h>
@@ -253,11 +254,73 @@ static u8 edit_context_two_of_each_allocate_nothing(void) {
     return true;
 }
 
+static const UI_BOX* ec_box_find(const UI_CONTEXT* ui, const char* name) {
+    for (u32 i = 1; i < ui->box_capacity; ++i) {
+        const UI_BOX* box = &ui->boxes[i];
+        if (!box->id || box->last_frame_touched != ui->frame_index) continue;
+        if ((box->label && strcmp(box->label, name) == 0) ||
+            (box->text && box->text_length == strlen(name) && memcmp(box->text, name, box->text_length) == 0)) {
+            return box;
+        }
+    }
+    return 0;
+}
+
+static b8 ec_click(PROGRAM* program, const char* name) {
+    const UI_BOX* box = ec_box_find(&program->ui, name);
+    if (!box) return false;
+    const Vector2 pt = {{{box->rect.x + box->rect.w * 0.5f, box->rect.y + box->rect.h * 0.5f}}};
+    program_frame(program, pt, true);
+    program_frame(program, pt, false);
+    return true;
+}
+
+static u8 edit_context_add_component_grouped_menu(void) {
+    PROGRAM program;
+    expect_to_be_true(program_begin(&program));
+    program.inspector_configs[1].has_no_add = true;  // Only test pane 0's Add Component button.
+    const ENTITY_HANDLE e = edit_create(&program.edit, EDIT_PRESET_EMPTY, ENTITY_HANDLE_INVALID);
+    edit_selection_set(&program.edit, e);
+    program_frame(&program, nowhere, false);
+    program_frame(&program, nowhere, false);
+
+    // Click "+ Add Component" -> grouped, fixed-size scrollable menu opens.
+    expect_to_be_true(ec_click(&program, UI_ICON_PLUS " Add Component"));
+    program_frame(&program, nowhere, false);
+    const UI_BOX* menu = ec_box_find(&program.ui, "##add_comp_menu");
+    const UI_BOX* scroll = ec_box_find(&program.ui, "##add_scroll");
+    expect_to_be_true(menu != 0 && menu->rect.w >= 240.0f && menu->rect.w <= 320.0f);
+    expect_to_be_true(scroll != 0 && scroll->rect.h > 0.0f && scroll->rect.h <= 340.0f);
+    expect_to_be_true(ec_box_find(&program.ui, "Rendering") != 0);
+    expect_to_be_true(ec_box_find(&program.ui, "Lighting") != 0);
+    expect_to_be_true(ec_box_find(&program.ui, "Physics") != 0);
+
+    // Click "Lighting" category submenu -> click "PointLight" adds PointLight.
+    expect_to_be_true(ec_click(&program, "Lighting"));
+    program_frame(&program, nowhere, false);
+    expect_to_be_true(ec_click(&program, "PointLight"));
+    expect_to_be_true(yworld_has(program.tree->world, e, program.tree->point_light));
+
+    // Re-open "+ Add Component", filter for "AudioSource", submit with Enter -> adds AudioSource.
+    program_frame(&program, nowhere, false);
+    expect_to_be_true(ec_click(&program, UI_ICON_PLUS " Add Component"));
+    program_frame(&program, nowhere, false);
+    strcpy(program.inspectors[0].add_filter, "AudioSource");
+    program_frame(&program, nowhere, false);
+    ui_event_key(UI_KEY_ENTER, 0);
+    program_frame(&program, nowhere, false);
+    expect_to_be_true(yworld_has(program.tree->world, e, program.tree->audio_source));
+
+    program_end(&program);
+    return true;
+}
+
 void edit_context_register_tests(void) {
     test_manager_register_test(edit_context_filter_keeps_the_scene, "Panes without the editor: a filtered Scene Tree beside a whole one, the scene stays as it is");
     test_manager_register_test(edit_context_own_fields_and_undo, "Panes without the editor: own fields and buttons in the Inspector, hidden properties, one undo step for a drag");
     test_manager_register_test(edit_context_one_per_tree, "Panes without the editor: one context for a tree, copies go to another scene");
     test_manager_register_test(edit_context_two_of_each_allocate_nothing, "Panes without the editor: two of each allocate nothing when idle");
+    test_manager_register_test(edit_context_add_component_grouped_menu, "Inspector: grouped scrollable Add Component menu and search submit");
 }
 #else
 #include "edit_context_tests.h"

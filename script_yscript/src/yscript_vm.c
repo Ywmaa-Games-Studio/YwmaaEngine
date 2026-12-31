@@ -1,4 +1,5 @@
 #include "yscript_vm.h"
+#include "yscript_ast.h"
 
 #include "core/logger.h"
 #include "math/ymath.h"
@@ -336,6 +337,7 @@ YSCRIPT_VM_INSTANCE* yscript_vm_instance_create(
 
 void yscript_vm_instance_destroy(YSCRIPT_VM_INSTANCE* inst) {
     if (!inst) return;
+    (void)yscript_vm_debug_abort(inst);
     vm_clear_temps(inst);
     vm_free(inst, inst->temp_strings, (u64)inst->temp_str_cap * sizeof(YSCRIPT_VM_STR));
     vm_free(inst, inst->temp_arrays, (u64)inst->temp_arr_cap * sizeof(YSCRIPT_VM_ARR));
@@ -767,13 +769,12 @@ static E_YSCRIPT_STATUS exec_host(
 
 // ---- Bytecode execution ----
 
-typedef struct VM_FRAME {
-    u32 func_idx;
-    u32 pc;
-    u32 dst_reg;     // Caller destination register.
-    u32 reg_base;    // Base index in shared register stack.
-    u32 reg_count;
-} VM_FRAME;
+static b8 vm_has_breakpoint(const YSCRIPT_VM_INSTANCE* inst, u32 line) {
+    for (u32 i = 0; i < inst->dbg.breakpoint_count; ++i) {
+        if (inst->dbg.breakpoints[i] == line) return true;
+    }
+    return false;
+}
 
 static E_YSCRIPT_STATUS exec_binary(
     YSCRIPT_VM_INSTANCE* inst,
@@ -872,54 +873,93 @@ static E_YSCRIPT_STATUS exec_binary(
     return YSCRIPT_OK;
 }
 
-E_YSCRIPT_STATUS yscript_vm_exec(
+static E_YSCRIPT_STATUS vm_run_loop(
     YSCRIPT_VM_INSTANCE* inst,
-    u32 func_idx,
-    const YSCRIPT_VAL* args,
-    u32 arg_count,
+    YSCRIPT_VM_FRAME* frames,
+    u32 sp,
+    u32 max_depth,
+    YSCRIPT_VAL* regs,
+    u32 reg_stack_cap,
     const YSCRIPT_CALL_ARGS* call_args,
+    u64 budget,
+    u64 fuel_left,
+    u64 fuel_used,
+    b8 is_entry,
     YSCRIPT_VAL* out_ret) {
-    if (!inst || !inst->bc || func_idx >= inst->bc->func_count) return YSCRIPT_ERR_INVALID_ARG;
     const YSCRIPT_BC_MODULE* bc = inst->bc;
     const YSCRIPT_IR* ir = bc->ir;
 
-    u64 budget = (call_args && call_args->fuel_budget) ? call_args->fuel_budget : inst->default_tick_fuel;
-    u64 fuel_left = budget;
-    u64 fuel_used = 0;
-
-    u32 max_depth = inst->max_call_depth ? inst->max_call_depth : 64U;
-    VM_FRAME* frames = allocator_allocate(&inst->base_alloc, (u64)max_depth * sizeof(VM_FRAME), _Alignof(VM_FRAME), MEMORY_TAG_GAME);
-    u32 reg_stack_cap = 256U;
-    if (bc->funcs[func_idx].reg_count > reg_stack_cap) reg_stack_cap = bc->funcs[func_idx].reg_count;
-    YSCRIPT_VAL* regs = allocator_allocate(&inst->base_alloc, (u64)reg_stack_cap * sizeof(YSCRIPT_VAL), _Alignof(YSCRIPT_VAL), MEMORY_TAG_GAME);
-    if (!frames || !regs) {
-        allocator_free(&inst->base_alloc, frames, (u64)max_depth * sizeof(VM_FRAME));
-        allocator_free(&inst->base_alloc, regs, (u64)reg_stack_cap * sizeof(YSCRIPT_VAL));
-        return YSCRIPT_ERR_NO_MEMORY;
-    }
-
-    u32 sp = 0;
-    const YSCRIPT_BC_FUNC* entry = &bc->funcs[func_idx];
-    frames[sp++] = (VM_FRAME){
-        .func_idx = func_idx,
-        .pc = entry->entry_pc,
-        .dst_reg = YSCRIPT_IR_NONE,
-        .reg_base = 0,
-        .reg_count = entry->reg_count,
-    };
-    for (u32 p = 0; p < entry->param_count && p < arg_count; ++p) {
-        u32 pr = ir->params[entry->param_start + p].reg;
-        if (pr < entry->reg_count) regs[pr] = args[p];
-    }
-
-    inst->exec_trace_count = 0;
-    inst->exec_last_line = 0;
-    ++inst->exec_call_seq;
-
     E_YSCRIPT_STATUS status = YSCRIPT_OK;
     YSCRIPT_VAL final_ret = {.type = YSCRIPT_TYPE_VOID};
+    b8 line_force_check = is_entry;
 
     while (sp > 0) {
+        YSCRIPT_VM_FRAME* fr = &frames[sp - 1U];
+        if (fr->pc >= bc->code_count) {
+            status = YSCRIPT_ERR_RUNTIME_TRAP;
+            break;
+        }
+        const YSCRIPT_BC_INST* ins = &bc->code[fr->pc];
+
+        // Debugger check runs ONLY when enabled; never increments fr->pc on pause so resume runs this exact instruction.
+        if (inst->dbg.enabled && ins->line != 0) {
+            YSCRIPT_VM_DEBUG* dbg = &inst->dbg;
+            if (dbg->skip_bp_active && ins->line != dbg->skip_bp_line) {
+                dbg->skip_bp_active = false;
+            }
+            b8 should_pause = false;
+            if (dbg->pause_requested) {
+                should_pause = true;
+            } else if (dbg->has_step) {
+                if (dbg->step_mode == YSCRIPT_DEBUG_STEP_INTO) {
+                    should_pause = (ins->line != dbg->step_start_line) || (fr->func_idx != dbg->step_start_func);
+                } else if (dbg->step_mode == YSCRIPT_DEBUG_STEP_OVER) {
+                    should_pause = (sp < dbg->step_start_depth) || (sp == dbg->step_start_depth && ins->line != dbg->step_start_line);
+                } else if (dbg->step_mode == YSCRIPT_DEBUG_STEP_OUT) {
+                    should_pause = (sp < dbg->step_start_depth);
+                }
+            }
+            if (!should_pause && vm_has_breakpoint(inst, ins->line) &&
+                !(dbg->skip_bp_active && ins->line == dbg->skip_bp_line) &&
+                (ins->line != dbg->last_checked_line || line_force_check)) {
+                should_pause = true;
+            }
+            if (should_pause) {
+                dbg->paused = true;
+                dbg->pause_requested = false;
+                dbg->has_step = false;
+                dbg->paused_line = ins->line;
+                dbg->paused_func_idx = fr->func_idx;
+                dbg->last_checked_line = ins->line;
+                dbg->saved_frames = frames;
+                dbg->saved_sp = sp;
+                dbg->saved_max_depth = max_depth;
+                dbg->saved_regs = regs;
+                dbg->saved_reg_cap = reg_stack_cap;
+                if (call_args) {
+                    dbg->saved_call_args = *call_args;
+                    if (call_args->event) {
+                        dbg->saved_event = *call_args->event;
+                        dbg->has_saved_event = true;
+                        dbg->saved_call_args.event = &dbg->saved_event;
+                    } else {
+                        dbg->has_saved_event = false;
+                        dbg->saved_call_args.event = 0;
+                    }
+                } else {
+                    dbg->saved_call_args = (YSCRIPT_CALL_ARGS){0};
+                    dbg->has_saved_event = false;
+                }
+                dbg->saved_budget = budget;
+                dbg->saved_fuel_left = fuel_left;
+                dbg->saved_fuel_used = fuel_used;
+                inst->last_fuel_used = fuel_used;
+                return YSCRIPT_STATUS_PAUSED;
+            }
+            dbg->last_checked_line = ins->line;
+            line_force_check = false;
+        }
+
         if (budget > 0) {
             if (fuel_left == 0) {
                 status = YSCRIPT_ERR_FUEL_EXHAUSTED;
@@ -929,12 +969,8 @@ E_YSCRIPT_STATUS yscript_vm_exec(
         }
         ++fuel_used;
 
-        VM_FRAME* fr = &frames[sp - 1U];
-        if (fr->pc >= bc->code_count) {
-            status = YSCRIPT_ERR_RUNTIME_TRAP;
-            break;
-        }
-        const YSCRIPT_BC_INST* ins = &bc->code[fr->pc++];
+        const u32 prev_pc = fr->pc;
+        fr->pc++;
         if (ins->line != 0 && ins->line != inst->exec_last_line) {
             inst->exec_last_line = ins->line;
             b8 seen = false;
@@ -1132,20 +1168,29 @@ E_YSCRIPT_STATUS yscript_vm_exec(
                     u32 pr = ir->params[callee->param_start + a].reg;
                     if (pr < callee->reg_count) regs[new_base + pr] = fregs[ir->arg_regs[ins->src_a + a]];
                 }
-                frames[sp++] = (VM_FRAME){
+                frames[sp++] = (YSCRIPT_VM_FRAME){
                     .func_idx = ins->imm_u32,
                     .pc = callee->entry_pc,
                     .dst_reg = ins->dst,
                     .reg_base = new_base,
                     .reg_count = callee->reg_count,
                 };
+                if (inst->dbg.enabled) line_force_check = true;
                 break;
             }
             case YBC_JUMP:
                 fr->pc = ins->imm_u32;
+                if (inst->dbg.enabled && fr->pc <= prev_pc) {
+                    inst->dbg.skip_bp_active = false;
+                    line_force_check = true;
+                }
                 break;
             case YBC_BRANCH:
                 fr->pc = val_as_bool(fregs[ins->src_a]) ? ins->src_b : ins->imm_u32;
+                if (inst->dbg.enabled && fr->pc <= prev_pc) {
+                    inst->dbg.skip_bp_active = false;
+                    line_force_check = true;
+                }
                 break;
             case YBC_RETURN: {
                 YSCRIPT_VAL ret = fregs[ins->src_a];
@@ -1166,10 +1211,535 @@ E_YSCRIPT_STATUS yscript_vm_exec(
     }
 
 done:
+    inst->dbg.paused = false;
+    inst->dbg.has_step = false;
+    inst->dbg.skip_bp_active = false;
+    inst->dbg.saved_frames = 0;
+    inst->dbg.saved_sp = 0;
+    inst->dbg.saved_max_depth = 0;
+    inst->dbg.saved_regs = 0;
+    inst->dbg.saved_reg_cap = 0;
+    inst->dbg.has_saved_event = false;
     inst->last_fuel_used = fuel_used;
-    allocator_free(&inst->base_alloc, frames, (u64)max_depth * sizeof(VM_FRAME));
+    allocator_free(&inst->base_alloc, frames, (u64)max_depth * sizeof(YSCRIPT_VM_FRAME));
     allocator_free(&inst->base_alloc, regs, (u64)reg_stack_cap * sizeof(YSCRIPT_VAL));
     vm_clear_temps(inst);
     if (out_ret) *out_ret = final_ret;
     return status;
+}
+
+E_YSCRIPT_STATUS yscript_vm_exec(
+    YSCRIPT_VM_INSTANCE* inst,
+    u32 func_idx,
+    const YSCRIPT_VAL* args,
+    u32 arg_count,
+    const YSCRIPT_CALL_ARGS* call_args,
+    YSCRIPT_VAL* out_ret) {
+    if (!inst || !inst->bc || func_idx >= inst->bc->func_count) return YSCRIPT_ERR_INVALID_ARG;
+    if (inst->dbg.paused) return YSCRIPT_STATUS_PAUSED;
+    const YSCRIPT_BC_MODULE* bc = inst->bc;
+    const YSCRIPT_IR* ir = bc->ir;
+
+    u64 budget = (call_args && call_args->fuel_budget) ? call_args->fuel_budget : inst->default_tick_fuel;
+    u32 max_depth = inst->max_call_depth ? inst->max_call_depth : 64U;
+    YSCRIPT_VM_FRAME* frames = allocator_allocate(&inst->base_alloc, (u64)max_depth * sizeof(YSCRIPT_VM_FRAME), _Alignof(YSCRIPT_VM_FRAME), MEMORY_TAG_GAME);
+    u32 reg_stack_cap = 256U;
+    if (bc->funcs[func_idx].reg_count > reg_stack_cap) reg_stack_cap = bc->funcs[func_idx].reg_count;
+    YSCRIPT_VAL* regs = allocator_allocate(&inst->base_alloc, (u64)reg_stack_cap * sizeof(YSCRIPT_VAL), _Alignof(YSCRIPT_VAL), MEMORY_TAG_GAME);
+    if (!frames || !regs) {
+        allocator_free(&inst->base_alloc, frames, (u64)max_depth * sizeof(YSCRIPT_VM_FRAME));
+        allocator_free(&inst->base_alloc, regs, (u64)reg_stack_cap * sizeof(YSCRIPT_VAL));
+        return YSCRIPT_ERR_NO_MEMORY;
+    }
+
+    const YSCRIPT_BC_FUNC* entry = &bc->funcs[func_idx];
+    frames[0] = (YSCRIPT_VM_FRAME){
+        .func_idx = func_idx,
+        .pc = entry->entry_pc,
+        .dst_reg = YSCRIPT_IR_NONE,
+        .reg_base = 0,
+        .reg_count = entry->reg_count,
+    };
+    for (u32 p = 0; p < entry->param_count && p < arg_count; ++p) {
+        u32 pr = ir->params[entry->param_start + p].reg;
+        if (pr < entry->reg_count) regs[pr] = args[p];
+    }
+
+    inst->exec_trace_count = 0;
+    inst->exec_last_line = 0;
+    inst->dbg.last_checked_line = 0;
+    inst->dbg.skip_bp_active = false;
+    ++inst->exec_call_seq;
+
+    return vm_run_loop(inst, frames, 1U, max_depth, regs, reg_stack_cap, call_args, budget, budget, 0, true, out_ret);
+}
+
+// ---- Debugger API & pure watch evaluator ----
+
+b8 yscript_vm_debug_set_enabled(YSCRIPT_VM_INSTANCE* inst, b8 enabled) {
+    if (!inst) return false;
+    inst->dbg.enabled = enabled;
+    if (!enabled) {
+        inst->dbg.pause_requested = false;
+        inst->dbg.has_step = false;
+        if (inst->dbg.paused) (void)yscript_vm_debug_abort(inst);
+    }
+    return true;
+}
+
+b8 yscript_vm_debug_set_breakpoints(YSCRIPT_VM_INSTANCE* inst, const u32* lines, u32 count) {
+    if (!inst) return false;
+    u32 out = 0;
+    for (u32 i = 0; lines && i < count && out < YSCRIPT_DEBUG_MAX_BREAKPOINTS; ++i) {
+        if (lines[i] == 0) continue;
+        b8 dup = false;
+        for (u32 j = 0; j < out; ++j) {
+            if (inst->dbg.breakpoints[j] == lines[i]) { dup = true; break; }
+        }
+        if (!dup) inst->dbg.breakpoints[out++] = lines[i];
+    }
+    inst->dbg.breakpoint_count = out;
+    return true;
+}
+
+b8 yscript_vm_debug_request_pause(YSCRIPT_VM_INSTANCE* inst) {
+    if (!inst) return false;
+    inst->dbg.enabled = true;
+    inst->dbg.pause_requested = true;
+    return true;
+}
+
+E_YSCRIPT_STATUS yscript_vm_debug_resume(YSCRIPT_VM_INSTANCE* inst, E_YSCRIPT_DEBUG_STEP mode) {
+    if (!inst || !inst->dbg.paused) return YSCRIPT_ERR_INVALID_ARG;
+    YSCRIPT_VM_DEBUG* dbg = &inst->dbg;
+    YSCRIPT_VM_FRAME* frames = dbg->saved_frames;
+    u32 sp = dbg->saved_sp;
+    u32 max_depth = dbg->saved_max_depth;
+    YSCRIPT_VAL* regs = dbg->saved_regs;
+    u32 reg_cap = dbg->saved_reg_cap;
+    YSCRIPT_CALL_ARGS cargs = dbg->saved_call_args;
+    if (dbg->has_saved_event) cargs.event = &dbg->saved_event;
+    u64 budget = dbg->saved_budget;
+    u64 fuel_left = dbg->saved_fuel_left;
+    u64 fuel_used = dbg->saved_fuel_used;
+
+    dbg->paused = false;
+    dbg->pause_requested = false;
+    dbg->saved_frames = 0;
+    dbg->saved_regs = 0;
+    dbg->saved_sp = 0;
+    dbg->skip_bp_active = true;
+    dbg->skip_bp_line = dbg->paused_line;
+
+    if (mode == YSCRIPT_DEBUG_CONTINUE) {
+        dbg->has_step = false;
+    } else {
+        dbg->has_step = true;
+        dbg->step_mode = mode;
+        dbg->step_start_line = dbg->paused_line;
+        dbg->step_start_depth = sp;
+        dbg->step_start_func = dbg->paused_func_idx;
+    }
+    return vm_run_loop(inst, frames, sp, max_depth, regs, reg_cap, &cargs, budget, fuel_left, fuel_used, false, 0);
+}
+
+b8 yscript_vm_debug_abort(YSCRIPT_VM_INSTANCE* inst) {
+    if (!inst) return false;
+    YSCRIPT_VM_DEBUG* dbg = &inst->dbg;
+    if (!dbg->paused && !dbg->saved_frames && !dbg->saved_regs) {
+        dbg->pause_requested = false;
+        dbg->has_step = false;
+        return false;
+    }
+    if (dbg->saved_frames) allocator_free(&inst->base_alloc, dbg->saved_frames, (u64)dbg->saved_max_depth * sizeof(YSCRIPT_VM_FRAME));
+    if (dbg->saved_regs) allocator_free(&inst->base_alloc, dbg->saved_regs, (u64)dbg->saved_reg_cap * sizeof(YSCRIPT_VAL));
+    dbg->saved_frames = 0;
+    dbg->saved_regs = 0;
+    dbg->saved_sp = 0;
+    dbg->saved_max_depth = 0;
+    dbg->saved_reg_cap = 0;
+    dbg->has_saved_event = false;
+    dbg->paused = false;
+    dbg->pause_requested = false;
+    dbg->has_step = false;
+    dbg->skip_bp_active = false;
+    dbg->paused_line = 0;
+    dbg->paused_func_idx = 0;
+    vm_clear_temps(inst);
+    return true;
+}
+
+b8 yscript_vm_debug_state_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_STATE* out_state) {
+    if (!inst || !out_state) return false;
+    *out_state = (YSCRIPT_DEBUG_STATE){
+        .enabled = inst->dbg.enabled,
+        .paused = inst->dbg.paused,
+        .paused_line = inst->dbg.paused ? inst->dbg.paused_line : 0,
+        .paused_func_idx = inst->dbg.paused ? inst->dbg.paused_func_idx : 0,
+        .stack_depth = inst->dbg.paused ? inst->dbg.saved_sp : 0,
+        .fuel_used = inst->last_fuel_used,
+    };
+    if (inst->dbg.paused && inst->bc && inst->bc->ir && inst->dbg.paused_func_idx < inst->bc->ir->func_count) {
+        snprintf(out_state->paused_func, sizeof(out_state->paused_func), "%s", inst->bc->ir->funcs[inst->dbg.paused_func_idx].name);
+    }
+    return true;
+}
+
+u32 yscript_vm_debug_callstack_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_FRAME* out_frames, u32 max_frames) {
+    if (!inst || !inst->dbg.paused || !inst->bc || !inst->bc->ir) return 0;
+    const u32 depth = inst->dbg.saved_sp;
+    const u32 count = (out_frames && max_frames < depth) ? max_frames : depth;
+    if (!out_frames) return depth;
+    const YSCRIPT_IR* ir = inst->bc->ir;
+    for (u32 i = 0; i < count; ++i) {
+        const YSCRIPT_VM_FRAME* fr = &inst->dbg.saved_frames[depth - 1U - i];
+        u32 line = 0;
+        if (i == 0) line = inst->dbg.paused_line;
+        else if (fr->pc > 0 && fr->pc - 1U < inst->bc->code_count) line = inst->bc->code[fr->pc - 1U].line;
+        else if (fr->pc < inst->bc->code_count) line = inst->bc->code[fr->pc].line;
+        out_frames[i] = (YSCRIPT_DEBUG_FRAME){.func_idx = fr->func_idx, .line = line, .pc = fr->pc};
+        if (fr->func_idx < ir->func_count) {
+            snprintf(out_frames[i].func_name, sizeof(out_frames[i].func_name), "%s", ir->funcs[fr->func_idx].name);
+        }
+    }
+    return count;
+}
+
+u32 yscript_vm_debug_locals_get(const YSCRIPT_VM_INSTANCE* inst, u32 frame_depth, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars) {
+    if (!inst || !inst->dbg.paused || !inst->bc || !inst->bc->ir) return 0;
+    if (frame_depth >= inst->dbg.saved_sp) return 0;
+    const YSCRIPT_IR* ir = inst->bc->ir;
+    const YSCRIPT_VM_FRAME* fr = &inst->dbg.saved_frames[inst->dbg.saved_sp - 1U - frame_depth];
+    if (fr->func_idx >= ir->func_count) return 0;
+    const YSCRIPT_IR_FUNC* fn = &ir->funcs[fr->func_idx];
+    const YSCRIPT_VAL* fregs = inst->dbg.saved_regs + fr->reg_base;
+    u32 frame_line = (frame_depth == 0) ? inst->dbg.paused_line : (fr->pc > 0 && fr->pc - 1U < inst->bc->code_count ? inst->bc->code[fr->pc - 1U].line : 0);
+
+    u32 out = 0;
+    for (u32 p = 0; p < fn->param_count; ++p) {
+        if (out_vars && out >= max_vars) break;
+        const YSCRIPT_IR_PARAM* pr = &ir->params[fn->param_start + p];
+        if (out_vars) {
+            YSCRIPT_DEBUG_VAR* dv = &out_vars[out];
+            *dv = (YSCRIPT_DEBUG_VAR){.is_param = true};
+            snprintf(dv->name, sizeof(dv->name), "%s", pr->name);
+            snprintf(dv->type_name, sizeof(dv->type_name), "%s", yscript_ir_type_name(pr->type));
+            if (pr->reg < fr->reg_count) format_val(inst, fregs[pr->reg], dv->value, sizeof(dv->value));
+            else snprintf(dv->value, sizeof(dv->value), "<optimized out>");
+        }
+        ++out;
+    }
+    for (u32 l = 0; l < fn->local_count; ++l) {
+        const YSCRIPT_IR_LOCAL* loc = &ir->locals[fn->local_start + l];
+        if (frame_line > 0 && loc->decl_line > frame_line) continue;
+        if (out_vars && out >= max_vars) break;
+        if (out_vars) {
+            YSCRIPT_DEBUG_VAR* dv = &out_vars[out];
+            *dv = (YSCRIPT_DEBUG_VAR){.is_const = loc->is_const};
+            snprintf(dv->name, sizeof(dv->name), "%s", loc->name);
+            snprintf(dv->type_name, sizeof(dv->type_name), "%s", yscript_ir_type_name(loc->type));
+            if (loc->reg < fr->reg_count && fregs[loc->reg].type != YSCRIPT_TYPE_VOID) {
+                format_val(inst, fregs[loc->reg], dv->value, sizeof(dv->value));
+            } else {
+                snprintf(dv->value, sizeof(dv->value), "<optimized out>");
+            }
+        }
+        ++out;
+    }
+    return out;
+}
+
+u32 yscript_vm_debug_globals_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars) {
+    if (!inst || !inst->bc || !inst->bc->ir) return 0;
+    const YSCRIPT_IR* ir = inst->bc->ir;
+    const u32 count = (out_vars && max_vars < ir->global_count) ? max_vars : ir->global_count;
+    if (!out_vars) return ir->global_count;
+    for (u32 g = 0; g < count; ++g) {
+        const YSCRIPT_IR_GLOBAL* gl = &ir->globals[g];
+        YSCRIPT_DEBUG_VAR* dv = &out_vars[g];
+        *dv = (YSCRIPT_DEBUG_VAR){.is_global = true, .is_const = gl->is_const};
+        snprintf(dv->name, sizeof(dv->name), "%s", gl->name);
+        snprintf(dv->type_name, sizeof(dv->type_name), "%s", yscript_ir_type_name(gl->type));
+        if (g < inst->global_count) format_val(inst, inst->globals[g], dv->value, sizeof(dv->value));
+        else snprintf(dv->value, sizeof(dv->value), "<none>");
+    }
+    return count;
+}
+
+// Pure read-only AST watch expression evaluator (never mutates VM globals/locals/world state).
+typedef struct WATCH_CTX {
+    const YSCRIPT_VM_INSTANCE* inst;
+    const YSCRIPT_AST* ast;
+    const YSCRIPT_VM_FRAME* frame;
+    b8 has_frame;
+    b8 failed;
+    char err[96];
+    char str_pool[8][128];
+    u32 str_pool_used;
+} WATCH_CTX;
+
+static void watch_span_copy(const YSCRIPT_AST* ast, YSCRIPT_SPAN sp, char* out, u32 cap) {
+    u32 n = sp.length < cap - 1U ? sp.length : cap - 1U;
+    if (n > 0) memcpy(out, ast->source + sp.offset, n);
+    out[n] = '\0';
+}
+
+static b8 watch_resolve_ident(const WATCH_CTX* w, const char* name, YSCRIPT_VAL* out) {
+    const YSCRIPT_IR* ir = w->inst->bc->ir;
+    if (strcmp(name, "self") == 0) {
+        *out = (YSCRIPT_VAL){.type = YSCRIPT_TYPE_ENTITY, .as.entity = w->inst->entity};
+        return true;
+    }
+    if (w->has_frame && w->frame->func_idx < ir->func_count) {
+        const YSCRIPT_IR_FUNC* fn = &ir->funcs[w->frame->func_idx];
+        const YSCRIPT_VAL* fregs = w->inst->dbg.saved_regs + w->frame->reg_base;
+        for (u32 l = fn->local_count; l > 0; --l) {
+            const YSCRIPT_IR_LOCAL* loc = &ir->locals[fn->local_start + l - 1U];
+            if (strcmp(loc->name, name) == 0 && loc->reg < w->frame->reg_count && fregs[loc->reg].type != YSCRIPT_TYPE_VOID) {
+                *out = fregs[loc->reg];
+                return true;
+            }
+        }
+        for (u32 p = 0; p < fn->param_count; ++p) {
+            const YSCRIPT_IR_PARAM* pr = &ir->params[fn->param_start + p];
+            if (strcmp(pr->name, name) == 0 && pr->reg < w->frame->reg_count) {
+                *out = fregs[pr->reg];
+                return true;
+            }
+        }
+    }
+    for (u32 g = 0; g < ir->global_count && g < w->inst->global_count; ++g) {
+        if (strcmp(ir->globals[g].name, name) == 0) {
+            *out = w->inst->globals[g];
+            return true;
+        }
+    }
+    return false;
+}
+
+static YSCRIPT_VAL watch_eval_node(WATCH_CTX* w, u32 node_idx) {
+    YSCRIPT_VAL res = {.type = YSCRIPT_TYPE_VOID};
+    if (w->failed || node_idx == YSCRIPT_AST_NONE || node_idx >= w->ast->node_count) { w->failed = true; return res; }
+    const YSCRIPT_NODE* n = &w->ast->nodes[node_idx];
+    switch (n->kind) {
+        case YNODE_GROUP:
+            return n->child_count >= 1U ? watch_eval_node(w, w->ast->children[n->child_start]) : res;
+        case YNODE_LIT_INT:
+            return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_I32, .as.i = n->int_val};
+        case YNODE_LIT_FLOAT:
+            return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = n->float_val};
+        case YNODE_LIT_BOOL:
+            return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = n->bool_val};
+        case YNODE_LIT_STRING: {
+            if (w->str_pool_used >= 8U) { w->failed = true; snprintf(w->err, sizeof(w->err), "Too many strings"); return res; }
+            char* dst = w->str_pool[w->str_pool_used++];
+            const char* s = w->ast->source + n->raw.offset;
+            u32 len = n->raw.length;
+            u32 i = (len >= 2U && s[0] == '"') ? 1U : 0U;
+            u32 end = (len >= 2U && s[len - 1U] == '"') ? len - 1U : len;
+            u32 out = 0;
+            while (i < end && out + 1U < 128U) dst[out++] = s[i++];
+            dst[out] = '\0';
+            // Encode pool slot using negative-ish sentinel in str_id range not colliding with VM flags.
+            return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_STRING, .as.str_id = 0x20000000U | (w->str_pool_used - 1U)};
+        }
+        case YNODE_IDENT: {
+            char name[64];
+            watch_span_copy(w->ast, n->name, name, sizeof(name));
+            if (!watch_resolve_ident(w, name, &res)) {
+                w->failed = true;
+                snprintf(w->err, sizeof(w->err), "Unknown '%s'", name);
+            }
+            return res;
+        }
+        case YNODE_FIELD: {
+            YSCRIPT_VAL obj = watch_eval_node(w, w->ast->children[n->child_start]);
+            if (w->failed) return res;
+            char fn[16];
+            watch_span_copy(w->ast, n->name, fn, sizeof(fn));
+            i32 idx = -1;
+            if (strcmp(fn, "x") == 0 || strcmp(fn, "r") == 0) idx = 0;
+            else if (strcmp(fn, "y") == 0 || strcmp(fn, "g") == 0) idx = 1;
+            else if (strcmp(fn, "z") == 0 || strcmp(fn, "b") == 0) idx = 2;
+            else if (strcmp(fn, "w") == 0 || strcmp(fn, "a") == 0) idx = 3;
+            if (idx < 0 || !val_is_vec(obj)) { w->failed = true; snprintf(w->err, sizeof(w->err), "No field '.%s'", fn); return res; }
+            return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = (f64)obj.as.vec[idx]};
+        }
+        case YNODE_INDEX: {
+            YSCRIPT_VAL obj = watch_eval_node(w, w->ast->children[n->child_start]);
+            YSCRIPT_VAL idxv = watch_eval_node(w, w->ast->children[n->child_start + 1U]);
+            if (w->failed) return res;
+            YSCRIPT_VM_ARR* arr = (obj.type == YSCRIPT_TYPE_ARRAY) ? vm_get_arr((YSCRIPT_VM_INSTANCE*)w->inst, obj.as.arr_id) : 0;
+            i64 idx = val_as_i64(idxv);
+            if (!arr || idx < 0 || (u64)idx >= (u64)arr->count) { w->failed = true; snprintf(w->err, sizeof(w->err), "Index out of bounds"); return res; }
+            return arr->items[(u32)idx];
+        }
+        case YNODE_UNARY: {
+            YSCRIPT_VAL v = watch_eval_node(w, w->ast->children[n->child_start]);
+            if (w->failed) return res;
+            if (n->op == YOP_NOT) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = !val_as_bool(v)};
+            if (val_is_vec(v)) { for (u32 i = 0; i < 4U; ++i) v.as.vec[i] = -v.as.vec[i]; return v; }
+            if (val_is_float(v)) return (YSCRIPT_VAL){.type = v.type, .as.f = -v.as.f};
+            return (YSCRIPT_VAL){.type = v.type, .as.i = -v.as.i};
+        }
+        case YNODE_BINARY: {
+            E_YSCRIPT_AST_OP aop = (E_YSCRIPT_AST_OP)n->op;
+            YSCRIPT_VAL lhs = watch_eval_node(w, w->ast->children[n->child_start]);
+            if (w->failed) return res;
+            if (aop == YOP_AND) {
+                if (!val_as_bool(lhs)) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = false};
+                return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = val_as_bool(watch_eval_node(w, w->ast->children[n->child_start + 1U]))};
+            }
+            if (aop == YOP_OR) {
+                if (val_as_bool(lhs)) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = true};
+                return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = val_as_bool(watch_eval_node(w, w->ast->children[n->child_start + 1U]))};
+            }
+            YSCRIPT_VAL rhs = watch_eval_node(w, w->ast->children[n->child_start + 1U]);
+            if (w->failed) return res;
+            E_YSCRIPT_BC_OP bop = YBC_NOP;
+            switch (aop) {
+                case YOP_ADD: bop = YBC_ADD; break;
+                case YOP_SUB: bop = YBC_SUB; break;
+                case YOP_MUL: bop = YBC_MUL; break;
+                case YOP_DIV: bop = YBC_DIV; break;
+                case YOP_MOD: bop = YBC_MOD; break;
+                case YOP_EQ:  bop = YBC_EQ;  break;
+                case YOP_NE:  bop = YBC_NE;  break;
+                case YOP_LT:  bop = YBC_LT;  break;
+                case YOP_LE:  bop = YBC_LE;  break;
+                case YOP_GT:  bop = YBC_GT;  break;
+                case YOP_GE:  bop = YBC_GE;  break;
+                default: w->failed = true; return res;
+            }
+            if ((bop == YBC_EQ || bop == YBC_NE || bop == YBC_LT || bop == YBC_LE || bop == YBC_GT || bop == YBC_GE) &&
+                lhs.type == YSCRIPT_TYPE_STRING && rhs.type == YSCRIPT_TYPE_STRING) {
+                const char* sa = (lhs.as.str_id & 0x20000000U) ? w->str_pool[lhs.as.str_id & 7U] : yscript_vm_val_cstr(w->inst, lhs, 0);
+                const char* sb = (rhs.as.str_id & 0x20000000U) ? w->str_pool[rhs.as.str_id & 7U] : yscript_vm_val_cstr(w->inst, rhs, 0);
+                int cmp = strcmp(sa, sb);
+                b8 b = (bop == YBC_EQ) ? (cmp == 0) : (bop == YBC_NE) ? (cmp != 0) : (bop == YBC_LT) ? (cmp < 0) : (bop == YBC_LE) ? (cmp <= 0) : (bop == YBC_GT) ? (cmp > 0) : (cmp >= 0);
+                return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = b};
+            }
+            if (bop == YBC_ADD && (lhs.type == YSCRIPT_TYPE_STRING || rhs.type == YSCRIPT_TYPE_STRING)) {
+                w->failed = true;
+                snprintf(w->err, sizeof(w->err), "String concat unsupported");
+                return res;
+            }
+            E_YSCRIPT_STATUS st = exec_binary((YSCRIPT_VM_INSTANCE*)w->inst, bop, lhs, rhs, &res);
+            if (st != YSCRIPT_OK) { w->failed = true; snprintf(w->err, sizeof(w->err), "%s", yscript_status_name(st)); }
+            return res;
+        }
+        case YNODE_CALL: {
+            const YSCRIPT_NODE* cn = &w->ast->nodes[w->ast->children[n->child_start]];
+            if (cn->kind != YNODE_IDENT) { w->failed = true; snprintf(w->err, sizeof(w->err), "Pure calls only"); return res; }
+            char fn[64];
+            watch_span_copy(w->ast, cn->name, fn, sizeof(fn));
+            u32 argc = n->child_count - 1U;
+            if (argc > 4U) { w->failed = true; snprintf(w->err, sizeof(w->err), "Too many args"); return res; }
+            YSCRIPT_VAL args[4] = {0};
+            for (u32 i = 0; i < argc; ++i) {
+                args[i] = watch_eval_node(w, w->ast->children[n->child_start + 1U + i]);
+                if (w->failed) return res;
+            }
+            if (strcmp(fn, "len") == 0 && argc >= 1) {
+                if (args[0].type == YSCRIPT_TYPE_ARRAY) {
+                    YSCRIPT_VM_ARR* arr = vm_get_arr((YSCRIPT_VM_INSTANCE*)w->inst, args[0].as.arr_id);
+                    return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_I32, .as.i = arr ? (i64)arr->count : 0};
+                }
+                if (args[0].type == YSCRIPT_TYPE_STRING) {
+                    if (args[0].as.str_id & 0x20000000U) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_I32, .as.i = (i64)strlen(w->str_pool[args[0].as.str_id & 7U])};
+                    u32 sl = 0;
+                    (void)yscript_vm_val_cstr(w->inst, args[0], &sl);
+                    return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_I32, .as.i = (i64)sl};
+                }
+            }
+            if (strcmp(fn, "abs") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = fabs(val_as_f64(args[0]))};
+            if (strcmp(fn, "sin") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = sin(val_as_f64(args[0]))};
+            if (strcmp(fn, "cos") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = cos(val_as_f64(args[0]))};
+            if (strcmp(fn, "tan") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = tan(val_as_f64(args[0]))};
+            if (strcmp(fn, "sqrt") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = sqrt(val_as_f64(args[0]))};
+            if (strcmp(fn, "floor") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = floor(val_as_f64(args[0]))};
+            if (strcmp(fn, "ceil") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = ceil(val_as_f64(args[0]))};
+            if (strcmp(fn, "min") == 0 && argc >= 2) { f64 a = val_as_f64(args[0]), b = val_as_f64(args[1]); return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = a < b ? a : b}; }
+            if (strcmp(fn, "max") == 0 && argc >= 2) { f64 a = val_as_f64(args[0]), b = val_as_f64(args[1]); return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = a > b ? a : b}; }
+            if (strcmp(fn, "clamp") == 0 && argc >= 3) { f64 x = val_as_f64(args[0]), lo = val_as_f64(args[1]), hi = val_as_f64(args[2]); return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = x < lo ? lo : (x > hi ? hi : x)}; }
+            if (strcmp(fn, "lerp") == 0 && argc >= 3) { f64 a = val_as_f64(args[0]), b = val_as_f64(args[1]), t = val_as_f64(args[2]); return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = a + (b - a) * t}; }
+            if (strcmp(fn, "vec3_length") == 0 && argc >= 1) return (YSCRIPT_VAL){.type = YSCRIPT_TYPE_F32, .as.f = (f64)Vector3_length(val_as_vec3(args[0]))};
+            if (strcmp(fn, "Vector2") == 0 || strcmp(fn, "Vec2") == 0) {
+                YSCRIPT_VAL v = {.type = YSCRIPT_TYPE_VEC2};
+                for (u32 i = 0; i < argc && i < 2U; ++i) v.as.vec[i] = (f32)val_as_f64(args[i]);
+                return v;
+            }
+            if (strcmp(fn, "Vector3") == 0 || strcmp(fn, "Vec3") == 0) {
+                YSCRIPT_VAL v = {.type = YSCRIPT_TYPE_VEC3};
+                for (u32 i = 0; i < argc && i < 3U; ++i) v.as.vec[i] = (f32)val_as_f64(args[i]);
+                return v;
+            }
+            if (strcmp(fn, "Vector4") == 0 || strcmp(fn, "Vec4") == 0 || strcmp(fn, "Quat") == 0 || strcmp(fn, "Color") == 0) {
+                u8 vt = strcmp(fn, "Quat") == 0 ? YSCRIPT_TYPE_QUAT : (strcmp(fn, "Color") == 0 ? YSCRIPT_TYPE_COLOR : YSCRIPT_TYPE_VEC4);
+                YSCRIPT_VAL v = {.type = vt};
+                if (vt == YSCRIPT_TYPE_QUAT || vt == YSCRIPT_TYPE_COLOR) v.as.vec[3] = 1.0f;
+                for (u32 i = 0; i < argc && i < 4U; ++i) v.as.vec[i] = (f32)val_as_f64(args[i]);
+                return v;
+            }
+            w->failed = true;
+            snprintf(w->err, sizeof(w->err), "Unsupported call '%s'", fn);
+            return res;
+        }
+        default:
+            w->failed = true;
+            snprintf(w->err, sizeof(w->err), "Invalid expression");
+            return res;
+    }
+}
+
+b8 yscript_vm_debug_eval_watch(const YSCRIPT_VM_INSTANCE* inst, u32 frame_depth, const char* expr, char* out_value, u32 out_cap, char* out_type, u32 out_type_cap) {
+    if (out_value && out_cap > 0) out_value[0] = '\0';
+    if (out_type && out_type_cap > 0) out_type[0] = '\0';
+    if (!inst || !expr || !expr[0] || !inst->bc || !inst->bc->ir) return false;
+
+    char wrapped[560];
+    int n = snprintf(wrapped, sizeof(wrapped), "func _w() { return (%s); }", expr);
+    if (n <= 0 || (u64)n >= sizeof(wrapped)) {
+        if (out_value && out_cap > 0) snprintf(out_value, out_cap, "<expr too long>");
+        return false;
+    }
+
+    YSCRIPT_AST* ast = yscript_parse(wrapped, (u64)n, &inst->base_alloc);
+    if (!ast || ast->diagnostic_count > 0 || ast->root == YSCRIPT_AST_NONE) {
+        if (out_value && out_cap > 0) snprintf(out_value, out_cap, "<syntax error>");
+        yscript_ast_destroy(ast);
+        return false;
+    }
+    const YSCRIPT_NODE* root = &ast->nodes[ast->root];
+    if (root->child_count < 1U) { yscript_ast_destroy(ast); return false; }
+    const YSCRIPT_NODE* fn = &ast->nodes[ast->children[root->child_start]];
+    if (fn->child_count < 1U) { yscript_ast_destroy(ast); return false; }
+    const YSCRIPT_NODE* blk = &ast->nodes[ast->children[fn->child_start + fn->child_count - 1U]];
+    if (blk->child_count < 1U) { yscript_ast_destroy(ast); return false; }
+    const YSCRIPT_NODE* ret = &ast->nodes[ast->children[blk->child_start]];
+    if (ret->kind != YNODE_RETURN || ret->child_count < 1U) { yscript_ast_destroy(ast); return false; }
+
+    WATCH_CTX w = {.inst = inst, .ast = ast};
+    if (inst->dbg.paused && frame_depth < inst->dbg.saved_sp) {
+        w.frame = &inst->dbg.saved_frames[inst->dbg.saved_sp - 1U - frame_depth];
+        w.has_frame = true;
+    }
+    YSCRIPT_VAL val = watch_eval_node(&w, ast->children[ret->child_start]);
+    yscript_ast_destroy(ast);
+
+    if (w.failed) {
+        if (out_value && out_cap > 0) snprintf(out_value, out_cap, "<%s>", w.err[0] ? w.err : "error");
+        return false;
+    }
+    if (out_value && out_cap > 0) {
+        if (val.type == YSCRIPT_TYPE_STRING && (val.as.str_id & 0x20000000U)) {
+            snprintf(out_value, out_cap, "%s", w.str_pool[val.as.str_id & 7U]);
+        } else {
+            format_val(inst, val, out_value, out_cap);
+        }
+    }
+    if (out_type && out_type_cap > 0) {
+        snprintf(out_type, out_type_cap, "%s", yscript_ir_type_name((E_YSCRIPT_IR_TYPE)val.type));
+    }
+    return true;
 }

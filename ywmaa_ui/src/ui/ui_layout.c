@@ -687,6 +687,23 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     b8 rtl = box->layout.direction == UI_DIRECTION_RTL || (box->layout.direction == UI_DIRECTION_INHERIT && parent_rtl);
     box->rect.w = box->size_final[UI_AXIS_X];
     box->rect.h = box->size_final[UI_AXIS_Y];
+    {
+        const f32 bw = box->style.border_width;
+        const UI_EDGES* pad = &box->layout.padding;
+        box->prev_text = (UI_PREV_TEXT){
+            .content_rect = {
+                box->rect.x + bw + pad->left,
+                box->rect.y + bw + pad->top,
+                box->rect.w - bw * 2.0f - pad->left - pad->right,
+                box->rect.h - bw * 2.0f - pad->top - pad->bottom,
+            },
+            .font_size = box->style.font_size,
+            .font = box->style.font,
+            .max_lines = box->style.text_max_lines > 0xFFFFu ? 0xFFFFu : (u16)box->style.text_max_lines,
+            .text_align = (u8)box->style.text_align,
+            .valid = true,
+        };
+    }
 
     E_UI_AXIS main_axis = main_axis_get(box);
     E_UI_AXIS cross_axis = main_axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;

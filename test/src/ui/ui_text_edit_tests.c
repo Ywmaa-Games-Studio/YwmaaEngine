@@ -100,6 +100,49 @@ u8 ui_text_edit_words() {
     return true;
 }
 
+u8 ui_text_edit_word_connectors() {
+    EDIT e;
+    u32 start = 0, end = 0;
+    // Underscores, leading underscores, and '$' stay part of the selected word;
+    // punctuation and whitespace form distinct runs.
+    edit_init(&e, "func on_update_1(_arg_a, $foo_bar) == 0", 0);
+    ui_text_edit_word_at(&e.buffer, 8, &start, &end);  // inside on_update_1
+    expect_should_be(5, start);
+    expect_should_be(16, end);
+    ui_text_edit_word_at(&e.buffer, 18, &start, &end);  // inside _arg_a
+    expect_should_be(17, start);
+    expect_should_be(23, end);
+    ui_text_edit_word_at(&e.buffer, 27, &start, &end);  // inside $foo_bar
+    expect_should_be(25, start);
+    expect_should_be(33, end);
+    ui_text_edit_word_at(&e.buffer, 35, &start, &end);  // on '=' of "=="
+    expect_should_be(35, start);
+    expect_should_be(37, end);
+    ui_text_edit_word_at(&e.buffer, 34, &start, &end);  // on ' ' before "=="
+    expect_should_be(34, start);
+    expect_should_be(35, end);
+
+    // Ctrl+arrow and Ctrl+Backspace treat underscored identifiers as one word.
+    ui_text_edit_set_cursor(&e.buffer, &e.state, 16, false);
+    ui_text_edit_move(&e.buffer, &e.state, UI_TEXT_MOVE_WORD_PREVIOUS, false);
+    expect_should_be(5, e.state.cursor);
+    ui_text_edit_move(&e.buffer, &e.state, UI_TEXT_MOVE_WORD_NEXT, false);
+    expect_should_be(16, e.state.cursor);
+    expect_to_be_true(ui_text_edit_delete(&e.buffer, &e.state, UI_TEXT_MOVE_WORD_PREVIOUS));
+    expect_to_be_true(text_is(&e, "func (_arg_a, $foo_bar) == 0"));
+
+    // Unicode connector punctuation (U+203F undertie ‿) keeps the word joined.
+    edit_init(&e, "a\xE2\x80\xBF" "b", 0);
+    ui_text_edit_word_at(&e.buffer, 1, &start, &end);
+    expect_should_be(0, start);
+    expect_should_be(5, end);
+
+    // Leading underscore stays neutral for RTL detection.
+    edit_init(&e, "_\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7", 0);  // "_مرحبا"
+    expect_to_be_true(ui_text_edit_is_rtl(&e.buffer));
+    return true;
+}
+
 u8 ui_text_edit_selection_replace() {
     EDIT e;
     edit_init(&e, "one two", 0);
@@ -145,6 +188,7 @@ void ui_text_edit_register_tests() {
     test_manager_register_test(ui_text_edit_insert_and_backspace, "UI text edit: insert, Backspace and Delete");
     test_manager_register_test(ui_text_edit_multibyte, "UI text edit: multibyte UTF-8, combining marks, emoji");
     test_manager_register_test(ui_text_edit_words, "UI text edit: word moves and Ctrl+Backspace");
+    test_manager_register_test(ui_text_edit_word_connectors, "UI text edit: underscores and connectors in words");
     test_manager_register_test(ui_text_edit_selection_replace, "UI text edit: selections");
     test_manager_register_test(ui_text_edit_capacity_and_filtering, "UI text edit: capacity and control characters");
 }

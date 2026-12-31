@@ -1533,26 +1533,6 @@ static void pose_graph_frame_all(PANEL_ANIM_GRAPH_STATE* state) {
     ui_graph_show(&state->pose_graph_ui, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
 }
 
-static b8 ag_str_contains_ci(const char* hay, const char* needle) {
-    if (!needle || !needle[0]) return true;
-    if (!hay) return false;
-    const u64 nlen = strlen(needle);
-    const u64 hlen = strlen(hay);
-    if (nlen > hlen) return false;
-    for (u64 i = 0; i + nlen <= hlen; ++i) {
-        b8 match = true;
-        for (u64 j = 0; j < nlen; ++j) {
-            char a = hay[i + j];
-            char b = needle[j];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b) { match = false; break; }
-        }
-        if (match) return true;
-    }
-    return false;
-}
-
 static void request_add_menu(PANEL_ANIM_GRAPH_STATE* state, Vector2 screen_pos, b8 at_pointer, Vector2 world_pos) {
     state->has_pending_drop = false;
     state->pending_drop_is_sm = false;
@@ -2015,141 +1995,157 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
 
 //START Toolbar & Add Menu
 static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
-    if (!ui_menu_begin("##ag_add_menu", state->add_menu_pos)) {
+    if (!state || !state->doc) return;
+    const b8 is_touch = (state->pose_graph_ui.preset == UI_GRAPH_PRESET_TOUCH) ||
+                        (state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO && editor_sizes()->control_height >= 44.0f);
+    const b8 is_sm = state->in_sm_view && state->active_sm_node < state->doc->node_count;
+
+    static const E_YANIM_NODE_TYPE pose_types[7] = {
+        YANIM_NODE_CLIP, YANIM_NODE_BLEND_1D, YANIM_NODE_BLEND_2D,
+        YANIM_NODE_LAYERED, YANIM_NODE_ADDITIVE, YANIM_NODE_STATE_MACHINE, YANIM_NODE_SLOT};
+    static const char* const pose_cats[7] = {
+        "Source", "Blending", "Blending", "Blending", "Blending", "Flow", "Override"};
+    static const u32 pose_groups[7] = {0, 1, 1, 1, 1, 2, 2};
+
+    EDITOR_GRAPH_ADD_ITEM items[7];
+    u32 item_count = 0;
+    if (is_sm) {
+        items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+            .category = "State",
+            .label = "New State",
+            .keywords = "state",
+            .group = 0,
+            .user_index = 0,
+        };
+    } else {
+        for (u32 i = 0; i < 7; ++i) {
+            // Clip nodes have no pose inputs, so hide them when dragging from an output socket.
+            if (state->has_pending_drop && !state->pending_drop_is_sm && state->pending_drop.from_is_output && pose_types[i] == YANIM_NODE_CLIP) {
+                continue;
+            }
+            items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+                .category = pose_cats[i],
+                .label = anim_graph_doc_node_type_label(pose_types[i]),
+                .keywords = 0,
+                .group = pose_groups[i],
+                .user_index = i,
+            };
+        }
+    }
+
+    const EDITOR_GRAPH_ADD_MENU_DESC desc = {
+        .menu_key = "##ag_add_menu",
+        .filter_key = "##ag_add_filter",
+        .title = "Add",
+        .anchor = state->add_menu_pos,
+        .filter_buf = state->add_filter,
+        .filter_cap = sizeof(state->add_filter),
+        .just_opened = just_opened,
+        .force_flat_results = state->has_pending_drop,
+        .is_touch = is_touch,
+        .items = items,
+        .item_count = item_count,
+    };
+
+    b8 picked = false;
+    u32 picked_idx = 0;
+    if (!editor_graph_add_menu_build(&desc, &picked, &picked_idx)) {
         state->has_pending_drop = false;
         state->pending_drop_is_sm = false;
         return;
     }
-    const UI_ID filter_id = ui_id_from_label("##ag_add_filter");
-    const b8 is_new = just_opened || !ui_box_from_id(filter_id);
-    const u32 typed = ui_text_input("##ag_add_filter", state->add_filter, sizeof(state->add_filter));
-    if (is_new) ui_focus_move(filter_id);
-    ui_accessible_name("Search nodes");
-    b8 takes_first = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED);
-    b8 any_shown = false;
+    if (!picked) return;
 
-    if (state->in_sm_view && state->active_sm_node < state->doc->node_count) {
-        if (ag_str_contains_ci("New State", state->add_filter)) {
-            any_shown = true;
-            if (ui_menu_item("New State") || takes_first) {
-                ANIM_DOC_NODE* sm = &state->doc->nodes[state->active_sm_node];
-                char* snap = snapshot_doc(state);
-                Vector2 pos = state->add_world_pos;
-                if (!state->add_at_pointer) {
-                    pos = (Vector2){{{120.0f + (f32)(sm->sm.state_count * 28U), 120.0f + (f32)((sm->sm.state_count % 4U) * 32U)}}};
-                    if (state->sm_graph_ui.viewport_rect.w > 0.0f) {
-                        const f32 z = state->sm_graph_ui.zoom > 0.0f ? state->sm_graph_ui.zoom : 1.0f;
-                        pos = (Vector2){{{(state->sm_graph_ui.viewport_rect.w * 0.5f - state->sm_graph_ui.pan.x) / z - GRAPH_STATE_WIDTH * 0.5f,
-                                          (state->sm_graph_ui.viewport_rect.h * 0.5f - state->sm_graph_ui.pan.y) / z - 40.0f}}};
-                    }
-                }
-                const i32 si = anim_graph_doc_sm_state_add(sm, "state", pos);
-                if (si >= 0) {
-                    for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
-                    state->selected_state = si;
-                    state->selected_transition = -1;
-                    if (state->has_pending_drop && state->pending_drop_is_sm) {
-                        const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
-                        if (d->from_is_output) {
-                            const char* from_name = d->from_node == ANIM_DOC_ANY_STATE_ID ? "*" :
-                                                    (d->from_node < sm->sm.state_count ? sm->sm.states[d->from_node].name : 0);
-                            if (from_name) {
-                                const i32 ti = anim_graph_doc_sm_transition_add(sm, from_name, sm->sm.states[si].name);
-                                if (ti >= 0) {
-                                    state->selected_transition = ti;
-                                    state->selected_state = -1;
-                                }
-                            }
-                        } else if (d->from_node < sm->sm.state_count) {
-                            const i32 ti = anim_graph_doc_sm_transition_add(sm, sm->sm.states[si].name, sm->sm.states[d->from_node].name);
-                            if (ti >= 0) {
-                                state->selected_transition = ti;
-                                state->selected_state = -1;
-                            }
-                        }
-                    }
-                    commit_doc_change(state, snap, "Add state", 0);
-                    sync_bufs_mark_dirty(state);
-                }
-                if (snap) yfree(snap);
-                state->has_pending_drop = false;
-                state->pending_drop_is_sm = false;
-                state->add_filter[0] = '\0';
-                if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
-                ui_popup_close();
-                ui_menu_end();
-                return;
+    if (is_sm) {
+        ANIM_DOC_NODE* sm = &state->doc->nodes[state->active_sm_node];
+        char* snap = snapshot_doc(state);
+        Vector2 pos = state->add_world_pos;
+        if (!state->add_at_pointer) {
+            pos = (Vector2){{{120.0f + (f32)(sm->sm.state_count * 28U), 120.0f + (f32)((sm->sm.state_count % 4U) * 32U)}}};
+            if (state->sm_graph_ui.viewport_rect.w > 0.0f) {
+                const f32 z = state->sm_graph_ui.zoom > 0.0f ? state->sm_graph_ui.zoom : 1.0f;
+                pos = (Vector2){{{(state->sm_graph_ui.viewport_rect.w * 0.5f - state->sm_graph_ui.pan.x) / z - GRAPH_STATE_WIDTH * 0.5f,
+                                  (state->sm_graph_ui.viewport_rect.h * 0.5f - state->sm_graph_ui.pan.y) / z - 40.0f}}};
             }
         }
-    } else {
-        static const E_YANIM_NODE_TYPE types[7] = {
-            YANIM_NODE_CLIP, YANIM_NODE_BLEND_1D, YANIM_NODE_BLEND_2D,
-            YANIM_NODE_STATE_MACHINE, YANIM_NODE_LAYERED, YANIM_NODE_ADDITIVE, YANIM_NODE_SLOT};
-        for (u32 i = 0; i < 7; ++i) {
-            // Clip nodes have no pose inputs, so hide them when dragging from an output socket.
-            if (state->has_pending_drop && !state->pending_drop_is_sm && state->pending_drop.from_is_output && types[i] == YANIM_NODE_CLIP) {
-                continue;
-            }
-            const char* lbl = anim_graph_doc_node_type_label(types[i]);
-            if (!ag_str_contains_ci(lbl, state->add_filter)) continue;
-            any_shown = true;
-            if (ui_menu_item(lbl) || takes_first) {
-                char* snap = snapshot_doc(state);
-                Vector2 pos = state->add_world_pos;
-                if (!state->add_at_pointer) {
-                    pos = (Vector2){{{120.0f + (f32)(state->doc->node_count * 24U), 120.0f + (f32)((state->doc->node_count % 4U) * 32U)}}};
-                    if (state->pose_graph_ui.viewport_rect.w > 0.0f) {
-                        const f32 z = state->pose_graph_ui.zoom > 0.0f ? state->pose_graph_ui.zoom : 1.0f;
-                        pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width(state) * 0.5f,
-                                          (state->pose_graph_ui.viewport_rect.h * 0.5f - state->pose_graph_ui.pan.y) / z - 40.0f}}};
-                    }
-                }
-                const i32 ni = anim_graph_doc_node_add(state->doc, types[i], 0, pos);
-                if (ni >= 0) {
-                    for (u32 k = 0; k < state->doc->node_count; ++k) state->doc->nodes[k].selected = (k == (u32)ni);
-                    state->doc->output_selected = false;
-                    state->selected_node = ni;
-                    if (state->has_pending_drop && !state->pending_drop_is_sm) {
-                        const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
-                        ANIM_DOC_NODE* nn = &state->doc->nodes[ni];
-                        if (d->from_is_output) {
-                            if (nn->type == YANIM_NODE_BLEND_1D && nn->blend1d.sample_count == 0) {
-                                ANIM_DOC_BLEND1D_SAMPLE* s = &nn->blend1d.samples[nn->blend1d.sample_count++];
-                                yzero_memory(s, sizeof(*s));
-                                s->x = 0.0f;
-                                s->speed = 1.0f;
-                            } else if (nn->type == YANIM_NODE_BLEND_2D && nn->blend2d.sample_count == 0) {
-                                ANIM_DOC_BLEND2D_SAMPLE* s = &nn->blend2d.samples[nn->blend2d.sample_count++];
-                                yzero_memory(s, sizeof(*s));
-                                s->x = 0.0f;
-                                s->y = 0.0f;
-                                s->speed = 1.0f;
-                            } else if (nn->type == YANIM_NODE_STATE_MACHINE && nn->sm.state_count == 0) {
-                                (void)anim_graph_doc_sm_state_add(nn, "state", (Vector2){{{220.0f, 80.0f}}});
-                            }
-                            (void)anim_graph_doc_wire_connect(state->doc, d->from_node, (u32)ni, 0);
-                        } else {
-                            (void)anim_graph_doc_wire_connect(state->doc, (u32)ni, d->from_node, d->from_socket);
+        const i32 si = anim_graph_doc_sm_state_add(sm, "state", pos);
+        if (si >= 0) {
+            for (u32 k = 0; sm->sm.states && k < sm->sm.state_count; ++k) sm->sm.states[k].selected = (k == (u32)si);
+            state->selected_state = si;
+            state->selected_transition = -1;
+            if (state->has_pending_drop && state->pending_drop_is_sm) {
+                const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
+                if (d->from_is_output) {
+                    const char* from_name = d->from_node == ANIM_DOC_ANY_STATE_ID ? "*" :
+                                            (d->from_node < sm->sm.state_count ? sm->sm.states[d->from_node].name : 0);
+                    if (from_name) {
+                        const i32 ti = anim_graph_doc_sm_transition_add(sm, from_name, sm->sm.states[si].name);
+                        if (ti >= 0) {
+                            state->selected_transition = ti;
+                            state->selected_state = -1;
                         }
                     }
-                    commit_doc_change(state, snap, "Add node", 0);
-                    sync_bufs_mark_dirty(state);
+                } else if (d->from_node < sm->sm.state_count) {
+                    const i32 ti = anim_graph_doc_sm_transition_add(sm, sm->sm.states[si].name, sm->sm.states[d->from_node].name);
+                    if (ti >= 0) {
+                        state->selected_transition = ti;
+                        state->selected_state = -1;
+                    }
                 }
-                if (snap) yfree(snap);
-                state->has_pending_drop = false;
-                state->pending_drop_is_sm = false;
-                state->add_filter[0] = '\0';
-                if (ui_focus_get() == filter_id) ui_focus_set(UI_ID_NONE);
-                ui_popup_close();
-                ui_menu_end();
-                return;
+            }
+            commit_doc_change(state, snap, "Add state", 0);
+            sync_bufs_mark_dirty(state);
+        }
+        if (snap) yfree(snap);
+    } else if (picked_idx < 7) {
+        const E_YANIM_NODE_TYPE chosen_type = pose_types[picked_idx];
+        char* snap = snapshot_doc(state);
+        Vector2 pos = state->add_world_pos;
+        if (!state->add_at_pointer) {
+            pos = (Vector2){{{120.0f + (f32)(state->doc->node_count * 24U), 120.0f + (f32)((state->doc->node_count % 4U) * 32U)}}};
+            if (state->pose_graph_ui.viewport_rect.w > 0.0f) {
+                const f32 z = state->pose_graph_ui.zoom > 0.0f ? state->pose_graph_ui.zoom : 1.0f;
+                pos = (Vector2){{{(state->pose_graph_ui.viewport_rect.w * 0.5f - state->pose_graph_ui.pan.x) / z - pose_node_width(state) * 0.5f,
+                                  (state->pose_graph_ui.viewport_rect.h * 0.5f - state->pose_graph_ui.pan.y) / z - 40.0f}}};
             }
         }
+        const i32 ni = anim_graph_doc_node_add(state->doc, chosen_type, 0, pos);
+        if (ni >= 0) {
+            for (u32 k = 0; k < state->doc->node_count; ++k) state->doc->nodes[k].selected = (k == (u32)ni);
+            state->doc->output_selected = false;
+            state->selected_node = ni;
+            if (state->has_pending_drop && !state->pending_drop_is_sm) {
+                const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
+                ANIM_DOC_NODE* nn = &state->doc->nodes[ni];
+                if (d->from_is_output) {
+                    if (nn->type == YANIM_NODE_BLEND_1D && nn->blend1d.sample_count == 0) {
+                        ANIM_DOC_BLEND1D_SAMPLE* s = &nn->blend1d.samples[nn->blend1d.sample_count++];
+                        yzero_memory(s, sizeof(*s));
+                        s->x = 0.0f;
+                        s->speed = 1.0f;
+                    } else if (nn->type == YANIM_NODE_BLEND_2D && nn->blend2d.sample_count == 0) {
+                        ANIM_DOC_BLEND2D_SAMPLE* s = &nn->blend2d.samples[nn->blend2d.sample_count++];
+                        yzero_memory(s, sizeof(*s));
+                        s->x = 0.0f;
+                        s->y = 0.0f;
+                        s->speed = 1.0f;
+                    } else if (nn->type == YANIM_NODE_STATE_MACHINE && nn->sm.state_count == 0) {
+                        (void)anim_graph_doc_sm_state_add(nn, "state", (Vector2){{{220.0f, 80.0f}}});
+                    }
+                    (void)anim_graph_doc_wire_connect(state->doc, d->from_node, (u32)ni, 0);
+                } else {
+                    (void)anim_graph_doc_wire_connect(state->doc, (u32)ni, d->from_node, d->from_socket);
+                }
+            }
+            commit_doc_change(state, snap, "Add node", 0);
+            sync_bufs_mark_dirty(state);
+        }
+        if (snap) yfree(snap);
     }
-    if (!any_shown) {
-        ui_menu_item_ex("(No matching nodes)", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
-    }
-    ui_menu_end();
+
+    state->has_pending_drop = false;
+    state->pending_drop_is_sm = false;
+    state->add_filter[0] = '\0';
 }
 
 static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {

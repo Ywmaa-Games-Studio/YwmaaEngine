@@ -98,7 +98,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_TABS = 0x40000,        // a row of tabs: gets UI_KEY_PAGE_UP and PAGE_DOWN when a gamepad changes the tab
     UI_BOX_FLAG_ZOOM = 0x80000,        // zooms what it shows, see ui_box_zoom. In HTML panels only these get touchpad pinches and Ctrl+wheel
     UI_BOX_FLAG_FILE_TARGET = 0x100000, // takes files; set by ui_file_target
-    UI_BOX_FLAG_DRAG_SOURCE = 0x200000  // in HTML panels: the page reports drags that start on it; set by ui_drag_source
+    UI_BOX_FLAG_DRAG_SOURCE = 0x200000, // in HTML panels: the page reports drags that start on it; set by ui_drag_source
+    UI_BOX_FLAG_ACCEPT_TAB = 0x400000   // UI_ROLE_TEXT_INPUT: Tab inserts indentation instead of moving focus
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -353,6 +354,17 @@ typedef struct UI_VALUE {
     u8 mark_size;  // of the square of a checkbox and the thumb of a slider, in whole units. 0: by the text, and 16
 } UI_VALUE;
 
+// Retained from the previous completed layout so hit-testing matches the pixels
+// on screen even when callers restyle font, size, padding, or alignment after creation.
+typedef struct UI_PREV_TEXT {
+    UI_RECT content_rect;  // box->rect inset by border_width + padding as last laid out
+    f32 font_size;
+    u32 font;
+    u16 max_lines;
+    u8 text_align;
+    b8 valid;
+} UI_PREV_TEXT;
+
 typedef struct UI_BOX {
     UI_ID id;
     u32 parent, first_child, last_child, next_sibling;  // pool indices
@@ -398,6 +410,7 @@ typedef struct UI_BOX {
 
     //START Retained between frames
     UI_RECT rect;   // from the last completed layout
+    UI_PREV_TEXT prev_text;  // text geometry and style matching rect
     f32 scroll[2];  // clamped by layout to the scrollable range
     b8 scroll_set_by_app;  // tells HTML to write scroll[0..1] back to the DOM element
     f32 hot_t, active_t, focus_t;  // animation 0..1

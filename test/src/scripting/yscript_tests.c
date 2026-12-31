@@ -13,6 +13,7 @@
 #include <scripting/script_components.h>
 #include <scripting/script_yscript.h>
 #include <scripting/yhost_api.h>
+#include <scripting/yscript_analysis.h>
 #include <scripting/yscript_backend.h>
 
 #include <string.h>
@@ -696,6 +697,255 @@ static u8 test_yscript_live_typing_no_hang(void) {
     return true;
 }
 
+// ---- Test 9: Syntax highlighting, forgiving AST/IR code intel, and API catalog ----
+
+typedef struct YS_TEST_HEALTH {
+    f32 hp;
+    i32 max_hp;
+} YS_TEST_HEALTH;
+
+static const YPROPERTY_DESC ys_test_health_props[] = {
+    {.name = "hp", .type = YPROPERTY_TYPE_F32, .offset = offsetof(YS_TEST_HEALTH, hp), .size = sizeof(f32), .tooltip = "Current health points"},
+    {.name = "max_hp", .type = YPROPERTY_TYPE_I32, .offset = offsetof(YS_TEST_HEALTH, max_hp), .size = sizeof(i32), .tooltip = "Maximum health points"},
+};
+static const YS_TEST_HEALTH ys_test_health_default = {.hp = 100.0f, .max_hp = 100};
+static const YSTRUCT_DESC ys_test_health_struct = {
+    .name = "Health",
+    .size = sizeof(YS_TEST_HEALTH),
+    .alignment = _Alignof(YS_TEST_HEALTH),
+    .property_count = 2U,
+    .properties = ys_test_health_props,
+    .default_value = &ys_test_health_default,
+};
+
+static u8 test_yscript_analysis_highlight_intel_and_api_catalog(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+
+    const char* src =
+        "# Header comment\n"
+        "@range(0.0, 10.0, 0.5)\n"
+        "var speed: float = 2.0;\n"
+        "func move_me(dt: float) -> float {\n"
+        "    var dir: Vector3 = Vector3(1.0, 0.0, 0.0);\n"
+        "    translate(dir);\n"
+        "    return clamp(speed * dt, 0.0, 1.0);\n"
+        "}\n";
+    const u64 len = strlen(src);
+
+    // Lexer highlighting tokens cover comment, attribute, keyword, type, builtin, number.
+    YSCRIPT_HIGHLIGHT_SPAN spans[128];
+    const u32 sc = yscript_analysis_tokenize(src, len, spans, 128U);
+    expect_to_be_true(sc > 10U);
+    b8 saw_comment = false, saw_attr = false, saw_kw = false, saw_type = false, saw_builtin = false, saw_num = false;
+    for (u32 i = 0; i < sc; ++i) {
+        if (spans[i].kind == YSCRIPT_HL_COMMENT) saw_comment = true;
+        if (spans[i].kind == YSCRIPT_HL_ATTRIBUTE) saw_attr = true;
+        if (spans[i].kind == YSCRIPT_HL_KEYWORD) saw_kw = true;
+        if (spans[i].kind == YSCRIPT_HL_TYPE) saw_type = true;
+        if (spans[i].kind == YSCRIPT_HL_BUILTIN) saw_builtin = true;
+        if (spans[i].kind == YSCRIPT_HL_NUMBER) saw_num = true;
+    }
+    expect_to_be_true(saw_comment && saw_attr && saw_kw && saw_type && saw_builtin && saw_num);
+
+    // API catalog populated from both YWORLD YPROPERTY_DESC and JSON.
+    YWORLD* world = yworld_create(0);
+    expect_to_be_true(world != 0);
+    COMPONENT_DESC hdesc = {.name = "Health", .size = sizeof(YS_TEST_HEALTH), .alignment = _Alignof(YS_TEST_HEALTH), .properties = &ys_test_health_struct};
+    expect_to_be_true(yworld_component_register(world, &hdesc) != COMPONENT_ID_INVALID);
+
+    YSCRIPT_API_CATALOG api;
+    yscript_api_catalog_init(&api, 0);
+    expect_to_be_true(yscript_api_catalog_load_world(&api, world) >= 1U);
+    const char* api_json =
+        "{\"components\":[{\"name\":\"Inventory\",\"doc\":\"Player bag\",\"properties\":[{\"name\":\"slots\",\"type\":\"int\",\"doc\":\"Slot count\"}]}],"
+        "\"functions\":[{\"name\":\"spawn_fx\",\"params\":[\"name: string\",\"pos: Vector3\"],\"return_type\":\"bool\",\"doc\":\"Spawns a particle effect.\"}]}";
+    expect_to_be_true(yscript_api_catalog_load_json(&api, api_json, strlen(api_json)));
+
+    // Forgiving partial input diagnostics + symbols + autocomplete + hover + signature help.
+    YSCRIPT_DOC_ANALYSIS* doc = yscript_analysis_create(src, len, 0);
+    expect_to_be_true(doc != 0);
+    const YSCRIPT_ANALYSIS_DIAG* diags = 0;
+    expect_should_be(0, (long long)yscript_analysis_diagnostics(doc, &diags));
+
+    // Autocomplete local/global inside move_me.
+    const char* clamp_pos = strstr(src, "clamp(");
+    expect_to_be_true(clamp_pos != 0);
+    YSCRIPT_COMPLETION items[16];
+    u32 rs = 0, re = 0;
+    const u32 c_cnt = yscript_analysis_complete(doc, &api, (u32)(clamp_pos - src) + 2U, items, 16U, &rs, &re);
+    b8 found_clamp = false;
+    for (u32 i = 0; i < c_cnt; ++i) {
+        if (strcmp(items[i].label, "clamp") == 0) found_clamp = true;
+    }
+    expect_to_be_true(found_clamp);
+
+    // Signature help active parameter tracking inside clamp(speed * dt, 0.0, 1.0).
+    YSCRIPT_SIGNATURE_HELP sig = {0};
+    const char* arg2 = strstr(clamp_pos, ", 0.0");
+    expect_to_be_true(arg2 != 0);
+    expect_to_be_true(yscript_analysis_signature_help(doc, &api, (u32)(arg2 - src) + 2U, &sig));
+    expect_to_be_true(strcmp(sig.callee, "clamp") == 0);
+    expect_should_be(1, (long long)sig.active_param);
+    expect_should_be(3, (long long)sig.param_count);
+
+    // Hover docs on built-in `translate`.
+    const char* tr_pos = strstr(src, "translate(");
+    expect_to_be_true(tr_pos != 0);
+    YSCRIPT_HOVER_INFO hov = {0};
+    expect_to_be_true(yscript_analysis_hover(doc, &api, (u32)(tr_pos - src) + 2U, &hov));
+    expect_to_be_true(strstr(hov.title, "translate") != 0);
+    yscript_analysis_destroy(doc);
+
+    // Member completion for namespace `Input.` and vector `dir.`.
+    const char* ns_src =
+        "func on_update(dt: float) {\n"
+        "    var dir: Vector3 = Vector3(1.0, 2.0, 3.0);\n"
+        "    dir.\n"
+        "    Input.\n"
+        "    get_property_float(\"Health\", \"h\");\n"
+        "    has_component(\"Inv\");\n"
+        "    @\n"
+        "}\n";
+    YSCRIPT_DOC_ANALYSIS* ns_doc = yscript_analysis_create(ns_src, strlen(ns_src), 0);
+    expect_to_be_true(ns_doc != 0);
+
+    const char* vec_dot = strstr(ns_src, "dir.") + 4;
+    u32 vc = yscript_analysis_complete(ns_doc, &api, (u32)(vec_dot - ns_src), items, 16U, &rs, &re);
+    b8 saw_x = false;
+    for (u32 i = 0; i < vc; ++i) if (strcmp(items[i].label, "x") == 0) saw_x = true;
+    expect_to_be_true(saw_x);
+
+    const char* inp_dot = strstr(ns_src, "Input.") + 6;
+    u32 ic = yscript_analysis_complete(ns_doc, &api, (u32)(inp_dot - ns_src), items, 16U, &rs, &re);
+    b8 saw_down = false;
+    for (u32 i = 0; i < ic; ++i) if (strcmp(items[i].label, "action_down") == 0) saw_down = true;
+    expect_to_be_true(saw_down);
+
+    const char* prop_cur = strstr(ns_src, "\"h\"") + 2;
+    u32 pc = yscript_analysis_complete(ns_doc, &api, (u32)(prop_cur - ns_src), items, 16U, &rs, &re);
+    b8 saw_hp = false;
+    for (u32 i = 0; i < pc; ++i) if (strcmp(items[i].label, "hp") == 0) saw_hp = true;
+    expect_to_be_true(saw_hp);
+
+    const char* comp_cur = strstr(ns_src, "\"Inv\"") + 4;
+    u32 cc = yscript_analysis_complete(ns_doc, &api, (u32)(comp_cur - ns_src), items, 16U, &rs, &re);
+    b8 saw_inv = false;
+    for (u32 i = 0; i < cc; ++i) if (strcmp(items[i].label, "Inventory") == 0) saw_inv = true;
+    expect_to_be_true(saw_inv);
+
+    const char* attr_cur = strstr(ns_src, "@") + 1;
+    u32 ac = yscript_analysis_complete(ns_doc, &api, (u32)(attr_cur - ns_src), items, 16U, &rs, &re);
+    b8 saw_range = false;
+    for (u32 i = 0; i < ac; ++i) if (strcmp(items[i].label, "range") == 0) saw_range = true;
+    expect_to_be_true(saw_range);
+
+    yscript_analysis_destroy(ns_doc);
+    yscript_api_catalog_destroy(&api);
+    yworld_destroy(world);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_yscript_analysis_highlight_intel_and_api_catalog"));
+    return true;
+}
+
+// ---- Test 10: Register bytecode VM debugger (breakpoints, step into/over/out, locals, watch) ----
+
+static u8 test_yscript_vm_debugger_breakpoints_step_locals_watch(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+
+    const char* src =
+        "var speed: float = 4.0;\n"          // line 1
+        "func helper(v: float) -> float {\n" // line 2
+        "    var doubled: float = v * 2.0;\n"// line 3
+        "    return doubled + 1.0;\n"        // line 4
+        "}\n"                                // line 5
+        "func on_update(dt: float) {\n"      // line 6
+        "    var step: float = speed * dt;\n"// line 7
+        "    var out: float = helper(step);\n"// line 8
+        "    var total: float = out;\n"      // line 9
+        "    var i: int = 0;\n"              // line 10
+        "    while (i < 2) {\n"              // line 11
+        "        total += 1.0;\n"            // line 12
+        "        i += 1;\n"                  // line 13
+        "    }\n"                            // line 14
+        "    speed = total;\n"               // line 15
+        "}\n";                               // line 16
+
+    YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
+    YSCRIPT_BACKEND_ID bid = YSCRIPT_BACKEND_ID_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_yscript_backend_register(rt, 0, &bid));
+
+    YSCRIPT_MODULE_HANDLE mod = YSCRIPT_MODULE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_module_load(rt, bid, &(YSCRIPT_MODULE_DESC){
+        .name = "dbg_test.yscript",
+        .bytes = (const u8*)src,
+        .byte_size = strlen(src),
+        .capabilities = YSCRIPT_CAP_SAFE_DEFAULT,
+    }, &mod));
+
+    YSCRIPT_INSTANCE_HANDLE inst = YSCRIPT_INSTANCE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_create(rt, mod, ENTITY_HANDLE_INVALID, &inst));
+    expect_to_be_true(script_yscript_debug_set_enabled(rt, inst, true));
+    const u32 bps[] = {8U, 12U};
+    expect_to_be_true(script_yscript_debug_set_breakpoints(rt, inst, bps, 2U));
+
+    // Hit breakpoint at line 8.
+    expect_should_be((long long)YSCRIPT_STATUS_PAUSED, (long long)yscript_instance_call(rt, inst, YSCRIPT_LIFECYCLE_ON_UPDATE, &(YSCRIPT_CALL_ARGS){.delta_time = 0.5f}));
+    YSCRIPT_DEBUG_STATE ds = {0};
+    expect_to_be_true(script_yscript_debug_state_get(rt, inst, &ds));
+    expect_to_be_true(ds.paused && ds.paused_line == 8U);
+
+    // Watch expression reads live param + local + global without mutating state.
+    char wval[128], wtype[32];
+    expect_to_be_true(script_yscript_debug_eval_watch(rt, inst, 0, "speed * dt", wval, sizeof(wval), wtype, sizeof(wtype)));
+    expect_to_be_true(strcmp(wval, "2") == 0);
+    expect_to_be_true(script_yscript_debug_eval_watch(rt, inst, 0, "step", wval, sizeof(wval), wtype, sizeof(wtype)));
+    expect_to_be_true(strcmp(wval, "2") == 0);
+
+    // Step Into enters `helper` (stack depth 2).
+    expect_should_be((long long)YSCRIPT_STATUS_PAUSED, (long long)script_yscript_debug_resume(rt, inst, YSCRIPT_DEBUG_STEP_INTO));
+    YSCRIPT_DEBUG_FRAME frames[8];
+    u32 fc = script_yscript_debug_callstack_get(rt, inst, frames, 8U);
+    expect_should_be(2, (long long)fc);
+    expect_to_be_true(strcmp(frames[0].func_name, "helper") == 0);
+    expect_to_be_true(strcmp(frames[1].func_name, "on_update") == 0);
+
+    // Locals on helper frame include param `v = 2`.
+    YSCRIPT_DEBUG_VAR vars[16];
+    u32 vc = script_yscript_debug_locals_get(rt, inst, 0, vars, 16U);
+    b8 saw_v = false;
+    for (u32 i = 0; i < vc; ++i) {
+        if (strcmp(vars[i].name, "v") == 0 && strcmp(vars[i].value, "2") == 0 && vars[i].is_param) saw_v = true;
+    }
+    expect_to_be_true(saw_v);
+
+    // Step Out returns to `on_update` (depth 1).
+    expect_should_be((long long)YSCRIPT_STATUS_PAUSED, (long long)script_yscript_debug_resume(rt, inst, YSCRIPT_DEBUG_STEP_OUT));
+    fc = script_yscript_debug_callstack_get(rt, inst, frames, 8U);
+    expect_should_be(1, (long long)fc);
+    expect_to_be_true(strcmp(frames[0].func_name, "on_update") == 0);
+
+    // Continue hits loop breakpoint on line 12 twice (i=0, then i=1), then finishes.
+    expect_should_be((long long)YSCRIPT_STATUS_PAUSED, (long long)script_yscript_debug_resume(rt, inst, YSCRIPT_DEBUG_CONTINUE));
+    expect_to_be_true(script_yscript_debug_state_get(rt, inst, &ds) && ds.paused_line == 12U);
+    expect_to_be_true(script_yscript_debug_eval_watch(rt, inst, 0, "i", wval, sizeof(wval), wtype, sizeof(wtype)));
+    expect_to_be_true(strcmp(wval, "0") == 0);
+
+    expect_should_be((long long)YSCRIPT_STATUS_PAUSED, (long long)script_yscript_debug_resume(rt, inst, YSCRIPT_DEBUG_CONTINUE));
+    expect_to_be_true(script_yscript_debug_state_get(rt, inst, &ds) && ds.paused_line == 12U);
+    expect_to_be_true(script_yscript_debug_eval_watch(rt, inst, 0, "i", wval, sizeof(wval), wtype, sizeof(wtype)));
+    expect_to_be_true(strcmp(wval, "1") == 0);
+
+    expect_should_be((long long)YSCRIPT_OK, (long long)script_yscript_debug_resume(rt, inst, YSCRIPT_DEBUG_CONTINUE));
+
+    // Globals updated: helper(2.0) = 5.0, + 2 loop iterations = 7.0.
+    u32 gc = script_yscript_debug_globals_get(rt, inst, vars, 16U);
+    expect_should_be(1, (long long)gc);
+    expect_to_be_true(strcmp(vars[0].name, "speed") == 0 && strcmp(vars[0].value, "7") == 0);
+
+    yscript_runtime_destroy(rt);
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "test_yscript_vm_debugger_breakpoints_step_locals_watch"));
+    return true;
+}
+
 void yscript_register_tests(void) {
     test_manager_register_test(test_yscript_parse_format_idempotent, "yscript: lossless parse and canonical format round-trip");
     test_manager_register_test(test_yscript_error_recovery, "yscript: forgiving error recovery preserves surrounding code");
@@ -705,6 +955,8 @@ void yscript_register_tests(void) {
     test_manager_register_test(test_yscript_properties_overrides_snapshots, "yscript: reflected var properties, overrides, reset, and snapshots");
     test_manager_register_test(test_yscript_hot_reload_migration_and_rollback, "yscript: hot-reload migration (v1->v2) and failure rollback");
     test_manager_register_test(test_yscript_fuel_and_traps, "yscript: fuel/loop guards, recursion limit, div-by-zero, array OOB");
+    test_manager_register_test(test_yscript_analysis_highlight_intel_and_api_catalog, "yscript: lexer highlighting, forgiving intel, YPROPERTY_DESC/JSON API catalog");
+    test_manager_register_test(test_yscript_vm_debugger_breakpoints_step_locals_watch, "yscript: VM debugger breakpoints, step into/out, callstack, locals, watch");
 }
 
 #else

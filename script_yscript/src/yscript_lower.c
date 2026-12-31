@@ -906,6 +906,13 @@ static void lower_stmt(LOWER_CTX* c, u32 node_idx) {
             lv->reg = reg;
             lv->depth = c->cur_depth;
             lv->is_const = (n->kind == YNODE_CONST_DECL);
+            {
+                YSCRIPT_IR_LOCAL ir_loc = {.type = ty, .reg = reg, .decl_line = n->span.line, .is_const = lv->is_const};
+                memcpy(ir_loc.name, name, sizeof(ir_loc.name));
+                if (yscript_ir_add_local(c->ir, &ir_loc) != YSCRIPT_IR_NONE) {
+                    c->ir->funcs[c->cur_func].local_count++;
+                }
+            }
             break;
         }
         case YNODE_ASSIGN:
@@ -1170,6 +1177,8 @@ b8 yscript_ir_lower_ast(const YSCRIPT_AST* ast, const ALLOCATOR* alloc_opt, YSCR
 
         ir->funcs[f].param_start = ir->param_count;
         ir->funcs[f].param_count = 0;
+        ir->funcs[f].local_start = ir->local_count;
+        ir->funcs[f].local_count = 0;
         ir->funcs[f].reg_count = 0;
         ir->funcs[f].block_start = ir->block_count;
         ir->funcs[f].block_count = 0;
@@ -1217,6 +1226,8 @@ b8 yscript_ir_lower_ast(const YSCRIPT_AST* ast, const ALLOCATOR* alloc_opt, YSCR
         c.cur_depth = 0;
         ir->funcs[init_func_idx].param_start = ir->param_count;
         ir->funcs[init_func_idx].param_count = 0;
+        ir->funcs[init_func_idx].local_start = ir->local_count;
+        ir->funcs[init_func_idx].local_count = 0;
         ir->funcs[init_func_idx].reg_count = 0;
         ir->funcs[init_func_idx].block_start = ir->block_count;
         ir->funcs[init_func_idx].block_count = 0;

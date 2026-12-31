@@ -39,6 +39,7 @@ void yscript_ir_destroy(YSCRIPT_IR* ir) {
     allocator_free(&alloc, ir->globals, (u64)ir->global_capacity * sizeof(YSCRIPT_IR_GLOBAL));
     allocator_free(&alloc, ir->funcs, (u64)ir->func_capacity * sizeof(YSCRIPT_IR_FUNC));
     allocator_free(&alloc, ir->params, (u64)ir->param_capacity * sizeof(YSCRIPT_IR_PARAM));
+    allocator_free(&alloc, ir->locals, (u64)ir->local_capacity * sizeof(YSCRIPT_IR_LOCAL));
     allocator_free(&alloc, ir->blocks, (u64)ir->block_capacity * sizeof(YSCRIPT_IR_BLOCK));
     allocator_free(&alloc, ir->insts, (u64)ir->inst_capacity * sizeof(YSCRIPT_IR_INST));
     allocator_free(&alloc, ir->arg_regs, (u64)ir->arg_capacity * sizeof(u32));
@@ -109,6 +110,16 @@ u32 yscript_ir_add_param(YSCRIPT_IR* ir, const YSCRIPT_IR_PARAM* param) {
     }
     u32 id = ir->param_count++;
     ir->params[id] = *param;
+    return id;
+}
+
+u32 yscript_ir_add_local(YSCRIPT_IR* ir, const YSCRIPT_IR_LOCAL* local) {
+    if (!ir || !local) return YSCRIPT_IR_NONE;
+    if (!grow_buf(&ir->allocator, (void**)&ir->locals, &ir->local_capacity, sizeof(YSCRIPT_IR_LOCAL), _Alignof(YSCRIPT_IR_LOCAL), ir->local_count + 1U)) {
+        return YSCRIPT_IR_NONE;
+    }
+    u32 id = ir->local_count++;
+    ir->locals[id] = *local;
     return id;
 }
 
@@ -616,6 +627,14 @@ b8 yscript_ir_validate(const YSCRIPT_IR* ir, char* err_buf, u32 err_cap) {
         for (u32 p = 0; p < fn->param_count; ++p) {
             if (ir->params[fn->param_start + p].reg >= fn->reg_count) {
                 return ir_fail(err_buf, err_cap, "param register out of bounds", f, 0);
+            }
+        }
+        if (fn->local_start + fn->local_count > ir->local_count) {
+            return ir_fail(err_buf, err_cap, "local range out of bounds", f, 0);
+        }
+        for (u32 l = 0; l < fn->local_count; ++l) {
+            if (ir->locals[fn->local_start + l].reg >= fn->reg_count) {
+                return ir_fail(err_buf, err_cap, "local register out of bounds", f, 0);
             }
         }
         u32 bstart = fn->block_start;

@@ -12,6 +12,7 @@
 #include <io/vfs.h>
 #include <math/math_types.h>
 #include <scripting/yscript_graph_bridge.h>
+#include "panel_script_code.h"
 
 struct EDITOR;
 struct SCRIPT_HOST;
@@ -108,6 +109,9 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     u64 last_trace_seq;
     u64 last_test_fuel;
     char last_test_msg[160];
+
+    // Built-in Script Code editor & debugger state.
+    PANEL_SCRIPT_CODE_STATE code;
 } PANEL_SCRIPT_GRAPH_STATE;
 
 void panel_script_graph_init(PANEL_SCRIPT_GRAPH_STATE* state);

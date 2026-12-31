@@ -1,5 +1,6 @@
 #pragma once
 
+#include "scripting/script_yscript.h"
 #include "scripting/yscript_backend.h"
 #include "scripting/yscript_ir.h"
 
@@ -120,6 +121,44 @@ typedef struct YSCRIPT_VM_ARR {
 
 #define YSCRIPT_EXEC_TRACE_MAX 64U
 
+typedef struct YSCRIPT_VM_FRAME {
+    u32 func_idx;
+    u32 pc;
+    u32 dst_reg;     // Caller destination register.
+    u32 reg_base;    // Base index in shared register stack.
+    u32 reg_count;
+} YSCRIPT_VM_FRAME;
+
+typedef struct YSCRIPT_VM_DEBUG {
+    b8 enabled;
+    b8 paused;
+    b8 pause_requested;
+    b8 has_step;
+    E_YSCRIPT_DEBUG_STEP step_mode;
+    u32 breakpoints[YSCRIPT_DEBUG_MAX_BREAKPOINTS];
+    u32 breakpoint_count;
+    u32 paused_line;
+    u32 paused_func_idx;
+    u32 last_checked_line;
+    u32 skip_bp_line;
+    b8 skip_bp_active;
+    u32 step_start_line;
+    u32 step_start_depth;
+    u32 step_start_func;
+    // Suspended call state while paused.
+    YSCRIPT_VM_FRAME* saved_frames;
+    u32 saved_sp;
+    u32 saved_max_depth;
+    YSCRIPT_VAL* saved_regs;
+    u32 saved_reg_cap;
+    YSCRIPT_CALL_ARGS saved_call_args;
+    YSCRIPT_EVENT saved_event;
+    b8 has_saved_event;
+    u64 saved_budget;
+    u64 saved_fuel_left;
+    u64 saved_fuel_used;
+} YSCRIPT_VM_DEBUG;
+
 typedef struct YSCRIPT_VM_INSTANCE {
     ALLOCATOR base_alloc;
     const YSCRIPT_BC_MODULE* bc;
@@ -154,6 +193,8 @@ typedef struct YSCRIPT_VM_INSTANCE {
 
     // Persistent arrays owned by globals (indexed by global index when type == ARRAY).
     YSCRIPT_VM_ARR* global_arrays;
+
+    YSCRIPT_VM_DEBUG dbg;
 } YSCRIPT_VM_INSTANCE;
 
 YSCRIPT_BC_MODULE* yscript_vm_compile(const YSCRIPT_IR* ir, const ALLOCATOR* alloc);
@@ -178,3 +219,14 @@ E_YSCRIPT_STATUS yscript_vm_exec(
     u32 arg_count,
     const YSCRIPT_CALL_ARGS* call_args,
     YSCRIPT_VAL* out_ret);
+
+b8 yscript_vm_debug_set_enabled(YSCRIPT_VM_INSTANCE* inst, b8 enabled);
+b8 yscript_vm_debug_set_breakpoints(YSCRIPT_VM_INSTANCE* inst, const u32* lines, u32 count);
+b8 yscript_vm_debug_request_pause(YSCRIPT_VM_INSTANCE* inst);
+E_YSCRIPT_STATUS yscript_vm_debug_resume(YSCRIPT_VM_INSTANCE* inst, E_YSCRIPT_DEBUG_STEP mode);
+b8 yscript_vm_debug_abort(YSCRIPT_VM_INSTANCE* inst);
+b8 yscript_vm_debug_state_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_STATE* out_state);
+u32 yscript_vm_debug_callstack_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_FRAME* out_frames, u32 max_frames);
+u32 yscript_vm_debug_locals_get(const YSCRIPT_VM_INSTANCE* inst, u32 frame_depth, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars);
+u32 yscript_vm_debug_globals_get(const YSCRIPT_VM_INSTANCE* inst, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars);
+b8 yscript_vm_debug_eval_watch(const YSCRIPT_VM_INSTANCE* inst, u32 frame_depth, const char* expr, char* out_value, u32 out_cap, char* out_type, u32 out_type_cap);

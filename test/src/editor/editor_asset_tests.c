@@ -1427,14 +1427,18 @@ static u8 anim_graph_add_menu_and_shortcuts(void) {
     ag_frame(&test, &idle);
     ag_frame(&test, &idle);
 
-    // 1. Click "+ Add" toolbar button -> menu opens -> click "Clip" adds a node.
+    // 1. Click "+ Add" toolbar button -> categorized fixed-size scrollable menu opens -> Source -> Clip adds a node.
     expect_to_be_true(ag_click(&test, UI_ICON_PLUS " Add"));
     ag_frame(&test, &idle);
     expect_to_be_true(ag_box_find(&test.ui, "##ag_add_menu") != 0);
+    const UI_BOX* add_scroll = ag_box_find(&test.ui, "##add_scroll");
+    expect_to_be_true(add_scroll != 0 && add_scroll->rect.h > 0.0f && add_scroll->rect.h <= 340.0f);
+    expect_to_be_true(ag_click(&test, "Source"));
+    ag_frame(&test, &idle);
     expect_to_be_true(ag_click(&test, "Clip"));
     expect_to_be_true(st->doc->node_count == orig_nodes + 1);
 
-    // 2. Shift+A over Pose Graph canvas -> menu opens -> click "Slot" adds a node.
+    // 2. Shift+A over Pose Graph canvas -> live search for "Slot" -> click "Slot" adds a node.
     const UI_BOX* pose_canvas = ag_box_find(&test.ui, "##ag_pose_canvas");
     expect_to_be_true(pose_canvas != 0);
     const Vector2 mid = {{{pose_canvas->rect.x + pose_canvas->rect.w * 0.5f, pose_canvas->rect.y + pose_canvas->rect.h * 0.5f}}};
@@ -1444,6 +1448,8 @@ static u8 anim_graph_add_menu_and_shortcuts(void) {
     ui_event_char('A');
     ag_frame(&test, &hover);
     expect_to_be_true(ag_box_find(&test.ui, "##ag_add_menu") != 0);
+    strcpy(st->add_filter, "Slot");
+    ag_frame(&test, &hover);
     expect_to_be_true(ag_click(&test, "Slot"));
     expect_to_be_true(st->doc->node_count == orig_nodes + 2);
 

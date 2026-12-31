@@ -74,3 +74,7 @@ YAPI YSCRIPT_RUNTIME* script_host_runtime(SCRIPT_HOST* host);
 YAPI u32 script_host_active_count(const SCRIPT_HOST* host);
 /** @brief Copies deduplicated source lines executed recently by active instances of `script`. */
 YAPI u32 script_host_exec_trace(const SCRIPT_HOST* host, ASSET_ID script, u32* out_lines, u32 max_lines, u64* out_seq);
+/** @brief Returns the first active instance handle running `script`, or YSCRIPT_INSTANCE_HANDLE_INVALID. */
+YAPI YSCRIPT_INSTANCE_HANDLE script_host_first_instance(const SCRIPT_HOST* host, ASSET_ID script);
+/** @brief Enables/syncs breakpoints onto all live YScript instances running `script`. Returns instances updated. */
+YAPI u32 script_host_debug_sync_breakpoints(SCRIPT_HOST* host, ASSET_ID script, const u32* lines, u32 count);

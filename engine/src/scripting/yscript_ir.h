@@ -204,6 +204,14 @@ typedef struct YSCRIPT_IR_PARAM {
     u32 reg;
 } YSCRIPT_IR_PARAM;
 
+typedef struct YSCRIPT_IR_LOCAL {
+    char name[YSCRIPT_IR_NAME_MAX];
+    E_YSCRIPT_IR_TYPE type;
+    u32 reg;
+    u32 decl_line;
+    b8 is_const;
+} YSCRIPT_IR_LOCAL;
+
 typedef struct YSCRIPT_IR_INST {
     u16 op;
     u16 type;
@@ -236,6 +244,8 @@ typedef struct YSCRIPT_IR_FUNC {
     E_YSCRIPT_IR_TYPE return_type;
     u32 param_start;
     u32 param_count;
+    u32 local_start;
+    u32 local_count;
     u32 reg_count;
     u32 block_start;
     u32 block_count;
@@ -264,6 +274,10 @@ typedef struct YSCRIPT_IR {
     YSCRIPT_IR_PARAM* params;
     u32 param_count;
     u32 param_capacity;
+
+    YSCRIPT_IR_LOCAL* locals;
+    u32 local_count;
+    u32 local_capacity;
 
     YSCRIPT_IR_BLOCK* blocks;
     u32 block_count;
@@ -295,6 +309,7 @@ YAPI const char* yscript_ir_string_get(const YSCRIPT_IR* ir, u32 string_id, u32*
 YAPI u32 yscript_ir_add_global(YSCRIPT_IR* ir, const YSCRIPT_IR_GLOBAL* global);
 YAPI u32 yscript_ir_add_func(YSCRIPT_IR* ir, const YSCRIPT_IR_FUNC* func);
 YAPI u32 yscript_ir_add_param(YSCRIPT_IR* ir, const YSCRIPT_IR_PARAM* param);
+YAPI u32 yscript_ir_add_local(YSCRIPT_IR* ir, const YSCRIPT_IR_LOCAL* local);
 YAPI u32 yscript_ir_add_block(YSCRIPT_IR* ir, const YSCRIPT_IR_BLOCK* block);
 YAPI u32 yscript_ir_add_inst(YSCRIPT_IR* ir, const YSCRIPT_IR_INST* inst);
 YAPI u32 yscript_ir_add_arg_reg(YSCRIPT_IR* ir, u32 reg);

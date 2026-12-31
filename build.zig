@@ -610,6 +610,7 @@ pub fn build(b: *std.Build) !void {
                 "script_yscript/src/yscript_format.c",
                 "script_yscript/src/yscript_lower.c",
                 "script_yscript/src/yscript_vm.c",
+                "script_yscript/src/yscript_analysis.c",
                 "script_yscript/src/script_yscript_backend.c",
             }) |src| {
                 libengine.root_module.addCSourceFile(.{ .file = b.path(src), .flags = engine_flags.items });
@@ -2999,6 +3000,7 @@ fn addScriptYScriptLib(
         "script_yscript/src/yscript_format.c",
         "script_yscript/src/yscript_lower.c",
         "script_yscript/src/yscript_vm.c",
+        "script_yscript/src/yscript_analysis.c",
         "script_yscript/src/script_yscript_backend.c",
     }) |src| {
         mod.addCSourceFile(.{ .file = b.path(src), .flags = flags_list.items });
@@ -3046,6 +3048,7 @@ fn addScriptingTests(
             "-yscript_ir_lower_ast",
             "-yscript_vm_compile",
             "-yscript_vm_exec",
+            "-yscript_analysis_create",
             "-script_yscript_vm_create_backend",
             "-yscript_graph_from_source",
             "-yscript_graph_to_source",

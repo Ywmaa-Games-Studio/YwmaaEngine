@@ -447,11 +447,14 @@ static void graph_destroy_contents(YSCRIPT_GRAPH* g) {
     allocator_free(alloc, g->top_items, (u64)g->top_item_cap * sizeof(YSGRAPH_TOP_ITEM));
     trivia_array_free(alloc, &g->eof_trivia, &g->eof_trivia_count);
     allocator_free(alloc, g->diagnostics, (u64)g->diagnostic_cap * sizeof(YSGRAPH_DIAG));
+    allocator_free(alloc, g->breakpoints, (u64)g->breakpoint_cap * sizeof(u32));
     g->nodes = 0; g->node_count = g->node_cap = 0;
     g->links = 0; g->link_count = g->link_cap = 0;
     g->vars = 0; g->var_count = g->var_cap = 0;
     g->top_items = 0; g->top_item_count = g->top_item_cap = 0;
     g->diagnostics = 0; g->diagnostic_count = g->diagnostic_cap = 0;
+    g->breakpoints = 0; g->breakpoint_count = g->breakpoint_cap = 0;
+    g->debug_current_line = 0;
     g->has_errors = false;
 }
 
@@ -2000,6 +2003,15 @@ static void emit_flow_chain(STR_BUF* sb, YSCRIPT_GRAPH* g_mut, u32 start_node_id
     }
 }
 
+static void bp_refresh_nodes(YSCRIPT_GRAPH* g) {
+    if (!g) return;
+    for (u32 i = 0; i < g->node_count; ++i) {
+        YSGRAPH_NODE* n = &g->nodes[i];
+        n->has_breakpoint = (n->source_line > 0 && yscript_graph_breakpoint_has_line(g, n->source_line));
+        n->is_debug_current = (n->source_line > 0 && g->debug_current_line > 0 && n->source_line == g->debug_current_line);
+    }
+}
+
 char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc_opt, u64* out_length) {
     if (out_length) *out_length = 0;
     if (!graph) return 0;
@@ -2009,6 +2021,14 @@ char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc
 
     b8* visited = graph->node_count ? allocator_allocate(&alloc, graph->node_count, 1, MEMORY_TAG_GAME) : 0;
     if (visited) memset(visited, 0, graph->node_count);
+
+    // Record prior node source lines so breakpoints follow nodes if emit shifts lines.
+    u32* prev_lines = (graph->breakpoint_count > 0 && graph->node_count > 0)
+                          ? allocator_allocate(&alloc, (u64)graph->node_count * sizeof(u32), _Alignof(u32), MEMORY_TAG_GAME)
+                          : 0;
+    if (prev_lines) {
+        for (u32 i = 0; i < graph->node_count; ++i) prev_lines[i] = graph->nodes[i].source_line;
+    }
 
     // Safe const-cast only for updating source_line cache during emit.
     YSCRIPT_GRAPH* g_mut = (YSCRIPT_GRAPH*)graph;
@@ -2039,6 +2059,21 @@ char* yscript_graph_to_source(const YSCRIPT_GRAPH* graph, const ALLOCATOR* alloc
     }
 
     emit_trivia(&sb, graph->eof_trivia, graph->eof_trivia_count, 0, !emitted_any);
+
+    if (prev_lines) {
+        for (u32 i = 0; i < g_mut->node_count; ++i) {
+            if (g_mut->nodes[i].has_breakpoint && prev_lines[i] > 0 && g_mut->nodes[i].source_line > 0 && prev_lines[i] != g_mut->nodes[i].source_line) {
+                for (u32 b = 0; b < g_mut->breakpoint_count; ++b) {
+                    if (g_mut->breakpoints[b] == prev_lines[i]) {
+                        g_mut->breakpoints[b] = g_mut->nodes[i].source_line;
+                        break;
+                    }
+                }
+            }
+        }
+        allocator_free(&alloc, prev_lines, (u64)graph->node_count * sizeof(u32));
+        bp_refresh_nodes(g_mut);
+    }
 
     if (visited) allocator_free(&alloc, visited, graph->node_count);
     if (!sb.data) {
@@ -2627,6 +2662,8 @@ b8 yscript_graph_sync_from_source_ex(YSCRIPT_GRAPH* graph, const char* source, u
             nn->selected = on->selected;
             nn->exec_highlight = on->exec_highlight;
             nn->collapsed = on->collapsed;
+            nn->has_breakpoint = on->has_breakpoint;
+            nn->is_debug_current = on->is_debug_current;
             if (on->has_explicit_layout && !nn->has_explicit_layout) {
                 nn->pos = on->pos;
                 nn->has_explicit_layout = true;
@@ -2702,6 +2739,31 @@ b8 yscript_graph_sync_from_source_ex(YSCRIPT_GRAPH* graph, const char* source, u
     if (auto_layout) {
         yscript_graph_auto_layout(fresh, false);
     }
+
+    // Transfer breakpoints (remapping any attached to matched nodes whose source line shifted).
+    for (u32 b = 0; b < graph->breakpoint_count; ++b) {
+        u32 line = graph->breakpoints[b];
+        if (line == 0) continue;
+        b8 remapped = false;
+        for (u32 i = 0; i < fresh->node_count; ++i) {
+            const YSGRAPH_NODE* nn = &fresh->nodes[i];
+            if (nn->has_breakpoint && nn->source_line > 0) {
+                for (u32 j = 0; j < graph->node_count; ++j) {
+                    if (graph->nodes[j].id == nn->id && graph->nodes[j].source_line == line) {
+                        (void)yscript_graph_breakpoint_set_line(fresh, nn->source_line, true);
+                        remapped = true;
+                        break;
+                    }
+                }
+            }
+            if (remapped) break;
+        }
+        if (!remapped) {
+            (void)yscript_graph_breakpoint_set_line(fresh, line, true);
+        }
+    }
+    fresh->debug_current_line = graph->debug_current_line;
+    bp_refresh_nodes(fresh);
 
     // Swap contents in place.
     graph_destroy_contents(graph);
@@ -3160,6 +3222,75 @@ b8 yscript_graph_link_is_active(const YSCRIPT_GRAPH* graph, u32 link_index) {
     const YSGRAPH_NODE* a = node_get_const(graph, lk->from_node);
     const YSGRAPH_NODE* b = node_get_const(graph, lk->to_node);
     return a && b && a->exec_highlight > 0.0f && b->exec_highlight > 0.0f;
+}
+
+// ---- Synced Breakpoints & Debug Current Line ----
+
+b8 yscript_graph_breakpoint_has_line(const YSCRIPT_GRAPH* graph, u32 line) {
+    if (!graph || line == 0) return false;
+    for (u32 i = 0; i < graph->breakpoint_count; ++i) {
+        if (graph->breakpoints[i] == line) return true;
+    }
+    return false;
+}
+
+b8 yscript_graph_breakpoint_set_line(YSCRIPT_GRAPH* graph, u32 line, b8 enabled) {
+    if (!graph || line == 0) return false;
+    if (enabled) {
+        if (!yscript_graph_breakpoint_has_line(graph, line)) {
+            if (graph->breakpoint_count >= graph->breakpoint_cap) {
+                u32 ncap = graph->breakpoint_cap ? graph->breakpoint_cap * 2U : 16U;
+                u32* next = allocator_reallocate(&graph->allocator, graph->breakpoints, (u64)graph->breakpoint_cap * sizeof(u32), (u64)ncap * sizeof(u32), _Alignof(u32), MEMORY_TAG_GAME);
+                if (!next) return false;
+                graph->breakpoints = next;
+                graph->breakpoint_cap = ncap;
+            }
+            graph->breakpoints[graph->breakpoint_count++] = line;
+        }
+        bp_refresh_nodes(graph);
+        return true;
+    }
+    for (u32 i = 0; i < graph->breakpoint_count; ++i) {
+        if (graph->breakpoints[i] == line) {
+            graph->breakpoints[i] = graph->breakpoints[--graph->breakpoint_count];
+            bp_refresh_nodes(graph);
+            return true;
+        }
+    }
+    return false;
+}
+
+b8 yscript_graph_breakpoint_toggle_line(YSCRIPT_GRAPH* graph, u32 line) {
+    if (!graph || line == 0) return false;
+    b8 had = yscript_graph_breakpoint_has_line(graph, line);
+    (void)yscript_graph_breakpoint_set_line(graph, line, !had);
+    return !had;
+}
+
+b8 yscript_graph_breakpoint_toggle_node(YSCRIPT_GRAPH* graph, u32 node_id) {
+    if (!graph) return false;
+    const YSGRAPH_NODE* n = node_get_const(graph, node_id);
+    if (!n || n->source_line == 0) return false;
+    return yscript_graph_breakpoint_toggle_line(graph, n->source_line);
+}
+
+void yscript_graph_breakpoint_clear_all(YSCRIPT_GRAPH* graph) {
+    if (!graph) return;
+    graph->breakpoint_count = 0;
+    bp_refresh_nodes(graph);
+}
+
+u32 yscript_graph_breakpoint_lines(const YSCRIPT_GRAPH* graph, u32* out_lines, u32 max_lines) {
+    if (!graph) return 0;
+    u32 count = (out_lines && max_lines < graph->breakpoint_count) ? max_lines : graph->breakpoint_count;
+    if (out_lines && count > 0) memcpy(out_lines, graph->breakpoints, (size_t)count * sizeof(u32));
+    return out_lines ? count : graph->breakpoint_count;
+}
+
+void yscript_graph_debug_set_current_line(YSCRIPT_GRAPH* graph, u32 line) {
+    if (!graph) return;
+    graph->debug_current_line = line;
+    bp_refresh_nodes(graph);
 }
 
 #endif  // YSCRIPT_GRAPH_ENABLED

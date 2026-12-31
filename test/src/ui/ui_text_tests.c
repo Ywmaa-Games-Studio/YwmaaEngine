@@ -638,6 +638,19 @@ static u8 ui_text_multi_click(void) {
         if (click == 2) expect_to_be_true(selected && start == 0 && end == 5);
         if (click == 3) expect_to_be_true(selected && start == 0 && end == 10);
     }
+    // Wait past double-click window so press_count resets before testing underscored words.
+    g_pointer.delta_time = 1.0f;
+    area_frame();
+    g_pointer.delta_time = 0.05f;
+    string_ncopy(g_text, "on_update_tick(dt)", 511);
+    area_frame();
+    area_frame();
+    press_at(16.0f, 20.0f, area_frame);
+    press_at(16.0f, 20.0f, area_frame);
+    u32 ustart = 0, uend = 0;
+    expect_to_be_true(ui_text_edit_selection(&g_context.focus_edit, &ustart, &uend));
+    expect_should_be(0u, ustart);
+    expect_should_be(14u, uend);
     widgets_end();
     return true;
 }
@@ -971,6 +984,159 @@ static u8 ui_text_layout_lines(void) {
 }
 //END Widgets
 
+static u32 g_last_hit_font;
+static void query_capture_font(void* user_data, UI_TEXT_QUERY* q) {
+    if (q->kind == UI_TEXT_QUERY_HIT) g_last_hit_font = q->text.font;
+    query(user_data, q);
+}
+
+static u32 g_styled_flags;
+static u32 g_styled_font;
+static UI_BOX* g_styled_box;
+static UI_BOX* g_sibling_btn;
+static UI_BOX* styled_area_frame(void) {
+    test_pointer_set(&g_pointer);
+    ui_begin_frame(300, 400);
+    ui_column_begin("col");
+    g_result = ui_text_area_styled("code", g_text, sizeof(g_text), 120.0f, g_styled_flags, g_styled_font);
+    g_styled_box = ui_last_box();
+    (void)ui_button("Next");
+    g_sibling_btn = ui_last_box();
+    ui_column_end();
+    ui_end_frame();
+    return g_styled_box;
+}
+
+static u8 ui_text_area_tab_and_styled_font(void) {
+    g_fonts = fonts_make();
+    linear_allocator_create(512 * 1024, 0, &g_arena);
+    UI_CONFIG config = {.measure_text = measure, .text_query = query_capture_font, .clipboard_set = clipboard_set};
+    ui_context_create(&config, &g_context);
+    ui_context_set_current(&g_context);
+    g_pointer = (TEST_POINTER){.pointer_present = true, .delta_time = 1.0f};
+
+    // Styled font must be passed into UI_TEXT_QUERY_HIT on click (no font-mismatch mouse offset).
+    string_ncopy(g_text, "hello world", 511);
+    g_styled_flags = UI_BOX_FLAG_ACCEPT_TAB;
+    g_styled_font = 7u;
+    g_last_hit_font = 0u;
+    styled_area_frame();
+    press_at(24.0f, 20.0f, styled_area_frame);
+    expect_should_be(7u, g_last_hit_font);
+    expect_should_be(g_styled_box->id, ui_focus_get());
+
+    // Tab inserts 4 spaces and keeps focus on the editor instead of moving to "Next".
+    g_context.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 0, .anchor = 0};
+    ui_event_key(UI_KEY_TAB, 0);
+    styled_area_frame();
+    expect_should_be(g_styled_box->id, ui_focus_get());
+    expect_to_be_true(strings_equal(g_text, "    hello world"));
+
+    // Shift+Tab unindents up to 4 spaces and keeps focus on the editor.
+    ui_event_key(UI_KEY_TAB, UI_MODIFIER_SHIFT);
+    styled_area_frame();
+    expect_should_be(g_styled_box->id, ui_focus_get());
+    expect_to_be_true(strings_equal(g_text, "hello world"));
+
+    // Normal ui_text_area (without UI_BOX_FLAG_ACCEPT_TAB) still moves focus on Tab.
+    g_styled_flags = 0u;
+    g_styled_font = 0u;
+    styled_area_frame();
+    ui_focus_set(g_styled_box->id);
+    styled_area_frame();
+    ui_event_key(UI_KEY_TAB, 0);
+    styled_area_frame();
+    expect_should_be(g_sibling_btn->id, ui_focus_get());
+
+    widgets_end();
+    return true;
+}
+
+static u32 g_mono_font;
+static UI_BOX* g_post_styled_code;
+static UI_BOX* post_styled_code_frame(void) {
+    test_pointer_set(&g_pointer);
+    ui_begin_frame(420, 240);
+    ui_column_begin("doc");
+    UI_BOX* text = ui_text_selectable(ui_paragraph("iii_iii on_update_tick(dt)"));
+    text->style.font = g_mono_font;
+    g_post_styled_code = text;
+    ui_column_end();
+    ui_end_frame();
+    return g_post_styled_code;
+}
+
+static char g_search_text[128];
+static UI_BOX* g_post_styled_input;
+static UI_BOX* post_styled_input_frame(void) {
+    test_pointer_set(&g_pointer);
+    ui_begin_frame(420, 240);
+    ui_row_begin("search_row");
+    (void)ui_text_input("search", g_search_text, sizeof(g_search_text));
+    UI_BOX* field = ui_last_box();
+    field->size[UI_AXIS_X] = UI_FIXED(260.0f);
+    field->layout.padding.left = 36.0f;
+    g_post_styled_input = field;
+    ui_row_end();
+    ui_end_frame();
+    return g_post_styled_input;
+}
+
+static u8 ui_text_post_styled_hit_test(void) {
+    g_fonts = fonts_make();
+    g_mono_font = ui_fonts_family_add(g_fonts, &(UI_FONT_CONFIG){.name = "JetBrainsMono-Regular.ttf"});
+    expect_to_be_true(g_mono_font != INVALID_ID && g_mono_font != 0);
+    linear_allocator_create(512 * 1024, 0, &g_arena);
+    UI_CONFIG config = {.measure_text = measure, .text_query = query_capture_font, .clipboard_set = clipboard_set};
+    ui_context_create(&config, &g_context);
+    ui_context_set_current(&g_context);
+    g_pointer = (TEST_POINTER){.pointer_present = true, .delta_time = 0.05f};
+
+    // 1. Help snippet pattern: ui_text_selectable(ui_paragraph(code)) followed by text->style.font = mono.
+    const char* snippet = "iii_iii on_update_tick(dt)";
+    post_styled_code_frame();
+    post_styled_code_frame();
+    UI_TEXT_QUERY q_caret = {
+        .kind = UI_TEXT_QUERY_CARET,
+        .text = {.text = snippet, .length = (u32)string_length(snippet), .font_size = g_post_styled_code->prev_text.font_size, .font = g_mono_font},
+        .content_width = g_post_styled_code->prev_text.content_rect.w,
+        .offset = 10u,
+    };
+    ui_text_box_query(g_fonts, &q_caret, 1.0f, &g_arena);
+    g_last_hit_font = 0u;
+    const f32 click_x = g_post_styled_code->prev_text.content_rect.x + q_caret.x;
+    const f32 click_y = g_post_styled_code->prev_text.content_rect.y + q_caret.y + q_caret.height * 0.5f;
+    press_at(click_x, click_y, post_styled_code_frame);
+    expect_should_be(g_mono_font, g_last_hit_font);
+    press_at(click_x, click_y, post_styled_code_frame);
+    u32 start = 0, end = 0;
+    expect_to_be_true(ui_text_edit_selection(&g_context.focus_edit, &start, &end));
+    expect_should_be(8u, start);
+    expect_should_be(22u, end);
+
+    // 2. Search bar pattern: ui_text_input(...) followed by field->layout.padding.left = 36.0f.
+    string_ncopy(g_search_text, "abcdefghij", sizeof(g_search_text) - 1);
+    g_pointer.delta_time = 1.0f;
+    post_styled_input_frame();
+    post_styled_input_frame();
+    UI_TEXT_QUERY q_in = {
+        .kind = UI_TEXT_QUERY_CARET,
+        .text = {.text = g_search_text, .length = (u32)string_length(g_search_text), .font_size = g_post_styled_input->prev_text.font_size, .font = g_post_styled_input->prev_text.font, .is_editable = true},
+        .content_width = g_post_styled_input->prev_text.content_rect.w,
+        .is_single_line = true,
+        .offset = 3u,
+    };
+    ui_text_box_query(g_fonts, &q_in, 1.0f, &g_arena);
+    const f32 in_x = g_post_styled_input->prev_text.content_rect.x + q_in.x;
+    const f32 in_y = g_post_styled_input->prev_text.content_rect.y + g_post_styled_input->prev_text.content_rect.h * 0.5f;
+    press_at(in_x, in_y, post_styled_input_frame);
+    expect_should_be(g_post_styled_input->id, ui_focus_get());
+    expect_should_be(3u, g_context.focus_edit.cursor);
+
+    widgets_end();
+    return true;
+}
+
 void ui_text_register_tests() {
     test_manager_register_test(ui_font_fallback, "UI font: fallback fonts, loaded when needed");
     test_manager_register_test(ui_font_exact_and_distance_field, "UI font: exact pictures and distance fields");
@@ -982,6 +1148,8 @@ void ui_text_register_tests() {
     test_manager_register_test(ui_text_history_random, "UI text: undo of random edits");
     test_manager_register_test(ui_text_area_editing, "UI text area: typing, moving, scrolling, undo");
     test_manager_register_test(ui_text_area_wrapped_lines, "UI text area: wrapped Chinese lines");
+    test_manager_register_test(ui_text_area_tab_and_styled_font, "UI text area: ACCEPT_TAB indentation and styled font hit-testing");
+    test_manager_register_test(ui_text_post_styled_hit_test, "UI text: post-styled font and padding hit-testing");
     test_manager_register_test(ui_text_multi_click, "UI text area: double and triple click");
     test_manager_register_test(ui_text_focus_all_replaces, "UI text field: focused with everything selected");
     test_manager_register_test(ui_text_touch, "UI text area: touch");

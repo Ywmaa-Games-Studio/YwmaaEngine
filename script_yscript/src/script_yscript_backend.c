@@ -265,9 +265,14 @@ static E_YSCRIPT_STATUS ys_call_lifecycle(void* backend_ctx, void* module, void*
     YSCRIPT_INSTANCE_IMPL* inst = instance;
     if (!mod || !inst || !args) return YSCRIPT_ERR_INVALID_ARG;
 
+    if (inst->vm->dbg.paused) return YSCRIPT_STATUS_PAUSED;
+
     if (!inst->vm->initialized && mod->bc->init_func >= 0) {
         inst->vm->initialized = true;
+        b8 saved_pause_req = inst->vm->dbg.pause_requested;
+        inst->vm->dbg.pause_requested = false;
         E_YSCRIPT_STATUS ist = yscript_vm_exec(inst->vm, (u32)mod->bc->init_func, 0, 0, args, 0);
+        inst->vm->dbg.pause_requested = saved_pause_req;
         if (ist != YSCRIPT_OK) return ist;
     } else {
         inst->vm->initialized = true;
@@ -526,4 +531,54 @@ u32 script_yscript_vm_instance_exec_trace(const void* instance_impl, u32* out_li
 const YSCRIPT_IR* script_yscript_vm_module_ir(const void* module_impl) {
     const YSCRIPT_MODULE_IMPL* mod = module_impl;
     return mod ? mod->ir : 0;
+}
+
+b8 script_yscript_vm_debug_set_enabled(void* instance_impl, b8 enabled) {
+    YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_set_enabled(inst->vm, enabled) : false;
+}
+
+b8 script_yscript_vm_debug_set_breakpoints(void* instance_impl, const u32* lines, u32 count) {
+    YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_set_breakpoints(inst->vm, lines, count) : false;
+}
+
+b8 script_yscript_vm_debug_request_pause(void* instance_impl) {
+    YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_request_pause(inst->vm) : false;
+}
+
+E_YSCRIPT_STATUS script_yscript_vm_debug_resume(void* instance_impl, E_YSCRIPT_DEBUG_STEP mode) {
+    YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_resume(inst->vm, mode) : YSCRIPT_ERR_INVALID_ARG;
+}
+
+b8 script_yscript_vm_debug_abort(void* instance_impl) {
+    YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_abort(inst->vm) : false;
+}
+
+b8 script_yscript_vm_debug_state_get(const void* instance_impl, YSCRIPT_DEBUG_STATE* out_state) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_state_get(inst->vm, out_state) : false;
+}
+
+u32 script_yscript_vm_debug_callstack_get(const void* instance_impl, YSCRIPT_DEBUG_FRAME* out_frames, u32 max_frames) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_callstack_get(inst->vm, out_frames, max_frames) : 0;
+}
+
+u32 script_yscript_vm_debug_locals_get(const void* instance_impl, u32 frame_depth, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_locals_get(inst->vm, frame_depth, out_vars, max_vars) : 0;
+}
+
+u32 script_yscript_vm_debug_globals_get(const void* instance_impl, YSCRIPT_DEBUG_VAR* out_vars, u32 max_vars) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_globals_get(inst->vm, out_vars, max_vars) : 0;
+}
+
+b8 script_yscript_vm_debug_eval_watch(const void* instance_impl, u32 frame_depth, const char* expr, char* out_value, u32 out_cap, char* out_type, u32 out_type_cap) {
+    const YSCRIPT_INSTANCE_IMPL* inst = instance_impl;
+    return (inst && inst->vm) ? yscript_vm_debug_eval_watch(inst->vm, frame_depth, expr, out_value, out_cap, out_type, out_type_cap) : false;
 }

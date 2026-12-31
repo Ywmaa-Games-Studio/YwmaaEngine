@@ -103,8 +103,10 @@ YAPI void ui_text_focus_all(const UI_BOX* field);
 // The same with several lines: Enter makes a new line and Ctrl+Enter submits. The text wraps, and scrolls
 // when it is higher than the field. height > 0 fixes the height; 0 grows to fill the parent.
 YAPI u32 ui_text_area(const char* label, char* buffer, u32 capacity, f32 height);
-// flags: UI_BOX_FLAG_READ_ONLY, or 0.
+// flags: UI_BOX_FLAG_READ_ONLY, UI_BOX_FLAG_ACCEPT_TAB, or 0.
 YAPI u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u32 flags);
+// Like ui_text_area_ex, setting font before pointer/keyboard hit-testing so custom fonts (e.g. monospace) never offset clicks.
+YAPI u32 ui_text_area_styled(const char* label, char* buffer, u32 capacity, f32 height, u32 flags, u32 font);
 
 // A number. Drag it sideways to change it by step, or click it and type; Up and Down change it by step
 // while typing. Enter or leaving the field takes what was typed, Escape doesn't. No limits if max <= min.

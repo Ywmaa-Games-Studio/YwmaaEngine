@@ -390,3 +390,34 @@ u32 script_host_exec_trace(const SCRIPT_HOST* host, ASSET_ID script, u32* out_li
     if (out_seq) *out_seq = max_seq;
     return total;
 }
+
+YSCRIPT_INSTANCE_HANDLE script_host_first_instance(const SCRIPT_HOST* host, ASSET_ID script) {
+    if (!host || !host->runtime || !host->config.tree || !asset_id_is_valid(script)) return YSCRIPT_INSTANCE_HANDLE_INVALID;
+    YQUERY query = yquery_begin(host->config.tree->world, &(YQUERY_DESC){.with = {host->config.tree->script}});
+    while (yquery_next(&query)) {
+        const SCRIPT_COMP* scripts = yquery_column(&query, host->config.tree->script);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (asset_id_equal(scripts[i].script_asset, script) && yscript_instance_handle_is_valid(scripts[i].instance_handle)) {
+                return scripts[i].instance_handle;
+            }
+        }
+    }
+    return YSCRIPT_INSTANCE_HANDLE_INVALID;
+}
+
+u32 script_host_debug_sync_breakpoints(SCRIPT_HOST* host, ASSET_ID script, const u32* lines, u32 count) {
+    if (!host || !host->runtime || !host->config.tree || !asset_id_is_valid(script)) return 0;
+    u32 updated = 0;
+    YQUERY query = yquery_begin(host->config.tree->world, &(YQUERY_DESC){.with = {host->config.tree->script}});
+    while (yquery_next(&query)) {
+        const SCRIPT_COMP* scripts = yquery_column(&query, host->config.tree->script);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!asset_id_equal(scripts[i].script_asset, script) || !yscript_instance_handle_is_valid(scripts[i].instance_handle)) continue;
+            if (script_yscript_debug_set_enabled(host->runtime, scripts[i].instance_handle, count > 0)) {
+                (void)script_yscript_debug_set_breakpoints(host->runtime, scripts[i].instance_handle, lines, count);
+                ++updated;
+            }
+        }
+    }
+    return updated;
+}

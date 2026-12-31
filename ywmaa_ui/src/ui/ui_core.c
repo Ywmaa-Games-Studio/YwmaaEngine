@@ -245,6 +245,7 @@ static void box_reset_for_frame(UI_BOX* box) {
     yzero_memory(box, sizeof(UI_BOX));
     box->id = retained.id;
     box->rect = retained.rect;
+    box->prev_text = retained.prev_text;
     box->content_size[0] = retained.content_size[0];
     box->content_size[1] = retained.content_size[1];
     box->scroll[0] = retained.scroll[0];
@@ -1911,6 +1912,11 @@ static void key_event_push(UI_KEY_EVENT event) {
     queue->events[queue->count++] = event;
 }
 
+static b8 focused_accepts_tab(const UI_CONTEXT* context) {
+    const UI_BOX* focused = ui_box_from_id(context->focused_id);
+    return focused && (focused->flags & UI_BOX_FLAG_ACCEPT_TAB) != 0;
+}
+
 // This frame gets what was queued, but only up to a Tab that comes after other keys: those are for the box that has the focus
 // until then. Slow frames bring many keys at once.
 static void key_queue_take(UI_CONTEXT* context) {
@@ -1919,8 +1925,9 @@ static void key_queue_take(UI_CONTEXT* context) {
     UI_KEY_QUEUE* later = key_queue_pending(context);
     later->count = later->text_length = 0;
     b8 has_other = false;
+    const b8 accepts_tab = focused_accepts_tab(context);
     for (u32 i = 0; i < taken->count; ++i) {
-        const b8 is_tab = taken->events[i].type == UI_KEY_EVENT_KEY && taken->events[i].key == UI_KEY_TAB;
+        const b8 is_tab = !accepts_tab && taken->events[i].type == UI_KEY_EVENT_KEY && taken->events[i].key == UI_KEY_TAB;
         has_other |= !is_tab;
         if (!is_tab || !has_other) continue;
         later->count = taken->count - i;
@@ -2774,6 +2781,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
         const UI_KEY_EVENT* event = &keys->events[i];
         if (event->type != UI_KEY_EVENT_KEY) continue;
         if (event->key == UI_KEY_TAB && !(event->modifiers & UI_MODIFIER_SHORTCUT)) {  // with Ctrl it is for tabs of the program
+            if (focused_accepts_tab(context)) continue;
             // What key_queue_take left for the next frame was typed after this Tab: another focus doesn't throw it away.
             UI_KEY_QUEUE* later = key_queue_pending(context);
             const u32 later_count = later->count, later_length = later->text_length;

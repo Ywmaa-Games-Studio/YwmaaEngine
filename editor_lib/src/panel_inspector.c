@@ -2,6 +2,7 @@
 
 #ifdef YUI_YWMAA
 #include "editor_theme.h"
+#include "editor_graph_add_menu.h"
 
 #include <assets/asset_registry.h>
 #include <core/ymemory.h>
@@ -35,6 +36,44 @@ typedef struct PROP_PATH {
     u32 rel_offset;
     b8 is_readonly;
 } PROP_PATH;
+
+static const char* component_category_get(const SCENE_TREE* tree, COMPONENT_ID cid, u32* out_group) {
+    if (cid == tree->transform || cid == tree->name) {
+        *out_group = 0;
+        return "Core";
+    }
+    if (cid == tree->mesh_instance || cid == tree->text || cid == tree->camera) {
+        *out_group = 1;
+        return "Rendering";
+    }
+    if (cid == tree->directional_light || cid == tree->point_light) {
+        *out_group = 1;
+        return "Lighting";
+    }
+    if (cid == tree->sky || cid == tree->surroundings || cid == tree->picture_effect) {
+        *out_group = 1;
+        return "Environment";
+    }
+    if (cid == tree->rigid_body || cid == tree->collider || cid == tree->trigger_area ||
+        cid == tree->character_controller || cid == tree->area_switch) {
+        *out_group = 2;
+        return "Physics";
+    }
+    if (cid == tree->audio_source || cid == tree->audio_listener) {
+        *out_group = 2;
+        return "Audio";
+    }
+    if (cid == tree->animator || cid == tree->joint_attachment || cid == tree->timeline_player) {
+        *out_group = 2;
+        return "Animation";
+    }
+    if (cid == tree->script) {
+        *out_group = 3;
+        return "Scripting";
+    }
+    *out_group = 3;
+    return "Game";
+}
 
 //START Euler <-> Quaternion (matches Matrice4_euler_xyz = Rx * Ry * Rz)
 Quaternion editor_euler_deg_to_quat(Vector3 deg) {
@@ -1569,46 +1608,63 @@ static void inspector_build(const PANE* pane) {
 
     if (config->below_build) config->below_build(context, config->user);
 
-    // "+ Add Component" button and popup.
+        // "+ Add Component" button and popup.
     const b8 can_add = !is_readonly && !config->has_no_add;
+    b8 add_just_opened = false;
     if (can_add) ui_separator(0);
     if (can_add && ui_button(UI_ICON_PLUS " Add Component")) {
         UI_BOX* btn = ui_last_box();
         if (btn) state->add_popup_anchor = (Vector2){{{btn->rect.x, btn->rect.y + btn->rect.h + 2.0f}}};
         ui_popup_open(ui_id_from_label("##add_comp_menu"));
         state->add_filter[0] = 0;
+        add_just_opened = true;
     }
-    if (can_add && ui_menu_begin("##add_comp_menu", state->add_popup_anchor)) {
-        const UI_ID filter_id = ui_id_from_label("##add_filter");
-        const b8 is_new = !ui_box_from_id(filter_id);  // the key that opened it isn't for the items
-        if (is_new) ui_focus_move(filter_id);
-        const u32 typed = ui_text_input("##add_filter", state->add_filter, sizeof(state->add_filter));
-        ui_accessible_name("Filter");
-        b8 takes_first = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED) && state->add_filter[0];
-        if (missing_count == 0u) {
-            ui_menu_item_ex("(All components present)", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
-        } else {
-            for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
-                const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
-                if (!component_is_shown(pane, cid) || is_with_mesh(pane, cid)) continue;
-                b8 all_have = true;
-                for (u32 i = 0; i < context->selection.count; ++i) {
-                    if (!yworld_has(world, context->selection.entities[i], cid)) {
-                        all_have = false;
-                        break;
-                    }
+    if (can_add) {
+        EDITOR_GRAPH_ADD_ITEM items[256];
+        u32 item_count = 0;
+        for (COMPONENT_ID cid = 1; cid <= comp_count && item_count < 256u; ++cid) {
+            const COMPONENT_DESC* desc = yworld_component_desc(world, cid);
+            if (!component_is_shown(pane, cid) || is_with_mesh(pane, cid)) continue;
+            b8 all_have = true;
+            for (u32 i = 0; i < context->selection.count; ++i) {
+                if (!yworld_has(world, context->selection.entities[i], cid)) {
+                    all_have = false;
+                    break;
                 }
-                if (all_have || yworld_component_is_detached(world, cid) || !edit_text_has(desc->name, state->add_filter)) continue;
-                if (ui_menu_item(desc->name)) pending_add = cid;
-                if (takes_first) {
-                    takes_first = false;
-                    pending_add = cid;
-                    ui_popup_close();
-                }
-                if (desc->description) ui_tooltip(desc->description);
             }
+            if (all_have || yworld_component_is_detached(world, cid)) continue;
+            u32 group = 0;
+            const char* cat = component_category_get(tree, cid, &group);
+            items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
+                .category = cat,
+                .label = desc->name,
+                .keywords = 0,
+                .tooltip = desc->description,
+                .group = group,
+                .user_index = cid,
+            };
         }
-        ui_menu_end();
+
+        const EDITOR_GRAPH_ADD_MENU_DESC menu_desc = {
+            .menu_key = "##add_comp_menu",
+            .filter_key = "##add_filter",
+            .title = "Add Component",
+            .empty_label = missing_count == 0u ? "(All components present)" : "(No matching components)",
+            .search_name = "Search components",
+            .anchor = state->add_popup_anchor,
+            .filter_buf = state->add_filter,
+            .filter_cap = sizeof(state->add_filter),
+            .just_opened = add_just_opened,
+            .force_flat_results = false,
+            .is_touch = sizes->control_height >= 44.0f,
+            .items = items,
+            .item_count = item_count,
+        };
+        b8 picked = false;
+        u32 picked_cid = 0;
+        if (editor_graph_add_menu_build(&menu_desc, &picked, &picked_cid) && picked) {
+            pending_add = (COMPONENT_ID)picked_cid;
+        }
     }
 
     ui_scroll_end();

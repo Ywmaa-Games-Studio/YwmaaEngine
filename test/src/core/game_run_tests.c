@@ -338,14 +338,14 @@ static const char mover_v1[] =
     "    fixed_ticks += 1;\n"
     "}\n"
     "func on_update(dt: float) {\n"
-    "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
     "}\n";
 
 static const char mover_v2[] =
     "var speed: float = 10.0;\n"
     "var extra: int = 7;\n"
     "func on_update(dt: float) {\n"
-    "    yhost_translate(self, Vector3(speed * dt * 2.0, 0.0, 0.0));\n"
+    "    translate(Vector3(speed * dt * 2.0, 0.0, 0.0));\n"
     "}\n";
 
 static b8 script_resolve(void* user, ASSET_ID id, char* out_path, u32 path_size) {

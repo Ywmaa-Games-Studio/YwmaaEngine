@@ -468,9 +468,12 @@ static E_YSCRIPT_STATUS exec_host(
         case YSCRIPT_HOST_ENTITY_FIND_BY_NAME:
             *out = (YSCRIPT_VAL){.type = YSCRIPT_TYPE_ENTITY, .as.entity = (argc >= 1) ? yhost_entity_find_by_name(world, val_as_yname(inst, args[0])) : ENTITY_HANDLE_INVALID};
             return YSCRIPT_OK;
-        case YSCRIPT_HOST_ENTITY_PARENT_SET:
-            *out = (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = (argc >= 2) ? yhost_entity_parent_set(world, args[0].as.entity, args[1].as.entity) : false};
+        case YSCRIPT_HOST_ENTITY_PARENT_SET: {
+            ENTITY_HANDLE e = (argc >= 2) ? args[0].as.entity : self;
+            ENTITY_HANDLE parent = (argc >= 2) ? args[1].as.entity : (argc == 1 ? args[0].as.entity : ENTITY_HANDLE_INVALID);
+            *out = (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = (argc >= 1) ? yhost_entity_parent_set(world, e, parent) : false};
             return YSCRIPT_OK;
+        }
         case YSCRIPT_HOST_POSITION_GET: {
             Vector3 p = {0};
             (void)yhost_position_get(world, argc >= 1 ? args[0].as.entity : self, &p);
@@ -532,6 +535,7 @@ static E_YSCRIPT_STATUS exec_host(
             if (argc == 1 && val_is_vec(args[0])) v = val_as_vec3(args[0]);
             else if (argc == 2 && args[0].type == YSCRIPT_TYPE_ENTITY) { e = args[0].as.entity; v = val_as_vec3(args[1]); }
             else if (argc == 3) v = (Vector3){{{(f32)val_as_f64(args[0]), (f32)val_as_f64(args[1]), (f32)val_as_f64(args[2])}}};
+            else if (argc >= 4) { e = args[0].as.entity; v = (Vector3){{{(f32)val_as_f64(args[1]), (f32)val_as_f64(args[2]), (f32)val_as_f64(args[3])}}}; }
             *out = (YSCRIPT_VAL){.type = YSCRIPT_TYPE_BOOL, .as.b = yhost_scale_set(world, e, v)};
             return YSCRIPT_OK;
         }

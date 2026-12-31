@@ -27,7 +27,7 @@ static const char sg_initial_src[] =
     "var speed: float = 3.0;\n"
     "\n"
     "func on_update(dt: float) {\n"
-    "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
     "}\n";
 
 static Vector2 sg_measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
@@ -109,7 +109,7 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
         "\n"
         "func on_update(dt: float) {\n"
         "    for (var i: int = 0; i < 2; i += 1) {\n"
-        "        yhost_log(1, \"loop\");\n"
+        "        log(\"loop\");\n"
         "    }\n"
         "}\n";
     expect_to_be_true(panel_script_graph_apply_source(editor, live_edit, strlen(live_edit), true, "Live Edit", 0));
@@ -122,7 +122,7 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
 
     // Undo / Redo restores previous text cleanly.
     expect_to_be_true(panel_script_graph_undo(editor));
-    expect_to_be_true(strstr(st->current_text, "yhost_translate") != 0);
+    expect_to_be_true(strstr(st->current_text, "translate") != 0);
     expect_to_be_true(panel_script_graph_redo(editor));
     expect_to_be_true(strstr(st->current_text, "# Keep comment") != 0);
 
@@ -148,7 +148,7 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
     const char* ext_src =
         "var speed: float = 9.0;\n"
         "func on_update(dt: float) {\n"
-        "    yhost_log(1, \"external\");\n"
+        "    log(\"external\");\n"
         "}\n";
     expect_to_be_true(filesystem_write_file(SG_TEST_FOLDER "/assets/scripts/visual_test.yscript", ext_src, strlen(ext_src)));
     panel_script_graph_file_changed(editor, st->file_watch);
@@ -159,14 +159,14 @@ static u8 test_editor_script_graph_panel_roundtrip_undo_save(void) {
     const char* dirty_src =
         "var speed: float = 11.0;\n"
         "func on_update(dt: float) {\n"
-        "    yhost_log(1, \"editor_edit\");\n"
+        "    log(\"editor_edit\");\n"
         "}\n";
     expect_to_be_true(panel_script_graph_apply_source(editor, dirty_src, strlen(dirty_src), true, "Edit", 0));
     expect_to_be_true(panel_script_graph_is_unsaved(editor));
     const char* conflict_src =
         "var speed: float = 99.0;\n"
         "func on_update(dt: float) {\n"
-        "    yhost_log(1, \"disk_conflict\");\n"
+        "    log(\"disk_conflict\");\n"
         "}\n";
     expect_to_be_true(filesystem_write_file(SG_TEST_FOLDER "/assets/scripts/visual_test.yscript", conflict_src, strlen(conflict_src)));
     panel_script_graph_file_changed(editor, st->file_watch);

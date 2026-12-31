@@ -680,12 +680,23 @@ static u32 lower_expr(LOWER_CTX* c, u32 node_idx, E_YSCRIPT_IR_TYPE* out_type) {
         }
         case YNODE_CALL: {
             u32 callee_node = c->ast->children[n->child_start];
-            if (c->ast->nodes[callee_node].kind != YNODE_IDENT) {
-                lower_err(c, n->span.line, "Call target must be an identifier.");
+            const YSCRIPT_NODE* cn = &c->ast->nodes[callee_node];
+            char cname[YSCRIPT_IR_NAME_MAX];
+            b8 is_namespaced = false;
+            if (cn->kind == YNODE_IDENT) {
+                span_copy_z(c->ast, cn->name, cname, sizeof(cname));
+            } else if (cn->kind == YNODE_FIELD && cn->child_count >= 1U &&
+                       c->ast->nodes[c->ast->children[cn->child_start]].kind == YNODE_IDENT) {
+                char ns[YSCRIPT_IR_NAME_MAX];
+                char meth[YSCRIPT_IR_NAME_MAX];
+                span_copy_z(c->ast, c->ast->nodes[c->ast->children[cn->child_start]].name, ns, sizeof(ns));
+                span_copy_z(c->ast, cn->name, meth, sizeof(meth));
+                snprintf(cname, sizeof(cname), "%s.%s", ns, meth);
+                is_namespaced = true;
+            } else {
+                lower_err(c, n->span.line, "Call target must be an identifier or Namespace.method.");
                 return YSCRIPT_IR_NONE;
             }
-            char cname[YSCRIPT_IR_NAME_MAX];
-            span_copy_z(c->ast, c->ast->nodes[callee_node].name, cname, sizeof(cname));
 
             u32 arg_regs[32];
             u32 arg_count = n->child_count - 1U;
@@ -700,27 +711,29 @@ static u32 lower_expr(LOWER_CTX* c, u32 node_idx, E_YSCRIPT_IR_TYPE* out_type) {
             u32 arg_start = c->ir->arg_count;
             for (u32 i = 0; i < arg_count; ++i) (void)yscript_ir_add_arg_reg(c->ir, arg_regs[i]);
 
-            i32 ctor = lookup_ctor_type(cname);
-            if (ctor >= 0) {
-                E_YSCRIPT_IR_OP op = YSCRIPT_OP_MAKE_VEC3;
-                if (ctor == YSCRIPT_TYPE_VEC2) op = YSCRIPT_OP_MAKE_VEC2;
-                else if (ctor == YSCRIPT_TYPE_VEC3) op = YSCRIPT_OP_MAKE_VEC3;
-                else if (ctor == YSCRIPT_TYPE_VEC4) op = YSCRIPT_OP_MAKE_VEC4;
-                else if (ctor == YSCRIPT_TYPE_QUAT) op = YSCRIPT_OP_MAKE_QUAT;
-                else if (ctor == YSCRIPT_TYPE_COLOR) op = YSCRIPT_OP_MAKE_COLOR;
-                u32 r = new_reg(c);
-                emit_inst(c, &(YSCRIPT_IR_INST){.op = (u16)op, .type = (u16)ctor, .dst = r, .src_a = arg_start, .src_b = arg_count, .line = n->span.line, .ast_node = node_idx});
-                if (out_type) *out_type = (E_YSCRIPT_IR_TYPE)ctor;
-                return r;
-            }
+            if (!is_namespaced) {
+                i32 ctor = lookup_ctor_type(cname);
+                if (ctor >= 0) {
+                    E_YSCRIPT_IR_OP op = YSCRIPT_OP_MAKE_VEC3;
+                    if (ctor == YSCRIPT_TYPE_VEC2) op = YSCRIPT_OP_MAKE_VEC2;
+                    else if (ctor == YSCRIPT_TYPE_VEC3) op = YSCRIPT_OP_MAKE_VEC3;
+                    else if (ctor == YSCRIPT_TYPE_VEC4) op = YSCRIPT_OP_MAKE_VEC4;
+                    else if (ctor == YSCRIPT_TYPE_QUAT) op = YSCRIPT_OP_MAKE_QUAT;
+                    else if (ctor == YSCRIPT_TYPE_COLOR) op = YSCRIPT_OP_MAKE_COLOR;
+                    u32 r = new_reg(c);
+                    emit_inst(c, &(YSCRIPT_IR_INST){.op = (u16)op, .type = (u16)ctor, .dst = r, .src_a = arg_start, .src_b = arg_count, .line = n->span.line, .ast_node = node_idx});
+                    if (out_type) *out_type = (E_YSCRIPT_IR_TYPE)ctor;
+                    return r;
+                }
 
-            u32 fn_idx = find_func(c, cname);
-            if (fn_idx != YSCRIPT_IR_NONE) {
-                E_YSCRIPT_IR_TYPE rt = c->ir->funcs[fn_idx].return_type;
-                u32 r = new_reg(c);
-                emit_inst(c, &(YSCRIPT_IR_INST){.op = YSCRIPT_OP_CALL_FUNC, .type = (u16)rt, .dst = r, .src_a = arg_start, .src_b = arg_count, .imm_u32 = fn_idx, .line = n->span.line, .ast_node = node_idx});
-                if (out_type) *out_type = rt;
-                return r;
+                u32 fn_idx = find_func(c, cname);
+                if (fn_idx != YSCRIPT_IR_NONE) {
+                    E_YSCRIPT_IR_TYPE rt = c->ir->funcs[fn_idx].return_type;
+                    u32 r = new_reg(c);
+                    emit_inst(c, &(YSCRIPT_IR_INST){.op = YSCRIPT_OP_CALL_FUNC, .type = (u16)rt, .dst = r, .src_a = arg_start, .src_b = arg_count, .imm_u32 = fn_idx, .line = n->span.line, .ast_node = node_idx});
+                    if (out_type) *out_type = rt;
+                    return r;
+                }
             }
 
             E_YSCRIPT_HOST_BUILTIN hb = lookup_host_builtin(cname);

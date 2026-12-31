@@ -87,7 +87,7 @@ static u8 test_yscript_parse_format_idempotent(void) {
         "func on_update(dt: float) {\n"
         "    if (count > 0 && true) {\n"
         "        # inner comment\n"
-        "        yhost_translate(speed * dt, 0.0, 0.0);\n"
+        "        translate(speed * dt, 0.0, 0.0);\n"
         "    } else {\n"
         "        count += 1;\n"
         "    }\n"
@@ -233,7 +233,7 @@ static u8 test_yscript_ir_lower_fold_dce_dump(void) {
     return true;
 }
 
-// ---- Test 4: VM execution, yhost_* calls, auto-dirty, events, capabilities, and top-level script ----
+// ---- Test 4: VM execution, GDScript-style API, auto-dirty, events, capabilities, and top-level script ----
 
 static u8 test_yscript_vm_execution_and_yhost(void) {
     expect_to_be_true(yname_system_init());
@@ -269,21 +269,29 @@ static u8 test_yscript_vm_execution_and_yhost(void) {
         "var speed: float = 10.0;\n"
         "var ticks: int = 0;\n"
         "var boosted: bool = false;\n"
+        "var spawned_alive: bool = false;\n"
+        "var found_self: bool = false;\n"
+        "var despawn_ok: bool = false;\n"
         "func on_create() {\n"
-        "    yhost_audio_play(self);\n"
+        "    Audio.play();\n"
+        "    var tmp: Entity = Entity.spawn(\"Temp\");\n"
+        "    spawned_alive = Entity.is_alive(tmp);\n"
+        "    var found: Entity = Entity.find(\"Temp\");\n"
+        "    found_self = Entity.is_alive(found);\n"
+        "    despawn_ok = Entity.despawn(tmp) && !Entity.is_alive(tmp);\n"
         "}\n"
         "func on_update(dt: float) {\n"
         "    ticks += 1;\n"
         "    var delta: Vector3 = Vector3(speed * dt, 0.0, 0.0);\n"
-        "    yhost_translate(self, delta);\n"
-        "    yhost_rotate_axis_angle(0.0, 1.0, 0.0, deg_to_rad(90.0 * dt));\n"
-        "    if (ticks == 1 && yhost_input_action_down(\"jump\")) {\n"
-        "        yhost_physics_impulse_add(Vector3(0.0, 5.0, 0.0));\n"
-        "        yhost_event_emit(\"boost\", 5);\n"
+        "    translate(delta);\n"
+        "    rotate_axis_angle(0.0, 1.0, 0.0, deg_to_rad(90.0 * dt));\n"
+        "    if (ticks == 1 && Input.action_down(\"jump\")) {\n"
+        "        Physics.add_impulse(Vector3(0.0, 5.0, 0.0));\n"
+        "        Events.emit(\"boost\", 5);\n"
         "    }\n"
         "}\n"
         "func on_event(name: Name, sender: Entity, payload: int64) {\n"
-        "    if (name == yname_hash(\"boost\")) {\n"
+        "    if (name == Name(\"boost\")) {\n"
         "        speed += payload;\n"
         "        boosted = true;\n"
         "    }\n"
@@ -327,10 +335,19 @@ static u8 test_yscript_vm_execution_and_yhost(void) {
     SCRIPT_COMP* live = yworld_get(tree->world, ent, script_id);
     f32 got_speed = 0.0f;
     b8 got_boosted = false;
+    b8 got_spawned_alive = false;
+    b8 got_found_self = false;
+    b8 got_despawn_ok = false;
     expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, live->instance_handle, yname_hash("speed"), &got_speed, sizeof(got_speed)));
     expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, live->instance_handle, yname_hash("boosted"), &got_boosted, sizeof(got_boosted)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, live->instance_handle, yname_hash("spawned_alive"), &got_spawned_alive, sizeof(got_spawned_alive)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, live->instance_handle, yname_hash("found_self"), &got_found_self, sizeof(got_found_self)));
+    expect_should_be((long long)YSCRIPT_OK, (long long)yscript_instance_property_get(rt, live->instance_handle, yname_hash("despawn_ok"), &got_despawn_ok, sizeof(got_despawn_ok)));
     expect_float_to_be(15.0f, got_speed);
     expect_to_be_true(got_boosted);
+    expect_to_be_true(got_spawned_alive);
+    expect_to_be_true(got_found_self);
+    expect_to_be_true(got_despawn_ok);
     expect_to_be_true(script_yscript_instance_last_fuel_used(rt, live->instance_handle) > 0);
 
     // Second tick uses boosted speed (15.0 * 0.5 = +7.5 -> 12.5).
@@ -343,8 +360,8 @@ static u8 test_yscript_vm_execution_and_yhost(void) {
         "var write_ok: bool = true;\n"
         "var err_code: int = 0;\n"
         "func on_update(dt: float) {\n"
-        "    write_ok = yhost_position_set(Vector3(99.0, 0.0, 0.0));\n"
-        "    err_code = yhost_last_error();\n"
+        "    write_ok = set_position(Vector3(99.0, 0.0, 0.0));\n"
+        "    err_code = last_error();\n"
         "}\n";
     YSCRIPT_MODULE_HANDLE ro_mod = YSCRIPT_MODULE_HANDLE_INVALID;
     expect_should_be((long long)YSCRIPT_OK, (long long)yscript_module_load(rt, bid, &(YSCRIPT_MODULE_DESC){
@@ -396,6 +413,19 @@ static u8 test_yscript_vm_execution_and_yhost(void) {
     expect_float_to_be(5.0f, got_sum.x);
     expect_float_to_be(7.0f, got_sum.y);
     expect_float_to_be(9.0f, got_sum.z);
+
+    // Legacy internal yhost_* prefix is cleanly rejected in YScript (no aliases).
+    const char* old_prefix_src =
+        "func on_update(dt: float) {\n"
+        "    yhost_translate(self, Vector3(1.0, 0.0, 0.0));\n"
+        "}\n";
+    YSCRIPT_MODULE_HANDLE old_mod = YSCRIPT_MODULE_HANDLE_INVALID;
+    expect_should_be((long long)YSCRIPT_ERR_LOAD_FAILED, (long long)yscript_module_load(rt, bid, &(YSCRIPT_MODULE_DESC){
+        .name = "old_prefix.yscript",
+        .bytes = (const u8*)old_prefix_src,
+        .byte_size = strlen(old_prefix_src),
+        .capabilities = YSCRIPT_CAP_SAFE_DEFAULT,
+    }, &old_mod));
 
     script_world_runner_destroy(runner);
     yhost_world_unregister(host);
@@ -632,7 +662,7 @@ static u8 test_yscript_live_typing_no_hang(void) {
     YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
 
     static const char* const inputs[] = {
-        "var x =\nfunc on_update(dt: float) {\n    yhost_log(1, \"hi\");\n}\n",
+        "var x =\nfunc on_update(dt: float) {\n    log(\"hi\");\n}\n",
         "var x: float =\nfunc on_update(dt: float) {\n}\n",
         "@\nfunc on_update(dt: float) {\n}\n",
         "var func on_update(dt: float) {\n}\n",
@@ -644,7 +674,7 @@ static u8 test_yscript_live_typing_no_hang(void) {
         "var speed: float = 1.0;\nfunc on_update(dt: float) {\n    speed =\n}\n",
         "@export\n",
         "func on_update(dt: float) {\n    @\n}\n",
-        "var broken = ;\nfunc keep_me() {\n    yhost_log(1, \"ok\");\n}\n",
+        "var broken = ;\nfunc keep_me() {\n    log(\"ok\");\n}\n",
     };
 
     const u32 count = (u32)(sizeof(inputs) / sizeof(inputs[0]));
@@ -671,7 +701,7 @@ void yscript_register_tests(void) {
     test_manager_register_test(test_yscript_error_recovery, "yscript: forgiving error recovery preserves surrounding code");
     test_manager_register_test(test_yscript_live_typing_no_hang, "yscript: partial live-typing inputs never hang and preserve following func");
     test_manager_register_test(test_yscript_ir_lower_fold_dce_dump, "yscript: YSCRIPT_IR lowering, const-fold, DCE, and deterministic dump");
-    test_manager_register_test(test_yscript_vm_execution_and_yhost, "yscript: VM execution, yhost API, auto-dirty, events, capabilities");
+    test_manager_register_test(test_yscript_vm_execution_and_yhost, "yscript: VM execution, direct/namespaced API, auto-dirty, events, capabilities");
     test_manager_register_test(test_yscript_properties_overrides_snapshots, "yscript: reflected var properties, overrides, reset, and snapshots");
     test_manager_register_test(test_yscript_hot_reload_migration_and_rollback, "yscript: hot-reload migration (v1->v2) and failure rollback");
     test_manager_register_test(test_yscript_fuel_and_traps, "yscript: fuel/loop guards, recursion limit, div-by-zero, array OOB");

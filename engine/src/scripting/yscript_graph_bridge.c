@@ -229,32 +229,97 @@ typedef struct KNOWN_CALL {
 } KNOWN_CALL;
 
 static const KNOWN_CALL g_known_calls[] = {
-    {"yhost_log", "Log", false, YSGRAPH_SOCK_ANY, 2, {{"Level", YSGRAPH_SOCK_INT, "1"}, {"Message", YSGRAPH_SOCK_STRING, "\"hello\""}}},
-    {"yhost_translate", "Translate", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Delta", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
-    {"yhost_position_set", "Set Position", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Pos", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
-    {"yhost_position_get", "Get Position", true, YSGRAPH_SOCK_VEC, 1, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}}},
-    {"yhost_scale_set", "Set Scale", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Scale", YSGRAPH_SOCK_VEC, "Vector3(1.0, 1.0, 1.0)"}}},
-    {"yhost_rotate_axis_angle", "Rotate Axis", false, YSGRAPH_SOCK_BOOL, 4, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}, {"Y", YSGRAPH_SOCK_FLOAT, "1.0"}, {"Z", YSGRAPH_SOCK_FLOAT, "0.0"}, {"Angle", YSGRAPH_SOCK_FLOAT, "0.0"}}},
-    {"yhost_event_emit", "Emit Event", false, YSGRAPH_SOCK_BOOL, 3, {{"Name", YSGRAPH_SOCK_NAME, "yname_hash(\"event\")"}, {"Sender", YSGRAPH_SOCK_ENTITY, "self"}, {"Payload", YSGRAPH_SOCK_INT, "0"}}},
-    {"yhost_audio_play", "Play Audio", false, YSGRAPH_SOCK_BOOL, 1, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}}},
-    {"yhost_audio_stop", "Stop Audio", false, YSGRAPH_SOCK_BOOL, 1, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}}},
-    {"yhost_physics_force_add", "Add Force", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Force", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
-    {"yhost_physics_impulse_add", "Add Impulse", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Impulse", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
-    {"yhost_input_action_down", "Action Down", true, YSGRAPH_SOCK_BOOL, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"jump\""}}},
-    {"yhost_input_action_just_pressed", "Action Pressed", true, YSGRAPH_SOCK_BOOL, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"jump\""}}},
-    {"yhost_input_action_value", "Action Value", true, YSGRAPH_SOCK_FLOAT, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"move\""}}},
-    {"yhost_input_action_vector2", "Action Vec2", true, YSGRAPH_SOCK_VEC, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"move\""}}},
+    // Logging & diagnostics
+    {"log", "Log", false, YSGRAPH_SOCK_BOOL, 1, {{"Message", YSGRAPH_SOCK_STRING, "\"hello\""}}},
     {"print", "Print", false, YSGRAPH_SOCK_ANY, 1, {{"Value", YSGRAPH_SOCK_ANY, "\"\""}}},
+    {"last_error", "Last Error", true, YSGRAPH_SOCK_INT, 0, {{0}}},
+    // Transforms
+    {"translate", "Translate", false, YSGRAPH_SOCK_BOOL, 1, {{"Delta", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"set_position", "Set Position", false, YSGRAPH_SOCK_BOOL, 1, {{"Pos", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"get_position", "Get Position", true, YSGRAPH_SOCK_VEC, 0, {{0}}},
+    {"set_rotation", "Set Rotation", false, YSGRAPH_SOCK_BOOL, 1, {{"Rotation", YSGRAPH_SOCK_VEC, "Quat(0.0, 0.0, 0.0, 1.0)"}}},
+    {"get_rotation", "Get Rotation", true, YSGRAPH_SOCK_VEC, 0, {{0}}},
+    {"rotate_axis_angle", "Rotate Axis", false, YSGRAPH_SOCK_BOOL, 2, {{"Axis", YSGRAPH_SOCK_VEC, "Vector3(0.0, 1.0, 0.0)"}, {"Angle", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"set_scale", "Set Scale", false, YSGRAPH_SOCK_BOOL, 1, {{"Scale", YSGRAPH_SOCK_VEC, "Vector3(1.0, 1.0, 1.0)"}}},
+    {"get_scale", "Get Scale", true, YSGRAPH_SOCK_VEC, 0, {{0}}},
+    // Reflected components & properties
+    {"has_component", "Has Component", true, YSGRAPH_SOCK_BOOL, 1, {{"Component", YSGRAPH_SOCK_STRING, "\"Transform\""}}},
+    {"get_property_float", "Get Float Property", true, YSGRAPH_SOCK_FLOAT, 2, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}}},
+    {"set_property_float", "Set Float Property", false, YSGRAPH_SOCK_BOOL, 3, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}, {"Value", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"get_property_int", "Get Int Property", true, YSGRAPH_SOCK_INT, 2, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}}},
+    {"set_property_int", "Set Int Property", false, YSGRAPH_SOCK_BOOL, 3, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}, {"Value", YSGRAPH_SOCK_INT, "0"}}},
+    {"get_property_bool", "Get Bool Property", true, YSGRAPH_SOCK_BOOL, 2, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}}},
+    {"set_property_bool", "Set Bool Property", false, YSGRAPH_SOCK_BOOL, 3, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}, {"Value", YSGRAPH_SOCK_BOOL, "false"}}},
+    {"get_property_vec3", "Get Vec3 Property", true, YSGRAPH_SOCK_VEC, 2, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}}},
+    {"set_property_vec3", "Set Vec3 Property", false, YSGRAPH_SOCK_BOOL, 3, {{"Component", YSGRAPH_SOCK_STRING, "\"Component\""}, {"Property", YSGRAPH_SOCK_STRING, "\"value\""}, {"Value", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    // Entity / hierarchy
+    {"Entity.is_alive", "Is Entity Alive", true, YSGRAPH_SOCK_BOOL, 1, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}}},
+    {"Entity.spawn", "Spawn Entity", false, YSGRAPH_SOCK_ENTITY, 1, {{"Name", YSGRAPH_SOCK_STRING, "\"Entity\""}}},
+    {"Entity.despawn", "Despawn Entity", false, YSGRAPH_SOCK_BOOL, 1, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}}},
+    {"Entity.find", "Find Entity", true, YSGRAPH_SOCK_ENTITY, 1, {{"Name", YSGRAPH_SOCK_STRING, "\"Entity\""}}},
+    {"Entity.set_parent", "Set Parent", false, YSGRAPH_SOCK_BOOL, 2, {{"Entity", YSGRAPH_SOCK_ENTITY, "self"}, {"Parent", YSGRAPH_SOCK_ENTITY, "self"}}},
+    // Events
+    {"Events.emit", "Emit Event", false, YSGRAPH_SOCK_BOOL, 2, {{"Name", YSGRAPH_SOCK_NAME, "Name(\"event\")"}, {"Payload", YSGRAPH_SOCK_INT, "0"}}},
+    // Audio
+    {"Audio.play", "Play Audio", false, YSGRAPH_SOCK_BOOL, 0, {{0}}},
+    {"Audio.stop", "Stop Audio", false, YSGRAPH_SOCK_BOOL, 0, {{0}}},
+    {"Audio.pause", "Pause Audio", false, YSGRAPH_SOCK_BOOL, 1, {{"Paused", YSGRAPH_SOCK_BOOL, "true"}}},
+    {"Audio.is_playing", "Is Audio Playing", true, YSGRAPH_SOCK_BOOL, 0, {{0}}},
+    // Physics
+    {"Physics.add_force", "Add Force", false, YSGRAPH_SOCK_BOOL, 1, {{"Force", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"Physics.add_impulse", "Add Impulse", false, YSGRAPH_SOCK_BOOL, 1, {{"Impulse", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"Physics.add_torque", "Add Torque", false, YSGRAPH_SOCK_BOOL, 1, {{"Torque", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"Physics.set_velocity", "Set Velocity", false, YSGRAPH_SOCK_BOOL, 2, {{"Linear", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}, {"Angular", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    // Input
+    {"Input.action_down", "Action Down", true, YSGRAPH_SOCK_BOOL, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"jump\""}}},
+    {"Input.action_just_pressed", "Action Pressed", true, YSGRAPH_SOCK_BOOL, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"jump\""}}},
+    {"Input.action_just_released", "Action Released", true, YSGRAPH_SOCK_BOOL, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"jump\""}}},
+    {"Input.action_value", "Action Value", true, YSGRAPH_SOCK_FLOAT, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"move\""}}},
+    {"Input.action_vector2", "Action Vec2", true, YSGRAPH_SOCK_VEC, 1, {{"Action", YSGRAPH_SOCK_STRING, "\"move\""}}},
+    // Math & utilities
     {"deg_to_rad", "Deg to Rad", true, YSGRAPH_SOCK_FLOAT, 1, {{"Deg", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"rad_to_deg", "Rad to Deg", true, YSGRAPH_SOCK_FLOAT, 1, {{"Rad", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"sin", "Sin", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"cos", "Cos", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"tan", "Tan", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"sqrt", "Sqrt", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"abs", "Abs", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"floor", "Floor", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"ceil", "Ceil", true, YSGRAPH_SOCK_FLOAT, 1, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"min", "Min", true, YSGRAPH_SOCK_FLOAT, 2, {{"A", YSGRAPH_SOCK_FLOAT, "0.0"}, {"B", YSGRAPH_SOCK_FLOAT, "0.0"}}},
+    {"max", "Max", true, YSGRAPH_SOCK_FLOAT, 2, {{"A", YSGRAPH_SOCK_FLOAT, "0.0"}, {"B", YSGRAPH_SOCK_FLOAT, "0.0"}}},
     {"clamp", "Clamp", true, YSGRAPH_SOCK_FLOAT, 3, {{"X", YSGRAPH_SOCK_FLOAT, "0.0"}, {"Min", YSGRAPH_SOCK_FLOAT, "0.0"}, {"Max", YSGRAPH_SOCK_FLOAT, "1.0"}}},
     {"lerp", "Lerp", true, YSGRAPH_SOCK_FLOAT, 3, {{"A", YSGRAPH_SOCK_FLOAT, "0.0"}, {"B", YSGRAPH_SOCK_FLOAT, "1.0"}, {"T", YSGRAPH_SOCK_FLOAT, "0.5"}}},
-    {"yname_hash", "Name Hash", true, YSGRAPH_SOCK_NAME, 1, {{"Name", YSGRAPH_SOCK_STRING, "\"event\""}}},
+    {"vec3_length", "Vec3 Length", true, YSGRAPH_SOCK_FLOAT, 1, {{"V", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"vec3_normalize", "Vec3 Normalize", true, YSGRAPH_SOCK_VEC, 1, {{"V", YSGRAPH_SOCK_VEC, "Vector3(0.0, 1.0, 0.0)"}}},
+    {"vec3_dot", "Vec3 Dot", true, YSGRAPH_SOCK_FLOAT, 2, {{"A", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}, {"B", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"vec3_cross", "Vec3 Cross", true, YSGRAPH_SOCK_VEC, 2, {{"A", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}, {"B", YSGRAPH_SOCK_VEC, "Vector3(0.0, 0.0, 0.0)"}}},
+    {"Name", "Name", true, YSGRAPH_SOCK_NAME, 1, {{"Name", YSGRAPH_SOCK_STRING, "\"event\""}}},
+    {"len", "Length", true, YSGRAPH_SOCK_INT, 1, {{"Value", YSGRAPH_SOCK_ANY, "\"\""}}},
+    {"push", "Push", false, YSGRAPH_SOCK_ANY, 2, {{"Array", YSGRAPH_SOCK_ANY, "[]"}, {"Value", YSGRAPH_SOCK_ANY, "0"}}},
 };
+
+static b8 ast_callee_name(const YSCRIPT_AST* ast, u32 callee_idx, char* out, u32 out_cap) {
+    if (!ast || callee_idx == YSCRIPT_AST_NONE || callee_idx >= ast->node_count || !out || out_cap == 0) return false;
+    const YSCRIPT_NODE* cn = &ast->nodes[callee_idx];
+    if (cn->kind == YNODE_IDENT) {
+        ys_copy_span_z(ast, cn->name, out, out_cap);
+        return out[0] != '\0';
+    }
+    if (cn->kind == YNODE_FIELD && cn->child_count >= 1U) {
+        const YSCRIPT_NODE* recv = &ast->nodes[ast->children[cn->child_start]];
+        if (recv->kind == YNODE_IDENT) {
+            char ns[YSGRAPH_NAME_MAX];
+            char meth[YSGRAPH_NAME_MAX];
+            ys_copy_span_z(ast, recv->name, ns, sizeof(ns));
+            ys_copy_span_z(ast, cn->name, meth, sizeof(meth));
+            if (ns[0] && meth[0]) {
+                return snprintf(out, out_cap, "%s.%s", ns, meth) < (int)out_cap;
+            }
+        }
+    }
+    return false;
+}
 
 static const KNOWN_CALL* find_known_call(const char* name) {
     if (!name) return 0;
@@ -963,6 +1028,7 @@ static void build_expr_input(BUILD_CTX* ctx, u32 expr_idx, u32 owner_node_id, u3
     const YSCRIPT_NODE* n = &ast->nodes[inner];
     u32 child_id = YSGRAPH_NONE;
 
+    char callee_buf[YSGRAPH_NAME_MAX];
     if (n->kind == YNODE_BINARY && n->child_count >= 2U) {
         YSGRAPH_NODE* dn = graph_push_node(g, YSGRAPH_NODE_MATH);
         if (!dn) return;
@@ -994,41 +1060,40 @@ static void build_expr_input(BUILD_CTX* ctx, u32 expr_idx, u32 owner_node_id, u3
         apply_sub_layout(ctx, child_id);
         build_expr_input(ctx, ast->children[n->child_start], child_id, 0);
     } else if (n->kind == YNODE_CALL && n->child_count >= 1U &&
-               ast->nodes[ast->children[n->child_start]].kind == YNODE_IDENT &&
-               (n->child_count - 1U) <= YSGRAPH_MAX_PINS) {
-        char callee[YSGRAPH_NAME_MAX];
-        ys_copy_span_z(ast, ast->nodes[ast->children[n->child_start]].name, callee, sizeof(callee));
+               (n->child_count - 1U) <= YSGRAPH_MAX_PINS &&
+               ast_callee_name(ast, ast->children[n->child_start], callee_buf, sizeof(callee_buf))) {
         const u32 argc = n->child_count - 1U;
-        if (is_vec_ctor_name(callee) && argc <= 4U) {
+        if (is_vec_ctor_name(callee_buf) && argc <= 4U) {
             YSGRAPH_NODE* dn = graph_push_node(g, YSGRAPH_NODE_MAKE_VEC);
             if (!dn) return;
             child_id = dn->id;
             dn->group_depth = groups;
             dn->source_line = n->span.line;
-            snprintf(dn->name, sizeof(dn->name), "%s", callee);
-            snprintf(dn->type_name, sizeof(dn->type_name), "%s", callee);
-            snprintf(dn->title, sizeof(dn->title), "%s", callee);
+            snprintf(dn->name, sizeof(dn->name), "%s", callee_buf);
+            snprintf(dn->type_name, sizeof(dn->type_name), "%s", callee_buf);
+            snprintf(dn->title, sizeof(dn->title), "%s", callee_buf);
             for (u32 a = 0; a < argc; ++a) {
-                node_add_pin(&g->allocator, dn, false, vec_comp_label(callee, a), YSGRAPH_SOCK_FLOAT, "0.0");
+                node_add_pin(&g->allocator, dn, false, vec_comp_label(callee_buf, a), YSGRAPH_SOCK_FLOAT, "0.0");
             }
-            node_add_pin(&g->allocator, dn, true, "Value", strcmp(callee, "Color") == 0 ? YSGRAPH_SOCK_COLOR : YSGRAPH_SOCK_VEC, 0);
+            node_add_pin(&g->allocator, dn, true, "Value", strcmp(callee_buf, "Color") == 0 ? YSGRAPH_SOCK_COLOR : YSGRAPH_SOCK_VEC, 0);
             apply_sub_layout(ctx, child_id);
             for (u32 a = 0; a < argc; ++a) {
                 build_expr_input(ctx, ast->children[n->child_start + 1U + a], child_id, a);
             }
         } else {
-            const KNOWN_CALL* kc = find_known_call(callee);
+            const KNOWN_CALL* kc = find_known_call(callee_buf);
+            const b8 arity_match = (kc && argc == kc->arg_count);
             YSGRAPH_NODE* dn = graph_push_node(g, YSGRAPH_NODE_PURE_CALL);
             if (!dn) return;
             child_id = dn->id;
             dn->group_depth = groups;
             dn->source_line = n->span.line;
-            snprintf(dn->name, sizeof(dn->name), "%s", callee);
-            snprintf(dn->title, sizeof(dn->title), "%s", kc ? kc->title : callee);
+            snprintf(dn->name, sizeof(dn->name), "%s", callee_buf);
+            snprintf(dn->title, sizeof(dn->title), "%s", kc ? kc->title : callee_buf);
             for (u32 a = 0; a < argc; ++a) {
                 char pname[YSGRAPH_PIN_MAX];
                 E_YSGRAPH_SOCKET_TYPE pt = YSGRAPH_SOCK_ANY;
-                if (kc && a < kc->arg_count) {
+                if (arity_match) {
                     snprintf(pname, sizeof(pname), "%s", kc->args[a].name);
                     pt = kc->args[a].type;
                 } else {
@@ -1208,22 +1273,22 @@ static u32 build_stmt_node(YSCRIPT_GRAPH* g, const YSCRIPT_AST* ast, u32 stmt_id
     } else if (n->kind == YNODE_EXPR_STMT && n->child_count >= 1U &&
                ast->nodes[ast->children[n->child_start]].kind == YNODE_CALL) {
         const YSCRIPT_NODE* call = &ast->nodes[ast->children[n->child_start]];
-        if (call->child_count >= 1U && ast->nodes[ast->children[call->child_start]].kind == YNODE_IDENT &&
-            (call->child_count - 1U) < YSGRAPH_MAX_PINS) {
-            char callee[YSGRAPH_NAME_MAX];
-            ys_copy_span_z(ast, ast->nodes[ast->children[call->child_start]].name, callee, sizeof(callee));
+        char callee[YSGRAPH_NAME_MAX];
+        if (call->child_count >= 1U && (call->child_count - 1U) < YSGRAPH_MAX_PINS &&
+            ast_callee_name(ast, ast->children[call->child_start], callee, sizeof(callee))) {
             const KNOWN_CALL* kc = find_known_call(callee);
+            const u32 argc = call->child_count - 1U;
+            const b8 arity_match = (kc && argc == kc->arg_count);
             YSGRAPH_NODE* cn = graph_push_node(g, YSGRAPH_NODE_CALL);
             if (!cn) return YSGRAPH_NONE;
             node_id = cn->id;
             snprintf(cn->name, sizeof(cn->name), "%s", callee);
             snprintf(cn->title, sizeof(cn->title), "%s", kc ? kc->title : callee);
             node_add_pin(&g->allocator, cn, false, "In", YSGRAPH_SOCK_FLOW, 0);
-            const u32 argc = call->child_count - 1U;
             for (u32 a = 0; a < argc; ++a) {
                 char pname[YSGRAPH_PIN_MAX];
                 E_YSGRAPH_SOCKET_TYPE pt = YSGRAPH_SOCK_ANY;
-                if (kc && a < kc->arg_count) {
+                if (arity_match) {
                     snprintf(pname, sizeof(pname), "%s", kc->args[a].name);
                     pt = kc->args[a].type;
                 } else {
@@ -1882,7 +1947,7 @@ static void emit_stmt_node(STR_BUF* sb, YSCRIPT_GRAPH* g_mut, u32 node_id, u32 d
             break;
 
         case YSGRAPH_NODE_CALL:
-            sb_str(sb, n->name[0] ? n->name : "yhost_log");
+            sb_str(sb, n->name[0] ? n->name : "log");
             sb_bytes(sb, "(", 1U);
             for (u32 i = 1U; i < n->input_count; ++i) {
                 if (i > 1U) sb_bytes(sb, ", ", 2U);
@@ -2727,7 +2792,7 @@ u32 yscript_graph_node_add(YSCRIPT_GRAPH* graph, E_YSGRAPH_NODE_KIND kind, const
             break;
 
         case YSGRAPH_NODE_CALL: {
-            const char* callee = nm[0] ? nm : "yhost_log";
+            const char* callee = nm[0] ? nm : "log";
             const KNOWN_CALL* kc = find_known_call(callee);
             snprintf(n->name, sizeof(n->name), "%s", callee);
             snprintf(n->title, sizeof(n->title), "%s", kc ? kc->title : callee);

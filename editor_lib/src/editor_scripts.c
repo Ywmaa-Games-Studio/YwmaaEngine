@@ -746,7 +746,7 @@ b8 editor_scripts_file_new(EDITOR* editor, const char* folder, char out_path[VFS
         "var speed: float = 1.0;\n"
         "\n"
         "func on_update(dt: float) {\n"
-        "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+        "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
         "}\n";
     for (u32 number = 1; number < 1000; ++number) {
         char name[48];

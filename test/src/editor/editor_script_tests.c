@@ -38,7 +38,7 @@ static const char script_v1[] =
     "var label: string = \"hero\";\n"
     "var offset: Vector3 = Vector3(1.0, 2.0, 3.0);\n"
     "func on_update(dt: float) {\n"
-    "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
     "}\n";
 
 static const char script_broken[] =
@@ -50,7 +50,7 @@ static const char script_v2[] =
     "var count: int = 3;\n"
     "var bonus: float = 42.5;\n"
     "func on_update(dt: float) {\n"
-    "    yhost_translate(self, Vector3(velocity * dt, 0.0, 0.0));\n"
+    "    translate(Vector3(velocity * dt, 0.0, 0.0));\n"
     "}\n";
 
 static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {

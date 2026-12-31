@@ -382,7 +382,7 @@ static const char sample_yscript_text[] =
     "\n"
     "func on_update(dt: float) {\n"
     "    if (speed > 0.0) {\n"
-    "        yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+    "        translate(Vector3(speed * dt, 0.0, 0.0));\n"
     "    }\n"
     "}\n";
 

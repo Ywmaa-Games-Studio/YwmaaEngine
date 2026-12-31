@@ -14,18 +14,23 @@ var speed: float = 10.0;
 var ticks: int = 0;
 
 func on_create() {
-    yhost_log(1, "yscript ready");
+    log("yscript ready");
+    Audio.play();
 }
 
 func on_update(dt: float) {
     ticks += 1;
     var delta: Vector3 = Vector3(speed * dt, 0.0, 0.0);
-    yhost_translate(self, delta);
-    yhost_rotate_axis_angle(0.0, 1.0, 0.0, deg_to_rad(90.0 * dt));
+    translate(delta);
+    rotate_axis_angle(Vector3(0.0, 1.0, 0.0), deg_to_rad(90.0 * dt));
+    if (Input.action_down("jump")) {
+        Physics.add_impulse(Vector3(0.0, 5.0, 0.0));
+        Events.emit(Name("boost"), 5);
+    }
 }
 
 func on_event(name: Name, sender: Entity, payload: int64) {
-    if (name == yname_hash("boost")) {
+    if (name == Name("boost")) {
         speed += payload;
     }
 }
@@ -36,8 +41,17 @@ func on_event(name: Name, sender: Entity, payload: int64) {
 - **Primitive types:** `bool`, `int` (`i32`), `int64` (`i64`), `float` (`f32`), `float64` (`f64`), `string`, `Entity`, `Name` (`yname`).
 - **Math and containers:** `Vector2`, `Vector3`, `Vector4`, `Quat`, `Color`, `Array`. Vector components are read and written with `.x/.y/.z/.w` (or `.r/.g/.b/.a`).
 - **Lifecycle hooks:** `on_create()`, `on_fixed_update(dt: float)`, `on_update(dt: float)`, `on_event(name: Name, sender: Entity, payload: int64)`, and `on_destroy()`.
-- **Host API:** calls `yhost_*` directly using generational handles (`self` refers to the attached entity), so capability checks and `tree->dirty` auto-marking match native and WebAssembly scripts.
-- **Logging and math helpers:** `print`, `print_info`, `print_warning`, `print_error`, `print_debug`, `print_trace`, `sin`, `cos`, `tan`, `sqrt`, `abs`, `floor`, `ceil`, `min`, `max`, `clamp`, `lerp`, `deg_to_rad`, `rad_to_deg`, `vec3_length`, `vec3_normalize`, `vec3_dot`, `vec3_cross`, `yname_hash`, `len`, and `push`.
+- **Direct entity-scoped calls:** `self` is implicit (with an optional leading `Entity` parameter for operating on another entity). Every call routes through the engine's capability-enforced `yhost_*` C ABI under the hood, so sandbox checks and `tree->dirty` auto-marking match native and WebAssembly scripts:
+  - **Transforms:** `get_position`, `set_position`, `translate`, `get_rotation`, `set_rotation`, `rotate_axis_angle`, `get_scale`, `set_scale`.
+  - **Components & properties:** `has_component`, `get_property_float`, `set_property_float`, `get_property_int`, `set_property_int`, `get_property_bool`, `set_property_bool`, `get_property_vec3`, `set_property_vec3`.
+  - **Logging & diagnostics:** `log(msg)` (or `log(level, msg)`), `last_error()`, `print`, `print_info`, `print_warning`, `print_error`, `print_debug`, `print_trace`.
+- **Namespaced APIs:**
+  - **`Entity.*`:** `Entity.spawn(name)`, `Entity.despawn(entity)`, `Entity.is_alive(entity)`, `Entity.find(name)`, `Entity.set_parent([entity,] parent)`.
+  - **`Input.*`:** `Input.action_down(action)`, `Input.action_just_pressed(action)`, `Input.action_just_released(action)`, `Input.action_value(action)`, `Input.action_vector2(action)`.
+  - **`Physics.*`:** `Physics.add_force([entity,] force)`, `Physics.add_impulse([entity,] impulse)`, `Physics.add_torque([entity,] torque)`, `Physics.set_velocity([entity,] linear, angular)`.
+  - **`Audio.*`:** `Audio.play([entity])`, `Audio.stop([entity])`, `Audio.pause([entity,] paused)`, `Audio.is_playing([entity])`.
+  - **`Events.*`:** `Events.emit(name[, payload[, sender]])`.
+- **Math and utilities:** `Name(str)`, `sin`, `cos`, `tan`, `sqrt`, `abs`, `floor`, `ceil`, `min`, `max`, `clamp`, `lerp`, `deg_to_rad`, `rad_to_deg`, `vec3_length`, `vec3_normalize`, `vec3_dot`, `vec3_cross`, `len`, and `push`.
 
 ## Inspector properties and hot-reload
 
@@ -59,7 +73,7 @@ If a reloaded `.yscript` fails to parse or lower, the previous module and all li
 - **Instruction fuel:** set `YSCRIPT_MODULE_DESC.tick_fuel_budget` (default `1,000,000`). Infinite loops stop cleanly with `YSCRIPT_ERR_FUEL_EXHAUSTED`.
 - **Call depth:** bounded by `SCRIPT_YSCRIPT_CONFIG.max_call_depth` (default `64`), returning `YSCRIPT_ERR_RUNTIME_TRAP` on overflow.
 - **Runtime traps:** division/modulo by zero and out-of-bounds array indexing return `YSCRIPT_ERR_RUNTIME_TRAP`.
-- **Capabilities:** every `yhost_*` call enforces the module's granted `YSCRIPT_CAPABILITIES` bitmask.
+- **Capabilities:** every built-in and namespaced host call enforces the module's granted `YSCRIPT_CAPABILITIES` bitmask through the internal `yhost_*` ABI.
 
 ## Using YScript in the Editor and `ywmaa --run`
 

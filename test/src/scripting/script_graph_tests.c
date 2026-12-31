@@ -28,7 +28,7 @@ static u8 test_script_graph_lossless_roundtrip(void) {
         "const SCALE: float = 2.0;\n"
         "\n"
         "func on_create() {\n"
-        "    yhost_log(1, \"ready\");  # boot\n"
+        "    log(\"ready\");  # boot\n"
         "}\n"
         "\n"
         "func on_update(dt: float) {\n"
@@ -36,7 +36,7 @@ static u8 test_script_graph_lossless_roundtrip(void) {
         "    var first: int = arr[0];\n"
         "    var calc: float = (speed + 5.0) * SCALE;\n"
         "    if (calc > 10.0) {\n"
-        "        yhost_translate(self, Vector3(calc * dt, 0.0, 0.0));\n"
+        "        translate(Vector3(calc * dt, 0.0, 0.0));\n"
         "    } else if (calc < 0.0) {\n"
         "        speed = 1.0;\n"
         "    } else {\n"
@@ -91,7 +91,7 @@ static u8 test_script_graph_lossless_roundtrip(void) {
     const char* broken =
         "func on_update(dt: float) {\n"
         "    var broken = ;\n"
-        "    yhost_log(1, \"kept\");\n"
+        "    log(\"kept\");\n"
         "}\n";
     YSCRIPT_GRAPH* bg = yscript_graph_from_source(broken, (u64)strlen(broken), 0);
     expect_to_be_true(bg != 0);
@@ -100,9 +100,37 @@ static u8 test_script_graph_lossless_roundtrip(void) {
     char* b_out = yscript_graph_to_source(bg, 0, &b_len);
     expect_to_be_true(b_out != 0);
     expect_to_be_true(strstr(b_out, "var broken = ;") != 0);
-    expect_to_be_true(strstr(b_out, "yhost_log(1, \"kept\");") != 0);
+    expect_to_be_true(strstr(b_out, "log(\"kept\");") != 0);
     yfree(b_out);
     yscript_graph_destroy(bg);
+
+    // Verify namespaced calls parse as structured CALL/PURE_CALL nodes (not fallback Code/Expression).
+    const char* ns_src =
+        "func on_update(dt: float) {\n"
+        "    if (Input.action_down(\"jump\")) {\n"
+        "        Audio.play();\n"
+        "        Physics.add_impulse(Vector3(0.0, 5.0, 0.0));\n"
+        "        Events.emit(Name(\"jump\"), 1);\n"
+        "    }\n"
+        "}\n";
+    YSCRIPT_GRAPH* nsg = yscript_graph_from_source(ns_src, (u64)strlen(ns_src), 0);
+    expect_to_be_true(nsg != 0 && !nsg->has_errors);
+    b8 saw_input = false, saw_audio = false, saw_phys = false, saw_ev = false, saw_name = false;
+    for (u32 i = 0; i < nsg->node_count; ++i) {
+        const YSGRAPH_NODE* n = &nsg->nodes[i];
+        expect_to_be_true(n->kind != YSGRAPH_NODE_CODE && n->kind != YSGRAPH_NODE_EXPR);
+        if (n->kind == YSGRAPH_NODE_PURE_CALL && strcmp(n->name, "Input.action_down") == 0) saw_input = true;
+        if (n->kind == YSGRAPH_NODE_CALL && strcmp(n->name, "Audio.play") == 0) saw_audio = true;
+        if (n->kind == YSGRAPH_NODE_CALL && strcmp(n->name, "Physics.add_impulse") == 0) saw_phys = true;
+        if (n->kind == YSGRAPH_NODE_CALL && strcmp(n->name, "Events.emit") == 0) saw_ev = true;
+        if (n->kind == YSGRAPH_NODE_PURE_CALL && strcmp(n->name, "Name") == 0) saw_name = true;
+    }
+    expect_to_be_true(saw_input && saw_audio && saw_phys && saw_ev && saw_name);
+    u64 ns_len = 0;
+    char* ns_out = yscript_graph_to_source(nsg, 0, &ns_len);
+    expect_to_be_true(ns_out != 0 && strcmp(ns_src, ns_out) == 0);
+    yfree(ns_out);
+    yscript_graph_destroy(nsg);
 
     expect_to_be_true(ymemory_checkpoint_end(&cp, "test_script_graph_lossless_roundtrip"));
     return true;
@@ -117,7 +145,7 @@ static u8 test_script_graph_layout_and_sync(void) {
         "var speed: float = 5.0;\n"
         "\n"
         "func on_update(dt: float) {\n"
-        "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
+        "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
         "}\n";
 
     YSCRIPT_GRAPH* g = yscript_graph_from_source(src, (u64)strlen(src), 0);
@@ -170,9 +198,9 @@ static u8 test_script_graph_layout_and_sync(void) {
     expect_to_be_true(yscript_graph_node_move(g, ev_id, (Vector2){{{222.0f, 333.0f}}}));
     g->nodes[yscript_graph_node_find(g, ev_id)].collapsed = true;
     const u32 draft_math = yscript_graph_node_add(g, YSGRAPH_NODE_MATH, "+", (Vector2){{{500.0f, 200.0f}}});
-    const u32 draft_call = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_log", (Vector2){{{760.0f, 200.0f}}});
+    const u32 draft_call = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "log", (Vector2){{{760.0f, 200.0f}}});
     expect_to_be_true(yscript_graph_pin_set_default(g, draft_math, 0, "42.0"));
-    expect_to_be_true(yscript_graph_link_connect(g, draft_math, 0, draft_call, 2U, 0, 0));
+    expect_to_be_true(yscript_graph_link_connect(g, draft_math, 0, draft_call, 1U, 0, 0));
     expect_to_be_true(yscript_graph_has_sidecar_data(g));
 
     // Sidecar path & round-trip serialization.
@@ -204,7 +232,7 @@ static u8 test_script_graph_layout_and_sync(void) {
         }
     }
     for (u32 i = 0; i < g2->link_count; ++i) {
-        if (!g2->links[i].is_flow && g2->links[i].to_pin == 2U) g2_draft_link = true;
+        if (!g2->links[i].is_flow && g2->links[i].to_pin == 1U) g2_draft_link = true;
     }
     expect_to_be_true(g2_ev_ok && g2_draft_math && g2_draft_link);
     yfree(sc_text);
@@ -215,8 +243,8 @@ static u8 test_script_graph_layout_and_sync(void) {
         "var speed: float = 5.0;\n"
         "\n"
         "func on_update(dt: float) {\n"
-        "    yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));\n"
-        "    yhost_log(1, \"added\");\n"
+        "    translate(Vector3(speed * dt, 0.0, 0.0));\n"
+        "    log(\"added\");\n"
         "}\n";
     expect_to_be_true(yscript_graph_sync_from_source_ex(g, edited, (u64)strlen(edited), false));
     i32 ev_idx_after = yscript_graph_node_find(g, ev_id);
@@ -229,8 +257,8 @@ static u8 test_script_graph_layout_and_sync(void) {
         if (g->nodes[i].kind == YSGRAPH_NODE_MATH && g->nodes[i].inputs[0].default_expr && strcmp(g->nodes[i].inputs[0].default_expr, "42.0") == 0) {
             draft_kept = true;
         }
-        if (g->nodes[i].kind == YSGRAPH_NODE_CALL && strcmp(g->nodes[i].name, "yhost_log") == 0 &&
-            g->nodes[i].inputs[2].default_expr && strcmp(g->nodes[i].inputs[2].default_expr, "\"added\"") == 0) {
+        if (g->nodes[i].kind == YSGRAPH_NODE_CALL && strcmp(g->nodes[i].name, "log") == 0 &&
+            g->nodes[i].inputs[1].default_expr && strcmp(g->nodes[i].inputs[1].default_expr, "\"added\"") == 0) {
             log_added = true;
         }
     }
@@ -251,14 +279,14 @@ static u8 test_script_graph_authoring_runs_in_vm(void) {
     expect_to_be_true(yscript_graph_var_add(g, "speed", "float", "5.0", false) == 0);
 
     const u32 ev_u = yscript_graph_node_add(g, YSGRAPH_NODE_EVENT, "on_update", (Vector2){{{40.0f, 40.0f}}});
-    const u32 call_tr = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_translate", (Vector2){{{300.0f, 40.0f}}});
+    const u32 call_tr = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "translate", (Vector2){{{300.0f, 40.0f}}});
     const u32 vec_n = yscript_graph_node_add(g, YSGRAPH_NODE_MAKE_VEC, "Vector3", (Vector2){{{120.0f, 180.0f}}});
     expect_to_be_true(yscript_graph_pin_set_default(g, vec_n, 0, "speed * dt"));
     expect_to_be_true(yscript_graph_link_connect(g, ev_u, 0, call_tr, 0, 0, 0));
-    expect_to_be_true(yscript_graph_link_connect(g, vec_n, 0, call_tr, 2U, 0, 0));
+    expect_to_be_true(yscript_graph_link_connect(g, vec_n, 0, call_tr, 1U, 0, 0));
 
     const u32 ev_trig = yscript_graph_node_add(g, YSGRAPH_NODE_EVENT, "on_trigger_enter", (Vector2){{{40.0f, 320.0f}}});
-    const u32 call_log = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_log", (Vector2){{{300.0f, 320.0f}}});
+    const u32 call_log = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "log", (Vector2){{{300.0f, 320.0f}}});
     expect_to_be_true(yscript_graph_link_connect(g, ev_trig, 0, call_log, 0, 0, 0));
 
     u64 src_len = 0;
@@ -266,7 +294,7 @@ static u8 test_script_graph_authoring_runs_in_vm(void) {
     expect_to_be_true(src != 0);
     expect_to_be_true(strstr(src, "func on_update(dt: float)") != 0);
     expect_to_be_true(strstr(src, "func on_trigger_enter(other: Entity)") != 0);
-    expect_to_be_true(strstr(src, "yhost_translate(self, Vector3(speed * dt, 0.0, 0.0));") != 0);
+    expect_to_be_true(strstr(src, "translate(Vector3(speed * dt, 0.0, 0.0));") != 0);
 
     // Execute the graph-authored `.yscript` in the VM and verify the entity actually translates.
     YSCRIPT_RUNTIME* rt = yscript_runtime_create(0);
@@ -302,8 +330,8 @@ static u8 test_script_graph_validation_and_fuel_guard(void) {
     YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
 
     YSCRIPT_GRAPH* g = yscript_graph_from_source("", 0, 0);
-    const u32 a = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_log", (Vector2){{{0, 0}}});
-    const u32 b = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "yhost_log", (Vector2){{{200, 0}}});
+    const u32 a = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "log", (Vector2){{{0, 0}}});
+    const u32 b = yscript_graph_node_add(g, YSGRAPH_NODE_CALL, "log", (Vector2){{{200, 0}}});
     const u32 m1 = yscript_graph_node_add(g, YSGRAPH_NODE_MATH, "+", (Vector2){{{0, 200}}});
     const u32 m2 = yscript_graph_node_add(g, YSGRAPH_NODE_MATH, "*", (Vector2){{{200, 200}}});
 

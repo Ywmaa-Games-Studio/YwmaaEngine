@@ -45,6 +45,9 @@ typedef struct EXPORT_RUN_RESULT {
     b8 ok;
     b8 used_zig;
     b8 game_lib_packaged;
+    b8 aot_scripts_compiled;
+    b8 interpreter_stripped;
+    u32 aot_script_count;
     char output_path[VFS_PATH_MAX];
     char pak_path[VFS_PATH_MAX];
     char template_path[VFS_PATH_MAX];
@@ -72,6 +75,14 @@ YAPI b8 export_engine_source_find(
     const char* engine_root_override,
     const char* program_path,
     char out_root[VFS_PATH_MAX]);
+
+/** @brief Detects Tier 2 `zig` binary (override, `YWMAA_ZIG`, `.ywmaa/local.cfg`, `.ywmaa/toolchain/`, engine toolchain, `PATH`). */
+YAPI b8 export_zig_find_ex(
+    const PROJECT* project,
+    const char* zig_override,
+    const char* program_path,
+    const char* engine_root_override,
+    char out_zig[VFS_PATH_MAX]);
 
 /** @brief Detects Tier 2 `zig` binary (override, `.ywmaa/local.cfg`, `.ywmaa/toolchain/`, `PATH`). */
 YAPI b8 export_zig_find(const PROJECT* project, const char* zig_override, char out_zig[VFS_PATH_MAX]);

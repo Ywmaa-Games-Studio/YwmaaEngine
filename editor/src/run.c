@@ -16,6 +16,7 @@
 #include <platform/platform_process.h>
 #include <renderer/camera.h>
 #include <renderer/render_scene.h>
+#include <scripting/yscript_aot.h>
 #include <systems/camera_system.h>
 #include <systems/resource_system.h>
 #include <systems/ui_host_system.h>
@@ -38,6 +39,7 @@ typedef struct RUN {
     DYNAMIC_LIBRARY raw_library;
     GAME_LIB raw_functions;
     GAME_LIB_LOADED library;
+    YSCRIPT_AOT_LIBRARY aot_lib;
     GAME_RUN run;
     b8 has_told_camera;
     f32 aspect;
@@ -210,10 +212,12 @@ static b8 init(APPLICATION* application) {
     if (!state.render_scene) return false;
     camera_place();
     library_load();
+    if (state.is_pak) (void)yscript_aot_library_load(state.bundle_dir, &state.aot_lib);
     const GAME_LIB* active_lib = state.has_raw_library ? &state.raw_functions : (state.has_library ? &state.library.functions : 0);
     const GAME_RUN_CONFIG config = {.scene_path = scene, .library = active_lib, .render_scene = state.render_scene, .camera = state.camera,
                                     .physics = {.has_gravity = state.project.has_gravity, .gravity = state.project.gravity, .steps_per_second = (f32)state.project.physics_steps_per_second, .max_bodies = state.project.physics_max_bodies}};
     if (!game_run_start(&state.run, &config)) {
+        yscript_aot_library_unload(&state.aot_lib);
         library_unload();
         return false;
     }
@@ -267,6 +271,7 @@ static void on_resize(APPLICATION* application, u32 width, u32 height) {
 static void shutdown(APPLICATION* application) {
     (void)application;
     game_run_stop(&state.run);
+    yscript_aot_library_unload(&state.aot_lib);
     library_unload();
     if (state.render_scene) render_scene_destroy(state.render_scene);
     state.render_scene = 0;

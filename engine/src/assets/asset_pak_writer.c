@@ -223,12 +223,17 @@ static void collect_folder_recursive(const char* vfs_folder, b8 skip_import, PAK
     filesystem_visit(vfs_folder, folder_walk_cb, &ctx);
 }
 
-static void add_asset_files(ASSET_REGISTRY* registry, ASSET_ID id, E_ASSET_TARGET target, b8 cooked_only, PAK_BUILD_ITEM** items) {
+static b8 is_yscript_source_file(const char* path) {
+    return ends_with_ci(path, ".yscript") || ends_with_ci(path, ".yscript.graph");
+}
+
+static void add_asset_files(ASSET_REGISTRY* registry, ASSET_ID id, E_ASSET_TARGET target, b8 cooked_only, b8 exclude_yscript_sources, PAK_BUILD_ITEM** items) {
     ASSET_INFO info;
     if (!asset_registry_get(registry, id, &info)) return;
     if (info.key[0] && asset_id_is_valid(info.file_id)) {
         if (!asset_registry_get(registry, info.file_id, &info)) return;
     }
+    if (exclude_yscript_sources && is_yscript_source_file(info.path)) return;
 
     if (info.type == ASSET_TYPE_MODEL) {
         char cooked_path[VFS_PATH_MAX];
@@ -434,7 +439,7 @@ b8 asset_pak_write_from_registry(ASSET_REGISTRY* registry, const ASSET_PAK_CONFI
     const u32 baseline_count = (u32)darray_length(baseline_ids);
     for (u32 i = 0; i < baseline_count; ++i) {
         id_push_unique(&packed_ids, baseline_ids[i]);
-        add_asset_files(registry, baseline_ids[i], config->target, config->cooked_only, &items);
+        add_asset_files(registry, baseline_ids[i], config->target, config->cooked_only, config->exclude_yscript_sources, &items);
     }
 
     if (config->pack_all_assets) {
@@ -443,13 +448,13 @@ b8 asset_pak_write_from_registry(ASSET_REGISTRY* registry, const ASSET_PAK_CONFI
             ASSET_INFO info;
             if (!asset_registry_at(registry, i, &info) || info.key[0]) continue;
             id_push_unique(&packed_ids, info.id);
-            add_asset_files(registry, info.id, config->target, config->cooked_only, &items);
+            add_asset_files(registry, info.id, config->target, config->cooked_only, config->exclude_yscript_sources, &items);
         }
     } else {
         const u32 reach_count = (u32)darray_length(analysis.assets);
         for (u32 i = 0; i < reach_count; ++i) {
             id_push_unique(&packed_ids, analysis.assets[i].id);
-            add_asset_files(registry, analysis.assets[i].id, config->target, config->cooked_only, &items);
+            add_asset_files(registry, analysis.assets[i].id, config->target, config->cooked_only, config->exclude_yscript_sources, &items);
         }
     }
 

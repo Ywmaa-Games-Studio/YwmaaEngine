@@ -1,4 +1,5 @@
 #include "scripting/script_yscript.h"
+#include "scripting/yscript_transpile.h"
 
 #if !defined(YSCRIPT_YSCRIPT_ENABLED) || !YSCRIPT_YSCRIPT_ENABLED
 
@@ -73,14 +74,41 @@ b8 script_yscript_debug_eval_watch(const YSCRIPT_RUNTIME* runtime, YSCRIPT_INSTA
     (void)runtime; (void)instance; (void)frame_depth; (void)expr; (void)out_value; (void)out_cap; (void)out_type; (void)out_type_cap; return false;
 }
 
+b8 yscript_transpiler_is_available(void) { return false; }
+void yscript_transpile_make_symbol(const char* name_or_path, char out_symbol[64]) {
+    (void)name_or_path;
+    if (out_symbol) out_symbol[0] = '\0';
+}
+char* yscript_ir_emit_c99(const struct YSCRIPT_IR* ir, const YSCRIPT_TRANSPILE_OPTIONS* opts, const ALLOCATOR* alloc, u64* out_length, char* err_buf, u32 err_cap) {
+    (void)ir; (void)opts; (void)alloc; (void)err_buf; (void)err_cap;
+    if (out_length) *out_length = 0;
+    return 0;
+}
+char* yscript_ir_emit_zig(const struct YSCRIPT_IR* ir, const YSCRIPT_TRANSPILE_OPTIONS* opts, const ALLOCATOR* alloc, u64* out_length, char* err_buf, u32 err_cap) {
+    (void)ir; (void)opts; (void)alloc; (void)err_buf; (void)err_cap;
+    if (out_length) *out_length = 0;
+    return 0;
+}
+char* yscript_transpile_source(const char* source, u64 length, const YSCRIPT_TRANSPILE_OPTIONS* opts, const ALLOCATOR* alloc, u64* out_length, char* err_buf, u32 err_cap) {
+    (void)source; (void)length; (void)opts; (void)alloc; (void)err_buf; (void)err_cap;
+    if (out_length) *out_length = 0;
+    return 0;
+}
+char* yscript_aot_emit_bundle(E_YSCRIPT_TRANSPILE_LANG lang, const YSCRIPT_AOT_BUNDLE_ENTRY* entries, const char* const* zig_import_names, u32 entry_count, const ALLOCATOR* alloc, u64* out_length, char* err_buf, u32 err_cap) {
+    (void)lang; (void)entries; (void)zig_import_names; (void)entry_count; (void)alloc; (void)err_buf; (void)err_cap;
+    if (out_length) *out_length = 0;
+    return 0;
+}
+
 #else
 
 #include "script_yscript_internal.h"
 #include "scripting/yscript_analysis.h"
 #include "yscript_ast.h"
 
-// Ensures libscript_yscript.a pulls yscript_analysis.o into libengine.so so editor_lib/tests link cleanly.
+// Ensures libscript_yscript.a pulls yscript_analysis.o and yscript_transpile.o into libengine.so so editor_lib/tests link cleanly.
 YSCRIPT_DOC_ANALYSIS* (*const yscript_analysis_archive_anchor)(const char*, u64, const ALLOCATOR*) = yscript_analysis_create;
+b8 (*const yscript_transpile_archive_anchor)(void) = yscript_transpiler_is_available;
 
 b8 script_yscript_is_available(void) {
     return true;

@@ -611,6 +611,7 @@ pub fn build(b: *std.Build) !void {
                 "script_yscript/src/yscript_lower.c",
                 "script_yscript/src/yscript_vm.c",
                 "script_yscript/src/yscript_analysis.c",
+                "script_yscript/src/yscript_transpile.c",
                 "script_yscript/src/script_yscript_backend.c",
             }) |src| {
                 libengine.root_module.addCSourceFile(.{ .file = b.path(src), .flags = engine_flags.items });
@@ -944,9 +945,15 @@ pub fn build(b: *std.Build) !void {
             if (physics_plugin) |plugin| tpl_apk.addArtifact(plugin);
             if (webrtc_plugin) |plugin| tpl_apk.addArtifact(plugin);
             const tpl_variant = if (openxr)
-                (if (runtime_importers) "quest-importers" else "quest")
+                (if (runtime_importers)
+                    (if (script_yscript_enabled) "quest-importers" else "quest-importers-no-yscript")
+                else
+                    (if (script_yscript_enabled) "quest" else "quest-no-yscript"))
             else
-                (if (runtime_importers) "android-importers" else "android");
+                (if (runtime_importers)
+                    (if (script_yscript_enabled) "android-importers" else "android-importers-no-yscript")
+                else
+                    (if (script_yscript_enabled) "android" else "android-no-yscript"));
             const tpl_apk_name = if (openxr) "ywmaa-template-quest.apk" else "ywmaa-template-android.apk";
             const tpl_apk_installed = tpl_apk.addInstallApk();
             const install_tpl_apk = b.addInstallFileWithDir(tpl_apk_installed.source, .prefix, b.fmt("templates/{s}/{s}", .{ tpl_variant, tpl_apk_name }));
@@ -1038,7 +1045,10 @@ pub fn build(b: *std.Build) !void {
                 const tpl_step = b.step("export-template", "Build standalone export template bundle in zig-out/templates/");
                 const is_win = target.result.os.tag == .windows;
                 const tpl_os = if (is_win) "windows" else if (target.result.os.tag == .macos) "macos" else "linux";
-                const tpl_variant = if (runtime_importers) b.fmt("{s}-importers", .{tpl_os}) else tpl_os;
+                const tpl_variant = if (runtime_importers)
+                    (if (script_yscript_enabled) b.fmt("{s}-importers", .{tpl_os}) else b.fmt("{s}-importers-no-yscript", .{tpl_os}))
+                else
+                    (if (script_yscript_enabled) tpl_os else b.fmt("{s}-no-yscript", .{tpl_os}));
                 const tpl_dir = b.fmt("templates/{s}", .{tpl_variant});
                 const tpl_lib_dir = if (is_win) tpl_dir else b.fmt("{s}/lib", .{tpl_dir});
                 const tpl_name = if (is_win) "ywmaa-template-windows" else if (target.result.os.tag == .macos) "ywmaa-template-macos" else "ywmaa-template-linux";
@@ -1283,7 +1293,10 @@ pub fn build(b: *std.Build) !void {
                 .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
             });
             zip_tool.root_module.addCSourceFile(.{ .file = b.path("engine/tools/zip_tool.c") });
-            const tpl_variant = if (runtime_importers) "web-importers" else "web";
+            const tpl_variant = if (runtime_importers)
+                (if (script_yscript_enabled) "web-importers" else "web-importers-no-yscript")
+            else
+                (if (script_yscript_enabled) "web" else "web-no-yscript");
             const out_zip = b.fmt("zig-out/templates/{s}/ywmaa-template-web.zip", .{tpl_variant});
             const mkdir_tpl = b.addSystemCommand(&.{ "mkdir", "-p", b.fmt("zig-out/templates/{s}", .{tpl_variant}) });
             const run_zip = b.addRunArtifact(zip_tool);
@@ -1507,12 +1520,12 @@ pub fn build(b: *std.Build) !void {
             libengine,
             &.{ "+script_wasm_is_available", "-wasm_runtime_full_init", "-wasm_runtime_load", "-wasm_interp_call_wasm", "-script_wasm_wamr_create_backend" },
         );
-        // Without YScript, zero parser/formatter/IR/VM symbols remain in libengine.
+        // Without YScript, zero parser/formatter/IR/VM/transpiler implementation symbols remain in libengine.
         if (!script_yscript_enabled and target.result.ofmt == .elf) addSymbolCheck(
             b,
             test_step,
             libengine,
-            &.{ "+script_yscript_is_available", "-yscript_ir_create", "-yscript_ir_validate", "-yscript_parse", "-yscript_ast_format", "-yscript_ir_lower_ast", "-yscript_vm_compile", "-yscript_vm_exec", "-script_yscript_vm_create_backend" },
+            &.{ "+script_yscript_is_available", "+yscript_aot_backend_register", "+yscript_transpiler_is_available", "-yscript_ir_create", "-yscript_ir_validate", "-yscript_parse", "-yscript_ast_format", "-yscript_ir_lower_ast", "-yscript_vm_compile", "-yscript_vm_exec", "-script_yscript_vm_create_backend" },
         );
         // Without Visual Script Graph, zero graph bridge implementation symbols remain in libengine.
         if (!script_graph_enabled and target.result.ofmt == .elf) addSymbolCheck(
@@ -3001,11 +3014,119 @@ fn addScriptYScriptLib(
         "script_yscript/src/yscript_lower.c",
         "script_yscript/src/yscript_vm.c",
         "script_yscript/src/yscript_analysis.c",
+        "script_yscript/src/yscript_transpile.c",
         "script_yscript/src/script_yscript_backend.c",
     }) |src| {
         mod.addCSourceFile(.{ .file = b.path(src), .flags = flags_list.items });
     }
     return lib;
+}
+
+fn addScriptTranspiler(b: *std.Build, target: std.Build.ResolvedTarget, version_dir: std.Build.LazyPath) *std.Build.Step.Compile {
+    const exe = b.addExecutable(.{
+        .name = "script_transpiler",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+        }),
+    });
+    const mod = exe.root_module;
+    addEngineVersion(mod, version_dir);
+    mod.addIncludePath(b.path("engine/src"));
+    mod.addIncludePath(b.path("script_yscript/src"));
+    const flags = &[_][]const u8{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_YSCRIPT_ENABLED=1", "-DYMEMORY_NO_THREADS", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" };
+    for ([_][]const u8{
+        "tools/script_transpiler/main.c",
+        "engine/src/scripting/yscript_ir.c",
+        "engine/src/scripting/yscript_backend.c",
+        "engine/src/core/version.c",
+        "test/scripting/input_stub.c",
+    }) |src| {
+        mod.addCSourceFile(.{ .file = b.path(src), .flags = flags });
+    }
+    for (determinismCSources(true)) |src| {
+        mod.addCSourceFile(.{ .file = b.path(src), .flags = flags });
+    }
+    mod.linkLibrary(addScriptYScriptLib(b, target, .ReleaseSafe, true, false, true, version_dir));
+    return exe;
+}
+
+const AotTestFixtures = struct {
+    kitchen_c99: std.Build.LazyPath,
+    graph_c99: std.Build.LazyPath,
+    zig_lib: *std.Build.Step.Compile,
+};
+
+fn addScriptingAotFixtures(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    version_dir: std.Build.LazyPath,
+) AotTestFixtures {
+    const transpiler = addScriptTranspiler(b, b.graph.host, version_dir);
+    const install_tr = b.addInstallArtifact(transpiler, .{});
+    b.step("script-transpiler", "Build standalone YScript IR -> C99/Zig AOT transpiler CLI").dependOn(&install_tr.step);
+
+    const run_kc = b.addRunArtifact(transpiler);
+    run_kc.addArgs(&.{ "--lang=c", "--input", "test/src/scripting/aot_fixtures/text_kitchen.yscript=11111111-2222-3333-4444-555555555555:text_kitchen_c99" });
+    const kitchen_c99 = run_kc.addPrefixedOutputFileArg("--out=", "text_kitchen_c99.c");
+
+    const run_gc = b.addRunArtifact(transpiler);
+    run_gc.addArgs(&.{ "--lang=c", "--input", "test/src/scripting/aot_fixtures/graph_mover.yscript=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:graph_mover_c99" });
+    const graph_c99 = run_gc.addPrefixedOutputFileArg("--out=", "graph_mover_c99.c");
+
+    const run_kz = b.addRunArtifact(transpiler);
+    run_kz.addArgs(&.{ "--lang=zig", "--input", "test/src/scripting/aot_fixtures/text_kitchen.yscript=11111111-2222-3333-4444-555555555556:text_kitchen_zig" });
+    const kitchen_zig = run_kz.addPrefixedOutputFileArg("--out=", "text_kitchen_zig.zig");
+
+    const run_gz = b.addRunArtifact(transpiler);
+    run_gz.addArgs(&.{ "--lang=zig", "--input", "test/src/scripting/aot_fixtures/graph_mover.yscript=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef:graph_mover_zig" });
+    const graph_zig = run_gz.addPrefixedOutputFileArg("--out=", "graph_mover_zig.zig");
+
+    const rt_mod = b.createModule(.{
+        .root_source_file = b.path("sdk/zig/yscript_aot_rt.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const k_mod = b.createModule(.{
+        .root_source_file = kitchen_zig,
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "yscript_aot_rt", .module = rt_mod }},
+    });
+    const g_mod = b.createModule(.{
+        .root_source_file = graph_zig,
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "yscript_aot_rt", .module = rt_mod }},
+    });
+    const wf_aot = b.addWriteFiles();
+    const root_zig = wf_aot.add("aot_fixtures_root.zig",
+        \\comptime {
+        \\    _ = @import("text_kitchen_zig");
+        \\    _ = @import("graph_mover_zig");
+        \\}
+        \\
+    );
+    const zig_lib = b.addLibrary(.{
+        .name = "yscript_aot_test_zig",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = root_zig,
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "text_kitchen_zig", .module = k_mod },
+                .{ .name = "graph_mover_zig", .module = g_mod },
+            },
+        }),
+    });
+    return .{
+        .kitchen_c99 = kitchen_c99,
+        .graph_c99 = graph_c99,
+        .zig_lib = zig_lib,
+    };
 }
 
 /// Scripting standalone tests: `zig build test-scripting` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug + opt-out binaries).
@@ -3021,11 +3142,12 @@ fn addScriptingTests(
 ) void {
     const scripting_step = b.step("test-scripting", "Run only the scripting tests (threaded + no-threads, ReleaseSafe + Debug + no-wasm + no-yscript + no-graph)");
     test_step.dependOn(scripting_step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled)).step);
-    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled)).step);
-    const no_wasm = addScriptingProgram(b, "scripting_test_no_wasm", target, .ReleaseSafe, false, false, version_dir, false, null, yscript_enabled, graph_enabled);
+    const aot_fixtures = addScriptingAotFixtures(b, target, .ReleaseSafe, version_dir);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled, aot_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug", target, .Debug, false, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled, aot_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_nothreads", target, .ReleaseSafe, true, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled, aot_fixtures)).step);
+    scripting_step.dependOn(&b.addRunArtifact(addScriptingProgram(b, "scripting_test_debug_nothreads", target, .Debug, true, true, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, graph_enabled, aot_fixtures)).step);
+    const no_wasm = addScriptingProgram(b, "scripting_test_no_wasm", target, .ReleaseSafe, false, false, version_dir, false, null, yscript_enabled, graph_enabled, aot_fixtures);
     scripting_step.dependOn(&b.addRunArtifact(no_wasm).step);
     if (target.result.ofmt == .elf) {
         addSymbolCheck(b, scripting_step, no_wasm, &.{
@@ -3036,11 +3158,13 @@ fn addScriptingTests(
             "-script_wasm_wamr_create_backend",
         });
     }
-    const no_yscript = addScriptingProgram(b, "scripting_test_no_yscript", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, false, false);
+    const no_yscript = addScriptingProgram(b, "scripting_test_no_yscript", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, false, false, aot_fixtures);
     scripting_step.dependOn(&b.addRunArtifact(no_yscript).step);
     if (target.result.ofmt == .elf) {
         addSymbolCheck(b, scripting_step, no_yscript, &.{
             "+script_yscript_is_available",
+            "+yscript_aot_backend_register",
+            "+yscript_transpiler_is_available",
             "-yscript_ir_create",
             "-yscript_ir_validate",
             "-yscript_parse",
@@ -3048,7 +3172,6 @@ fn addScriptingTests(
             "-yscript_ir_lower_ast",
             "-yscript_vm_compile",
             "-yscript_vm_exec",
-            "-yscript_analysis_create",
             "-script_yscript_vm_create_backend",
             "-yscript_graph_from_source",
             "-yscript_graph_to_source",
@@ -3058,7 +3181,7 @@ fn addScriptingTests(
             "-yscript_graph_link_connect",
         });
     }
-    const no_graph = addScriptingProgram(b, "scripting_test_no_graph", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, false);
+    const no_graph = addScriptingProgram(b, "scripting_test_no_graph", target, .ReleaseSafe, false, false, version_dir, wasm_enabled, wasm_fixtures, yscript_enabled, false, aot_fixtures);
     scripting_step.dependOn(&b.addRunArtifact(no_graph).step);
     if (target.result.ofmt == .elf) {
         addSymbolCheck(b, scripting_step, no_graph, &.{
@@ -3085,6 +3208,7 @@ fn addScriptingProgram(
     wasm_fixtures: ?std.Build.LazyPath,
     yscript_enabled: bool,
     graph_enabled: bool,
+    aot_fixtures: AotTestFixtures,
 ) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
@@ -3095,7 +3219,7 @@ fn addScriptingProgram(
     module.addIncludePath(b.path("engine/src"));
     module.addIncludePath(b.path("test/src"));
     var flags_list: std.ArrayList([]const u8) = .empty;
-    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYPHYSICS_NONE", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYSCRIPT_STANDALONE", "-DYSCRIPT_AOT_TEST_FIXTURES=1", "-DYPHYSICS_NONE", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
     if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
     if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
     if (wasm_enabled) flags_list.append(b.allocator, "-DYSCRIPT_WASM_ENABLED=1") catch @panic("OOM");
@@ -3113,7 +3237,9 @@ fn addScriptingProgram(
         "test/src/scripting/yscript_tests.c",
         "test/src/scripting/script_graph_tests.c",
         "test/src/scripting/mod_tests.c",
+        "test/src/scripting/aot_tests.c",
         "engine/src/scripting/yscript_backend.c",
+        "engine/src/scripting/yscript_aot.c",
         "engine/src/scripting/yhost_api.c",
         "engine/src/scripting/script_components.c",
         "engine/src/scripting/script_native.c",
@@ -3127,6 +3253,10 @@ fn addScriptingProgram(
     }) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
+    const c99_flags = &[_][]const u8{ "-std=c11", "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" };
+    module.addCSourceFile(.{ .file = aot_fixtures.kitchen_c99, .flags = c99_flags });
+    module.addCSourceFile(.{ .file = aot_fixtures.graph_c99, .flags = c99_flags });
+    module.linkLibrary(aot_fixtures.zig_lib);
     if (wasm_enabled) {
         module.addIncludePath(b.path("script_wasm/src"));
         module.linkLibrary(addScriptWasmLib(b, target, optimize, no_threads, debug_memory, true, version_dir));

@@ -255,3 +255,39 @@ Built the opt-outable live bi-directional visual scripting graph bridge and Edit
 
 ### Next
 - **Step 7 (`YSCRIPT_IR → C / Zig Auto-Transpiler & Export Compiler Detection`)** fits cleanly in the next session.
+
+## Step 7: `YSCRIPT_IR` → C / Zig Auto-Transpiler & Export Compiler Detection (2026-12-31)
+
+Implemented the zero-interpreter `"yscript_aot"` `SCRIPT_BACKEND`, deterministic `YSCRIPT_IR` → C11 / Zig 0.17 emitters, standalone transpiler CLI, `zig` auto-detection, and export pipeline integration with optional raw `.yscript` stripping and `-no-yscript` template selection.
+
+### What was added
+- **Zero-interpreter AOT runtime (`engine/src/scripting/yscript_aot.{h,c}`, `sdk/zig/yscript_aot_rt.zig`):**
+  - Always compiled into the engine so exported builds work with `-Dscript-yscript=false` and zero VM/IR/transpiler symbols.
+  - ABI-locked `YSAOT_VAL`, `YSAOT_CTX`, `YSCRIPT_AOT_HOST_API`, `YSCRIPT_AOT_MODULE`, thread-safe registry (`core/ymutex.h`), dynamic bundle loader (`yscript_aot_library_load`/`unload`), and 64-bit-guarded `_Static_assert`s (compatible with 32-bit `wasm32-emscripten`).
+  - Dispatches all 66 `E_YSCRIPT_HOST_BUILTIN` operations, binary/unary/cast/array/string/vector ops, safe traps, and `"YSSP"` v1 snapshots matching `script_yscript_backend.c`.
+  - Pure-Zig runtime helper `sdk/zig/yscript_aot_rt.zig` mirroring the C ABI with `@splat`, `comptime` size/offset checks, inline helpers, and zero `@cImport`.
+  - Wired `"yscript_aot"` into `engine/src/scripting/script_host.c` (preferred over interpreted `.yscript` even when sources are stripped from `game.ypak`) and `yscript_aot_library_load`/`unload` into `template/src/runner.c` and `editor/src/run.c`.
+- **Transpiler & standalone CLI (`engine/src/scripting/yscript_transpile.h`, `script_yscript/src/yscript_transpile.c`, `tools/script_transpiler/main.c`):**
+  - Deterministic C11 emitter (`-std=c11`, `#line` directives, octal string escapes, unused-label omission, `INT64_MIN` escaping) and Zig 0.17 emitter (`// @yscript` comments, `@splat`, labeled `switch`, exact used-param/label tracking).
+  - Sorted bundle emitter (`yscript_aot_emit_bundle`) and `-Dscript-yscript=false` no-op stubs + archive anchor (`yscript_transpiler_is_available`) in `engine/src/scripting/script_yscript.c`.
+  - Standalone `zig build script-transpiler` CLI (`tools/script_transpiler/main.c`) linked with `determinismCSources(true)`.
+- **Project config, `.ypak` exclusion, export pipeline & UI:**
+  - `engine/src/core/project.{h,c}`: added `EXPORT_AOT_AUTO`/`C`/`ZIG`/`OFF` (`EXPORT_AOT_ON` alias), `scripting_aot_on_export`, `scripting_strip_interpreter_when_aot`, `project_effective_aot_mode`, and canonical `[scripting]` save/load omitting defaults.
+  - `engine/src/assets/asset_pak_writer.{h,c}`: added `exclude_yscript_sources` to skip `.yscript` and `.yscript.graph` when AOT succeeds.
+  - `engine/src/tools/project_export.{h,c}`: added `export_zig_find_ex`, `-no-yscript` template probing, `aot_compile_yscripts` (before `asset_pak_write`, packaging `libywmaa_aot_scripts.so`/`.dll`, running `zig cc -std=c11` / `zig build-lib -dynamic` from cwd `"."` so relative staging paths resolve cleanly, creating parent folders for `stage_dir`), `EXPORT_RUN_RESULT.{aot_scripts_compiled, interpreter_stripped, aot_script_count}`, and clean fallback logs when disabled or `zig` is absent.
+  - `editor_lib/src/panel_export.c`: added AOT mode selector (`Auto`, `C99 (AOT)`, `Zig (AOT)`, `Off (Tier 1)`), `"Strip YScript VM"` checkbox, and AOT status line in the export result card. Updated `test/editor_pictures/saved/export-compact.png` and `export-touch.png`.
+- **Tests, build & docs:**
+  - `test/src/scripting/aot_fixtures/{text_kitchen,graph_mover}.yscript`, `test/src/scripting/aot_tests.{h,c}` (registered in `test/src/scripting/scripting_tests.c`): VM vs AOT-C vs AOT-Zig parity, byte-for-byte identical `"YSSP"` v1 snapshots, transpiler determinism, `#line`/`// @yscript`, and `YSCRIPT_GRAPH_ENABLED` visual-graph round-trip → transpile determinism check.
+  - `test/src/core/project_tests.c`: `[scripting]` round-trip and canonical omission.
+  - `test/src/tools/project_export_tests.c`: `yscript_aot_export_fallback_and_zig_find` and `yscript_aot_export_c99_and_zig_end_to_end` (both C11 and Zig AOT export, stripping `.yscript` from `game.ypak`, executing `libywmaa_aot_scripts.so`).
+  - `build.zig`: added `yscript_transpile.c` to Web and `addScriptYScriptLib`, `-no-yscript` `export-template` variants, `addScriptTranspiler`, `addScriptingAotFixtures`, `yscript_aot.c` in `addScriptingProgram`, and updated ELF symbol checks (`+yscript_aot_backend_register`, `+yscript_transpiler_is_available`, zero unstubbed VM/IR implementation symbols).
+  - Updated `docs/roadmap-scripting.md`, `docs/scripting/yscript.md`, `docs/roadmap-engine.md`, and `docs/Features.MD`.
+
+### Verification
+- `zig build test-scripting`: passed all 7 binaries (`scripting_test`, `scripting_test_debug`, `scripting_test_nothreads`, `scripting_test_debug_nothreads`, `scripting_test_no_wasm`, `scripting_test_no_yscript`, `scripting_test_no_graph`) + all 3 ELF symbol checks (including the `YSCRIPT_GRAPH_ENABLED` graph round-trip transpile check).
+- `zig build script-transpiler`: passed (exit 0).
+- `zig build test-unit`: passed all 4 shards (`171 + 224 + 255 + 231 = 881 passed, 0 failed, 1 skipped`), including both C99 and Zig end-to-end AOT exports.
+- `zig build test -Dui=ywmaa,imgui`: `319/324` steps succeeded; `test-unit` shards `171 + 230 + 231 + 255 = 887 passed, 0 failed, 1 skipped`, `UI without the engine: 179 passed, 0 failed, 0 skipped`, `ui-pictures: 60 screens look as saved.`, `test-docs: All examples of docs/scripting work.`, `Schedule: 10/10` (all 4 variants), `export-compact` and `export-touch` matched saved. The only 4 failed steps were the 4 `editor_pictures` runs hitting the 6 pre-existing stale screens from commit `ba385ec0` (`script-graph-compact`, `script-graph-touch`, `anim-graph-compact`, `anim-graph-touch`, `menu-theme-compact`, `menu-density-touch`), left untouched.
+- `zig build pictures -Doptimize=ReleaseFast` and Debug: both passed (`PICTURES: all the same` across `vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`).
+- Stress runs (`.zig-cache/out-stress/bin/testbed`): `STRESS_SWAP_RESULT count=2 failures=0 max_leaked=0` and `STRESS_REBUILD_RESULT count=2 failures=0 max_leaked=0`.
+- Cross-builds & template: Windows (`x86_64-windows`), Web (`wasm32-emscripten`), Android (`aarch64-linux-android`), Quest (`aarch64-linux-android -Dopenxr=true`), and `export-template -Dscript-yscript=false -Dscript-graph=false -Druntime-importers=false` all passed (exit 0).

@@ -1,0 +1,70 @@
+@range(0.0, 100.0, 0.5)
+@old_name("legacy_speed")
+@label("Move Speed")
+var speed: float = 4.0;
+var counter: int = 0;
+var active: bool = true;
+var label: string = "init";
+var offset: Vector3 = Vector3(1.0, 2.0, 3.0);
+var items: Array = [10, 20];
+var accum: float = 0.0;
+var last_event_val: int64 = 0;
+const GRAVITY: float = -9.81;
+
+func fib(n: int) -> int {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func on_create() {
+    counter = fib(7);
+    label = "ready:" + "go";
+    offset.x = offset.x + 2.0;
+    push(items, 30);
+    items[1] = 25;
+}
+
+func on_fixed_update(dt: float) {
+    if (!active) {
+        return;
+    }
+    var step_val: float = speed * dt;
+    var i: int = 0;
+    while (i < 3) {
+        i += 1;
+        if (i == 2) {
+            continue;
+        }
+        accum += step_val * i;
+    }
+    var d: Vector3 = Vector3(step_val, 0.0, 0.0);
+    translate(d);
+    if (Input.action_down("jump")) {
+        Physics.add_impulse(Vector3(0.0, 5.0, 0.0));
+        Audio.play();
+        Events.emit(Name("jumped"), counter);
+    }
+}
+
+func on_update(dt: float) {
+    if (active) {
+        var n: Vector3 = vec3_normalize(Vector3(3.0, 4.0, 0.0));
+        var l: float = vec3_length(n);
+        accum += clamp(l * dt, 0.0, 1.0) + abs(GRAVITY) * 0.001;
+        counter += len(items);
+    }
+}
+
+func on_event(name: Name, sender: Entity, payload: int64) {
+    if (name == Name("ping")) {
+        last_event_val = payload;
+        counter += payload;
+    }
+}
+
+func on_destroy() {
+    active = false;
+    label = "done";
+}

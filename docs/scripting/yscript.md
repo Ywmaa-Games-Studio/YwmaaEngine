@@ -95,4 +95,20 @@ Visual Scripting (`-Dscript-graph=true|false`) is a **live bi-directional node-g
 - **Live execution highlighting & Undo:** Clicking **Test** runs one sandboxed VM tick with a fuel budget and highlights executed nodes and connecting wires using `script_yscript_instance_exec_trace`. Connected `SCRIPT_HOST` instances drive the same live trace highlights via `script_host_exec_trace`. All graph and text edits integrate with **`yundo`** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`).
 - **Opt-out:** Pass `-Dscript-graph=false` (also automatically off when `-Dscript-yscript=false` or freestanding) to compile out `yscript_graph_bridge.c` and the Editor panel cleanly, leaving only the `yscript_graph_is_available()` stub.
 
+## Ahead-of-Time (AOT) Export to C / Zig
+
+On export, `.yscript` scripts (whether written as text or authored in the Visual Script Graph) can be transpiled through `YSCRIPT_IR` into native C11 or Zig 0.17 code running behind the zero-interpreter `"yscript_aot"` backend — keeping identical semantics and byte-for-byte identical `"YSSP"` snapshots with the bytecode VM.
+
+Configure defaults per project in `project.yproj`:
+
+```ini
+[scripting]
+aot_on_export = "auto"   # "auto" (C if zig found) | "c" | "zig" | "off"
+strip_interpreter_when_aot = true
+```
+
+- **Compiler detection:** probes `--zig`, `YWMAA_ZIG`, `.ywmaa/local.cfg` (`[editor]`/`[toolchain]` `zig`), `.ywmaa/toolchain/`, engine toolchain directories, and `PATH`. If `zig` is absent or `aot_on_export = "off"`, export logs a clear line and falls back to interpreted `.yscript`.
+- **Interpreter stripping:** when AOT compilation succeeds and `strip_interpreter_when_aot = true`, raw `.yscript` / `.yscript.graph` files are omitted from `game.ypak` and export selects a `-no-yscript` export template (`zig build export-template -Dscript-yscript=false -Dscript-graph=false`) when available.
+- **Standalone CLI:** run `zig build script-transpiler` to invoke `script_transpiler --lang=c|zig --out=<file>|--out-dir=<dir> [--bundle-out=<file>] --input <path>[=<uuid>[:<symbol>]]`.
+
 Back to the [overview](README.md).

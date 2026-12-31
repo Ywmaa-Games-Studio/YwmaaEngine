@@ -17,7 +17,7 @@
 #include <string.h>
 
 static const char* const s_target_labels[EXPORT_TARGET_COUNT] = {"Linux", "Windows", "Web", "Android", "Quest"};
-static const char* const s_aot_labels[3] = {"Auto", "On (if Zig)", "Off (Tier 1)"};
+static const char* const s_aot_labels[4] = {"Auto", "C99 (AOT)", "Zig (AOT)", "Off (Tier 1)"};
 
 static f64 bytes_to_mib(u64 bytes) {
     return (f64)bytes / (1024.0 * 1024.0);
@@ -62,7 +62,7 @@ static void status_refresh(EDITOR* editor) {
         const b8 cooked_only = proj ? proj->exports[t].cooked_only : true;
         state->template_found[t] = export_template_find((E_EXPORT_TARGET)t, cooked_only, 0, editor->play.program, state->template_paths[t]);
     }
-    state->zig_found = export_zig_find(proj, 0, state->zig_path);
+    state->zig_found = export_zig_find_ex(proj, 0, editor->play.program, 0, state->zig_path);
     char engine_root[VFS_PATH_MAX];
     state->engine_source_found = export_engine_source_find(proj, 0, editor->play.program, engine_root);
 }
@@ -309,13 +309,16 @@ void panel_export_build(EDITOR* editor) {
     field_label("Pack all assets", "Include every asset in res:// instead of only scene-reachable ones");
     ui_checkbox_key("exp_pack_all", "Include unused assets", &state->pack_all_assets);
 
-    field_label("AOT / Zig tier", "Use optional zig toolchain to build game_lib or AOT scripts when present");
+    field_label("AOT / Zig tier", "Use optional zig toolchain to build game_lib and transpile .yscript to C99/Zig");
     i32 aot_idx = (i32)preset->aot_on_export;
-    if (ui_dropdown("##exp_aot", &aot_idx, s_aot_labels, 3)) {
+    if (ui_dropdown("##exp_aot", &aot_idx, s_aot_labels, 4)) {
         preset->aot_on_export = (E_EXPORT_AOT_MODE)aot_idx;
         edited = true;
     }
     ui_accessible_name("AOT mode");
+
+    field_label("Strip YScript VM", "Omit raw .yscript sources and use -no-yscript template when AOT succeeds");
+    ui_checkbox_key("exp_strip_vm", "Strip interpreter when AOT", &editor->project.scripting_strip_interpreter_when_aot);
 
     if (!is_android) {
         field_label("Embed editor", "Tier 2 only: compile editor_lib into the exported binary");
@@ -431,9 +434,16 @@ void panel_export_build(EDITOR* editor) {
     if (state->has_result) {
         card_begin("export_result");
         if (state->last_result.ok) {
-            char line[VFS_PATH_MAX + 64];
+            char line[VFS_PATH_MAX + 128];
             snprintf(line, sizeof(line), "Output: %s", state->last_result.output_path);
             ui_paragraph(line);
+            if (state->last_result.aot_scripts_compiled) {
+                char aot_line[160];
+                snprintf(aot_line, sizeof(aot_line), "YScript AOT: %u script(s) compiled (interpreter stripped: %s)",
+                         state->last_result.aot_script_count,
+                         state->last_result.interpreter_stripped ? "yes" : "sources only");
+                editor_muted(ui_paragraph(aot_line));
+            }
             if (state->last_result.warning[0]) ui_paragraph(state->last_result.warning)->style.text_color = sizes->accent;
         } else {
             ui_paragraph(state->last_result.error[0] ? state->last_result.error : "Export failed.")->style.text_color = sizes->accent;

@@ -185,6 +185,21 @@ static u8 project_export_presets_roundtrip(void) {
     expect_to_be_true(loaded.exports[EXPORT_TARGET_LINUX].embed_editor);
     expect_to_be_true(loaded.exports[EXPORT_TARGET_LINUX].aot_on_export == EXPORT_AOT_ON);
 
+    // [scripting] round-trip (non-default zig + strip=false).
+    loaded.scripting_aot_on_export = EXPORT_AOT_ZIG;
+    loaded.scripting_strip_interpreter_when_aot = false;
+    expect_to_be_true(project_save(&loaded));
+    PROJECT s_loaded;
+    expect_to_be_true(project_load(FOLDER, &s_loaded));
+    expect_should_be((long long)EXPORT_AOT_ZIG, (long long)s_loaded.scripting_aot_on_export);
+    expect_to_be_false(s_loaded.scripting_strip_interpreter_when_aot);
+    expect_should_be((long long)EXPORT_AOT_ZIG, (long long)project_effective_aot_mode(&s_loaded, &s_loaded.exports[EXPORT_TARGET_WEB]));
+    expect_should_be((long long)EXPORT_AOT_C, (long long)project_effective_aot_mode(&s_loaded, &s_loaded.exports[EXPORT_TARGET_LINUX]));
+    // Reset [scripting] to defaults -> section omitted canonically.
+    s_loaded.scripting_aot_on_export = EXPORT_AOT_AUTO;
+    s_loaded.scripting_strip_interpreter_when_aot = true;
+    loaded = s_loaded;
+
     expect_to_be_true(loaded.exports[EXPORT_TARGET_ANDROID].enabled);
     expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].package_name, "com.example.gemrun") == 0);
     expect_to_be_true(strcmp(loaded.exports[EXPORT_TARGET_ANDROID].app_label, "Gem Run Mobile") == 0);
@@ -210,7 +225,7 @@ static u8 project_export_presets_roundtrip(void) {
     loaded.exports[EXPORT_TARGET_LINUX].enabled = true;
     expect_to_be_true(project_save(&loaded));
     char* after = filesystem_read_file(FOLDER "/project.yproj", &size);
-    expect_to_be_true(after && strstr(after, "[export.linux]") == 0 && strstr(after, "[export.android]") != 0);
+    expect_to_be_true(after && strstr(after, "[export.linux]") == 0 && strstr(after, "[export.android]") != 0 && strstr(after, "[scripting]") == 0);
     yfree(after);
     return true;
 }

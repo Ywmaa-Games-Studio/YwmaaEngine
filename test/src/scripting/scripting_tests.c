@@ -1,4 +1,5 @@
 #include "scripting_tests.h"
+#include "aot_tests.h"
 #include "mod_tests.h"
 #include "script_graph_tests.h"
 #include "wasm_tests.h"
@@ -1209,4 +1210,5 @@ void scripting_register_tests(void) {
     yscript_register_tests();
     script_graph_register_tests();
     mod_register_tests();
+    aot_register_tests();
 }

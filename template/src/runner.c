@@ -20,6 +20,7 @@
 #include <renderer/camera.h>
 #include <renderer/render_scene.h>
 #include <renderer/renderer_frontend.h>
+#include <scripting/yscript_aot.h>
 #include <systems/camera_system.h>
 #include <systems/resource_system.h>
 #include <systems/ui_host_system.h>
@@ -42,6 +43,7 @@ typedef struct TEMPLATE_STATE {
     b8 has_library;
     DYNAMIC_LIBRARY dyn_lib;
     GAME_LIB game_lib;
+    YSCRIPT_AOT_LIBRARY aot_lib;
     GAME_RUN run;
     b8 has_told_camera;
     f32 aspect;
@@ -163,6 +165,7 @@ static b8 init(APPLICATION* application) {
     if (!g_tpl.render_scene) return false;
     camera_position_set(g_tpl.camera, (Vector3){{{0.0f, 2.0f, 8.0f}}});
     template_library_load();
+    (void)yscript_aot_library_load(g_tpl.exe_dir, &g_tpl.aot_lib);
     const GAME_RUN_CONFIG cfg = {
         .scene_path = scene,
         .library = g_tpl.has_library ? &g_tpl.game_lib : 0,
@@ -176,6 +179,7 @@ static b8 init(APPLICATION* application) {
         },
     };
     if (!game_run_start(&g_tpl.run, &cfg)) {
+        yscript_aot_library_unload(&g_tpl.aot_lib);
         template_library_unload();
         return false;
     }
@@ -224,6 +228,7 @@ static void on_resize(APPLICATION* application, u32 width, u32 height) {
 static void shutdown(APPLICATION* application) {
     (void)application;
     game_run_stop(&g_tpl.run);
+    yscript_aot_library_unload(&g_tpl.aot_lib);
     template_library_unload();
     if (g_tpl.render_scene) render_scene_destroy(g_tpl.render_scene);
     g_tpl.render_scene = 0;

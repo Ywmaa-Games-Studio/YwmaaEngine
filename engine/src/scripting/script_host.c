@@ -12,6 +12,7 @@
 #include "scripting/script_wasm.h"
 #include "scripting/script_yscript.h"
 #include "scripting/yhost_api.h"
+#include "scripting/yscript_aot.h"
 #include "systems/resource_system.h"
 
 #include <stdio.h>
@@ -35,6 +36,7 @@ typedef struct SCRIPT_ENTRY {
 struct SCRIPT_HOST {
     SCRIPT_HOST_CONFIG config;
     YSCRIPT_RUNTIME* runtime;
+    YSCRIPT_BACKEND_ID aot_backend;
     YSCRIPT_BACKEND_ID yscript_backend;
     YSCRIPT_BACKEND_ID wasm_backend;
     YSCRIPT_WORLD_HANDLE world;
@@ -84,6 +86,8 @@ SCRIPT_HOST* script_host_create(const SCRIPT_HOST_CONFIG* config) {
         yfree(host);
         return 0;
     }
+    // Always register zero-interpreter AOT backend first so stripped builds execute AOT scripts natively.
+    (void)yscript_aot_backend_register(host->runtime, 0, &host->aot_backend);
     // A backend that isn't built in says so, and is left out.
     if (script_yscript_is_available()) (void)script_yscript_backend_register(host->runtime, 0, &host->yscript_backend);
     if (script_wasm_is_available()) (void)script_wasm_backend_register(host->runtime, 0, &host->wasm_backend);
@@ -146,8 +150,36 @@ static SCRIPT_ENTRY* entry_add(SCRIPT_HOST* host, ASSET_ID id) {
 
 // Reads the file and loads it, or loads it again. The module that was there stays if this fails.
 static b8 entry_load(SCRIPT_HOST* host, SCRIPT_ENTRY* entry, yname backend_override) {
+    const b8 is_wasm = entry->path[0] && path_ends_with(entry->path, ".wasm");
+    const b8 force_vm = (backend_override != YNAME_NONE && strcmp(yname_string(backend_override), YSCRIPT_BACKEND_YSCRIPT_NAME) == 0);
+    // Prefer AOT-compiled YScript modules when registered (works even if source was stripped and -Dscript-yscript=false).
+    if (!is_wasm && !force_vm && host->aot_backend != YSCRIPT_BACKEND_ID_INVALID) {
+        const YSCRIPT_AOT_MODULE* aot = yscript_aot_registry_find_by_id(entry->id);
+        if (!aot && entry->path[0]) aot = yscript_aot_registry_find_by_path(entry->path);
+        if (aot) {
+            if (yscript_module_handle_is_valid(entry->module) && entry->backend == host->aot_backend) {
+                entry->error[0] = 0;
+                entry->is_broken = false;
+                return true;
+            }
+            YSCRIPT_MODULE_HANDLE fresh = YSCRIPT_MODULE_HANDLE_INVALID;
+            E_YSCRIPT_STATUS st = yscript_aot_module_load(host->runtime, host->aot_backend, aot, &fresh);
+            if (st == YSCRIPT_OK) {
+                if (yscript_module_handle_is_valid(entry->module)) (void)yscript_module_unload(host->runtime, entry->module);
+                entry->module = fresh;
+                entry->backend = host->aot_backend;
+                entry->error[0] = 0;
+                entry->is_broken = false;
+                ++host->generation;
+                return true;
+            }
+            snprintf(entry->error, sizeof(entry->error), "AOT load failed (%s).", yscript_status_name(st));
+            PRINT_ERROR("AOT script '%s' failed to load: %s.", entry->path[0] ? entry->path : (aot->name ? aot->name : "<aot>"), yscript_status_name(st));
+            entry->is_broken = true;
+            return false;
+        }
+    }
     entry->loaded = entry->seen = file_look_get(entry->path);
-    const b8 is_wasm = path_ends_with(entry->path, ".wasm");
     YSCRIPT_BACKEND_ID backend = is_wasm ? host->wasm_backend : host->yscript_backend;
     if (backend_override != YNAME_NONE) {
         const char* bname = yname_string(backend_override);
@@ -212,6 +244,14 @@ static SCRIPT_ENTRY* entry_get(SCRIPT_HOST* host, ASSET_ID script, yname backend
     if (entry) return entry;
     char path[VFS_PATH_MAX];
     if (!host->config.resolve(host->config.resolve_user, script, path, sizeof(path))) {
+        const YSCRIPT_AOT_MODULE* aot = yscript_aot_registry_find_by_id(script);
+        if (aot) {
+            entry = entry_add(host, script);
+            if (!entry) return 0;
+            if (aot->path && aot->path[0]) snprintf(entry->path, sizeof(entry->path), "%s", aot->path);
+            entry_load(host, entry, backend_override);
+            return entry;
+        }
         char text[UUID_TEXT_SIZE];
         asset_id_to_string(script, text);
         PRINT_ERROR("A script that an entity names is not among the assets: %s.", text);
@@ -298,7 +338,7 @@ u32 script_host_reload_changed(SCRIPT_HOST* host) {
     u32 count = 0;
     for (u32 i = 0; i < host->entry_count; ++i) {
         SCRIPT_ENTRY* entry = &host->entries[i];
-        if (!entry->path[0]) continue;
+        if (!entry->path[0] || entry->backend == host->aot_backend) continue;
         const FILE_LOOK now = file_look_get(entry->path);
         if (file_look_is_same(now, entry->loaded)) {
             entry->seen = now;

@@ -1,0 +1,20 @@
+var boost: float = 2.5;
+var ticks: int = 0;
+var total_dist: float = 0.0;
+
+func on_create() {
+    ticks = 1;
+}
+
+func on_update(dt: float) {
+    if (ticks < 100) {
+        var move: float = boost * dt;
+        translate(Vector3(0.0, move, 0.0));
+        total_dist += move;
+        ticks += 1;
+    }
+    if (Input.action_down("fire")) {
+        Audio.play();
+        Events.emit(Name("fired"), ticks);
+    }
+}

@@ -30,6 +30,8 @@ typedef struct ASSET_PAK_CONFIG {
     b8 include_engine_baseline;
     /** @brief Pack every registered asset in res:// instead of only those reachable from root scenes. */
     b8 pack_all_assets;
+    /** @brief Omit raw `.yscript` / `.yscript.graph` sources when scripts are AOT-compiled natively. */
+    b8 exclude_yscript_sources;
 } ASSET_PAK_CONFIG;
 
 typedef struct ASSET_PAK_RESULT {

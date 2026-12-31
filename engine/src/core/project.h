@@ -55,8 +55,10 @@ typedef enum E_EXPORT_TARGET {
 
 typedef enum E_EXPORT_AOT_MODE {
     EXPORT_AOT_AUTO = 0,
-    EXPORT_AOT_ON,
-    EXPORT_AOT_OFF
+    EXPORT_AOT_C = 1,
+    EXPORT_AOT_ZIG = 2,
+    EXPORT_AOT_OFF = 3,
+    EXPORT_AOT_ON = EXPORT_AOT_C,  // Legacy alias for "c".
 } E_EXPORT_AOT_MODE;
 
 typedef struct PROJECT_EXPORT_PRESET {
@@ -107,6 +109,9 @@ typedef struct PROJECT {
     u32 initial_size_mib;
     /** @brief The library with the game's code, without prefix and extension. Empty: there is none. */
     char game_lib[64];
+    /** @brief [scripting] settings for YScript AOT transpilation on export. */
+    E_EXPORT_AOT_MODE scripting_aot_on_export;
+    b8 scripting_strip_interpreter_when_aot;
     /** @brief For the bodies of the game's scenes (scene/scene_physics.h). In m/s². */
     b8 has_gravity;
     Vector3 gravity;
@@ -144,6 +149,8 @@ YAPI b8 export_target_from_name(const char* name, E_EXPORT_TARGET* out_target);
 YAPI E_ASSET_TARGET export_target_asset_target(E_EXPORT_TARGET target);
 YAPI void project_export_preset_defaults(PROJECT_EXPORT_PRESET* out_preset);
 YAPI void project_export_default_package_name(const PROJECT* project, char out_pkg[128]);
+/** @brief Returns the effective AOT mode for `preset` (falling back to project->scripting_aot_on_export when auto). */
+YAPI E_EXPORT_AOT_MODE project_effective_aot_mode(const PROJECT* project, const PROJECT_EXPORT_PRESET* preset);
 
 /**
  * @brief Makes a project with an empty scene. Files that are in the folder already stay as they are.

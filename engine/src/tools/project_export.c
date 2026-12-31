@@ -9,6 +9,7 @@
 #include "io/vfs.h"
 #include "io/vfs_pak.h"
 #include "platform/platform_process.h"
+#include "scripting/yscript_transpile.h"
 #include "tools/apk_sign.h"
 
 #include <ctype.h>
@@ -119,32 +120,69 @@ static const char* template_artifact_name(E_EXPORT_TARGET target) {
     }
 }
 
-static b8 probe_template_dir(const char* dir, E_EXPORT_TARGET target, b8 cooked_only, char out_path[VFS_PATH_MAX]) {
+static b8 probe_template_dir_ex(const char* dir, E_EXPORT_TARGET target, b8 cooked_only, b8 no_yscript, char out_path[VFS_PATH_MAX]) {
     if (!dir || !dir[0]) return false;
     const char* tname = export_target_name(target);
     const char* art = template_artifact_name(target);
+    const char* suf = no_yscript ? "-no-yscript" : "";
     char cand[VFS_PATH_MAX];
 
     if (!cooked_only) {
-        if (snprintf(cand, sizeof(cand), "%s/%s-importers/%s", dir, tname, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
+        if (snprintf(cand, sizeof(cand), "%s/%s-importers%s/%s", dir, tname, suf, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
             memcpy(out_path, cand, sizeof(cand));
             return true;
         }
     }
-    if (snprintf(cand, sizeof(cand), "%s/%s/%s", dir, tname, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
+    if (snprintf(cand, sizeof(cand), "%s/%s%s/%s", dir, tname, suf, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
         memcpy(out_path, cand, sizeof(cand));
         return true;
     }
-    if (snprintf(cand, sizeof(cand), "%s/%s", dir, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
-        memcpy(out_path, cand, sizeof(cand));
-        return true;
+    if (!no_yscript) {
+        if (snprintf(cand, sizeof(cand), "%s/%s", dir, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
+            memcpy(out_path, cand, sizeof(cand));
+            return true;
+        }
     }
     if (cooked_only) {
-        if (snprintf(cand, sizeof(cand), "%s/%s-importers/%s", dir, tname, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
+        if (snprintf(cand, sizeof(cand), "%s/%s-importers%s/%s", dir, tname, suf, art) < (i32)sizeof(cand) && filesystem_exists(cand)) {
             memcpy(out_path, cand, sizeof(cand));
             return true;
         }
     }
+    return false;
+}
+
+static b8 probe_template_dir(const char* dir, E_EXPORT_TARGET target, b8 cooked_only, char out_path[VFS_PATH_MAX]) {
+    return probe_template_dir_ex(dir, target, cooked_only, false, out_path);
+}
+
+static b8 export_template_find_no_yscript(
+    E_EXPORT_TARGET target,
+    b8 cooked_only,
+    const char* templates_override,
+    const char* program_path,
+    char out_path[VFS_PATH_MAX]) {
+    if (!out_path) return false;
+    out_path[0] = 0;
+    if (templates_override && templates_override[0]) {
+        return probe_template_dir_ex(templates_override, target, cooked_only, true, out_path);
+    }
+    const char* env_dir = getenv("YWMAA_TEMPLATES_DIR");
+    if (probe_template_dir_ex(env_dir, target, cooked_only, true, out_path)) return true;
+    char dir[VFS_PATH_MAX], exe_dir[VFS_PATH_MAX], root[VFS_PATH_MAX];
+    if (program_path && path_dirname(program_path, exe_dir)) {
+        if (snprintf(dir, sizeof(dir), "%s/templates", exe_dir) < (i32)sizeof(dir) &&
+            probe_template_dir_ex(dir, target, cooked_only, true, out_path)) return true;
+        if (snprintf(dir, sizeof(dir), "%s/../templates", exe_dir) < (i32)sizeof(dir) &&
+            probe_template_dir_ex(dir, target, cooked_only, true, out_path)) return true;
+    }
+    if ((program_path && find_engine_root(program_path, root)) || find_engine_root(".", root)) {
+        if (snprintf(dir, sizeof(dir), "%s/zig-out/templates", root) < (i32)sizeof(dir) &&
+            probe_template_dir_ex(dir, target, cooked_only, true, out_path)) return true;
+    }
+    if (probe_template_dir_ex("zig-out/templates", target, cooked_only, true, out_path)) return true;
+    if (vfs_resolve("user://templates", false, dir, sizeof(dir)) &&
+        probe_template_dir_ex(dir, target, cooked_only, true, out_path)) return true;
     return false;
 }
 
@@ -217,11 +255,25 @@ b8 export_engine_assets_find(const char* program_path, char out_folder[VFS_PATH_
     return false;
 }
 
-b8 export_zig_find(const PROJECT* project, const char* zig_override, char out_zig[VFS_PATH_MAX]) {
+b8 export_zig_find_ex(
+    const PROJECT* project,
+    const char* zig_override,
+    const char* program_path,
+    const char* engine_root_override,
+    char out_zig[VFS_PATH_MAX]) {
     if (!out_zig) return false;
     out_zig[0] = 0;
 
     if (zig_override && zig_override[0] && platform_process_find(zig_override, out_zig)) return true;
+
+    const char* env_zig = getenv("YWMAA_ZIG");
+    if (env_zig && env_zig[0] && platform_process_find(env_zig, out_zig)) return true;
+
+#ifdef _WIN32
+    const char* zig_exe = "zig.exe";
+#else
+    const char* zig_exe = "zig";
+#endif
 
     if (project) {
         char local_cfg[VFS_PATH_MAX];
@@ -230,20 +282,38 @@ b8 export_zig_find(const PROJECT* project, const char* zig_override, char out_zi
             if (text) {
                 YTEXT_SECTION* sec = ytext_section(text, "editor");
                 const char* zig_cfg = ytext_get_string(sec ? &sec->values : 0, "zig", "");
+                if (!zig_cfg[0]) {
+                    YTEXT_SECTION* tsec = ytext_section(text, "toolchain");
+                    zig_cfg = ytext_get_string(tsec ? &tsec->values : 0, "zig", "");
+                }
                 const b8 ok = zig_cfg[0] && platform_process_find(zig_cfg, out_zig);
                 ytext_destroy(text);
                 if (ok) return true;
             }
         }
         char own[VFS_PATH_MAX];
-#ifdef _WIN32
-        const char* rel = ".ywmaa/toolchain/zig.exe";
-#else
-        const char* rel = ".ywmaa/toolchain/zig";
-#endif
+        char rel[64];
+        snprintf(rel, sizeof(rel), ".ywmaa/toolchain/%s", zig_exe);
         if (project_path(project, rel, own) && platform_process_find(own, out_zig)) return true;
     }
+
+    char exe_dir[VFS_PATH_MAX], cand[VFS_PATH_MAX];
+    if (program_path && path_dirname(program_path, exe_dir)) {
+        if (snprintf(cand, sizeof(cand), "%s/toolchain/%s", exe_dir, zig_exe) < (i32)sizeof(cand) && platform_process_find(cand, out_zig)) return true;
+        if (snprintf(cand, sizeof(cand), "%s/../toolchain/%s", exe_dir, zig_exe) < (i32)sizeof(cand) && platform_process_find(cand, out_zig)) return true;
+    }
+
+    char root[VFS_PATH_MAX];
+    if (export_engine_source_find(project, engine_root_override, program_path, root)) {
+        if (snprintf(cand, sizeof(cand), "%s/.ywmaa/toolchain/%s", root, zig_exe) < (i32)sizeof(cand) && platform_process_find(cand, out_zig)) return true;
+        if (snprintf(cand, sizeof(cand), "%s/toolchain/%s", root, zig_exe) < (i32)sizeof(cand) && platform_process_find(cand, out_zig)) return true;
+    }
+
     return platform_process_find("zig", out_zig);
+}
+
+b8 export_zig_find(const PROJECT* project, const char* zig_override, char out_zig[VFS_PATH_MAX]) {
+    return export_zig_find_ex(project, zig_override, 0, 0, out_zig);
 }
 
 b8 export_analyze_project(
@@ -640,6 +710,298 @@ static void remove_tree_cb(const char* name, b8 is_folder, void* user) {
     filesystem_remove(path);
 }
 
+typedef struct AOT_SCRIPT_ITEM {
+    char os_path[VFS_PATH_MAX];
+    char res_path[VFS_PATH_MAX];
+    char symbol[64];
+    ASSET_ID asset_id;
+} AOT_SCRIPT_ITEM;
+
+typedef struct AOT_COLLECT_CTX {
+    const char* cur_dir;
+    const char* cur_res;
+    AOT_SCRIPT_ITEM* items;
+} AOT_COLLECT_CTX;
+
+static void aot_collect_recursive(AOT_COLLECT_CTX* ctx, const char* dir, const char* res_prefix);
+
+static ASSET_ID aot_read_sidecar_id(const char* os_path, const char* res_path) {
+    char imp_path[VFS_PATH_MAX];
+    if (snprintf(imp_path, sizeof(imp_path), "%s.import", os_path) < (i32)sizeof(imp_path) && filesystem_exists(imp_path)) {
+        YTEXT* txt = ytext_load(imp_path, false);
+        if (txt) {
+            ASSET_ID id = ytext_get_id(ytext_root(txt), "id");
+            ytext_destroy(txt);
+            if (asset_id_is_valid(id)) return id;
+        }
+    }
+    return asset_id_from_text(ASSET_ID_NONE, res_path);
+}
+
+static void aot_collect_cb(const char* name, b8 is_folder, void* user) {
+    AOT_COLLECT_CTX* ctx = user;
+    char full[VFS_PATH_MAX], res[VFS_PATH_MAX];
+    if (snprintf(full, sizeof(full), "%s/%s", ctx->cur_dir, name) >= (i32)sizeof(full)) return;
+    if (ctx->cur_res[0]) {
+        if (snprintf(res, sizeof(res), "%s/%s", ctx->cur_res, name) >= (i32)sizeof(res)) return;
+    } else {
+        if (snprintf(res, sizeof(res), "res://%s", name) >= (i32)sizeof(res)) return;
+    }
+    if (is_folder) {
+        aot_collect_recursive(ctx, full, res);
+    } else if (ends_with_ci(name, ".yscript")) {
+        AOT_SCRIPT_ITEM item = {0};
+        snprintf(item.os_path, sizeof(item.os_path), "%s", full);
+        snprintf(item.res_path, sizeof(item.res_path), "%s", res);
+        yscript_transpile_make_symbol(res, item.symbol);
+        item.asset_id = aot_read_sidecar_id(full, res);
+        darray_push(ctx->items, item);
+    }
+}
+
+static void aot_collect_recursive(AOT_COLLECT_CTX* ctx, const char* dir, const char* res_prefix) {
+    const char* old_dir = ctx->cur_dir;
+    const char* old_res = ctx->cur_res;
+    ctx->cur_dir = dir;
+    ctx->cur_res = res_prefix;
+    filesystem_list(dir, aot_collect_cb, ctx);
+    ctx->cur_dir = old_dir;
+    ctx->cur_res = old_res;
+}
+
+static const char* aot_target_triple(E_EXPORT_TARGET target) {
+    switch (target) {
+        case EXPORT_TARGET_LINUX:
+#if !defined(__linux__) || defined(__ANDROID__)
+            return "x86_64-linux-gnu";
+#else
+            return 0;
+#endif
+        case EXPORT_TARGET_WINDOWS:
+#ifndef _WIN32
+            return "x86_64-windows";
+#else
+            return 0;
+#endif
+        case EXPORT_TARGET_ANDROID:
+        case EXPORT_TARGET_QUEST:
+            return "aarch64-linux-android";
+        default:
+            return 0;
+    }
+}
+
+static b8 aot_compile_yscripts(
+    const PROJECT* project,
+    const PROJECT_EXPORT_PRESET* preset,
+    const EXPORT_RUN_CONFIG* config,
+    E_EXPORT_TARGET target,
+    const char* assets_dir,
+    char out_lib_path[VFS_PATH_MAX],
+    u32* out_script_count,
+    char warning_buf[384]) {
+    out_lib_path[0] = 0;
+    *out_script_count = 0;
+    if (!filesystem_exists(assets_dir)) return false;
+
+    AOT_COLLECT_CTX cctx = {.items = darray_create(AOT_SCRIPT_ITEM)};
+    aot_collect_recursive(&cctx, assets_dir, "");
+    const u32 count = (u32)darray_length(cctx.items);
+    if (count == 0) {
+        darray_destroy(cctx.items);
+        return false;
+    }
+
+    const E_EXPORT_AOT_MODE mode = project_effective_aot_mode(project, preset);
+    if (config->no_zig || mode == EXPORT_AOT_OFF) {
+        PRINT_INFO("[export] YScript AOT disabled (%u .yscript file(s)); keeping scripts interpreted.", count);
+        darray_destroy(cctx.items);
+        return false;
+    }
+    if (!yscript_transpiler_is_available()) {
+        PRINT_INFO("[export] YScript transpiler not built in; keeping %u .yscript file(s) interpreted.", count);
+        darray_destroy(cctx.items);
+        return false;
+    }
+    if (target == EXPORT_TARGET_WEB) {
+        PRINT_INFO("[export] Web Tier 1 export keeps %u .yscript file(s) interpreted.", count);
+        darray_destroy(cctx.items);
+        return false;
+    }
+
+    char zig_path[VFS_PATH_MAX] = {0};
+    if (!export_zig_find_ex(project, config->zig_override, config->program_path, config->engine_root_override, zig_path)) {
+        PRINT_INFO("[export] zig compiler not found; falling back to interpreted YScript (%u script(s)).", count);
+        if ((mode == EXPORT_AOT_C || mode == EXPORT_AOT_ZIG) && warning_buf && !warning_buf[0]) {
+            set_msg(warning_buf, 384, "zig not found; %u .yscript script(s) kept interpreted.", count);
+        }
+        darray_destroy(cctx.items);
+        return false;
+    }
+
+    char engine_root[VFS_PATH_MAX] = {0};
+    if (!export_engine_source_find(project, config->engine_root_override, config->program_path, engine_root) &&
+        !engine_root_find(project, config->program_path, engine_root)) {
+        PRINT_WARNING("[export] Engine headers/SDK not found; falling back to interpreted YScript (%u script(s)).", count);
+        darray_destroy(cctx.items);
+        return false;
+    }
+
+    const E_YSCRIPT_TRANSPILE_LANG lang = (mode == EXPORT_AOT_ZIG) ? YSCRIPT_TRANSPILE_ZIG : YSCRIPT_TRANSPILE_C99;
+    const char* ext = (lang == YSCRIPT_TRANSPILE_ZIG) ? ".zig" : ".c";
+    char stage_rel[VFS_PATH_MAX], stage_dir[VFS_PATH_MAX];
+    snprintf(stage_rel, sizeof(stage_rel), ".ywmaa/export/%s/aot_scripts", export_target_name(target));
+    project_path(project, stage_rel, stage_dir);
+    if (filesystem_exists(stage_dir)) filesystem_list(stage_dir, remove_tree_cb, stage_dir);
+    filesystem_create_parent_folders(stage_dir);
+    filesystem_folder_create(stage_dir);
+
+    ALLOCATOR alloc = allocator_heap(MEMORY_TAG_GAME);
+    YSCRIPT_AOT_BUNDLE_ENTRY* entries = yallocate((u64)count * sizeof(YSCRIPT_AOT_BUNDLE_ENTRY), MEMORY_TAG_GAME);
+    const char** zig_imports = yallocate((u64)count * sizeof(const char*), MEMORY_TAG_GAME);
+    char(*zig_import_bufs)[128] = yallocate((u64)count * sizeof(*zig_import_bufs), MEMORY_TAG_GAME);
+    char(*gen_files)[VFS_PATH_MAX] = yallocate((u64)count * sizeof(*gen_files), MEMORY_TAG_GAME);
+    b8 ok = (entries && zig_imports && zig_import_bufs && gen_files);
+
+    // Ensure unique symbol prefixes within bundle.
+    for (u32 i = 0; ok && i < count; ++i) {
+        for (u32 j = 0; j < i; ++j) {
+            if (strcmp(cctx.items[i].symbol, cctx.items[j].symbol) == 0) {
+                char base[48];
+                snprintf(base, sizeof(base), "%.47s", cctx.items[i].symbol);
+                snprintf(cctx.items[i].symbol, sizeof(cctx.items[i].symbol), "%s_%u", base, i);
+            }
+        }
+    }
+
+    for (u32 i = 0; ok && i < count; ++i) {
+        u64 src_len = 0;
+        char* src = filesystem_read_file(cctx.items[i].os_path, &src_len);
+        if (!src) {
+            PRINT_WARNING("[export] AOT failed to read '%s'; keeping scripts interpreted.", cctx.items[i].os_path);
+            ok = false;
+            break;
+        }
+        const YSCRIPT_TRANSPILE_OPTIONS topts = {
+            .lang = lang,
+            .source_path = cctx.items[i].res_path,
+            .symbol_prefix = cctx.items[i].symbol,
+            .asset_id = cctx.items[i].asset_id,
+            .emit_line_directives = true,
+            .optimize_ir = true,
+        };
+        u64 gen_len = 0;
+        char terr[256] = {0};
+        char* gen = yscript_transpile_source(src, src_len, &topts, &alloc, &gen_len, terr, sizeof(terr));
+        yfree(src);
+        if (!gen) {
+            PRINT_WARNING("[export] AOT transpile failed for '%s': %s. Keeping scripts interpreted.", cctx.items[i].res_path, terr);
+            ok = false;
+            break;
+        }
+        snprintf(gen_files[i], VFS_PATH_MAX, "%s/%s%s", stage_dir, cctx.items[i].symbol, ext);
+        ok = filesystem_write_file(gen_files[i], gen, gen_len);
+        allocator_free(&alloc, gen, gen_len + 1U);
+        entries[i] = (YSCRIPT_AOT_BUNDLE_ENTRY){
+            .asset_id = cctx.items[i].asset_id,
+            .source_path = cctx.items[i].res_path,
+            .symbol_prefix = cctx.items[i].symbol,
+        };
+        snprintf(zig_import_bufs[i], sizeof(zig_import_bufs[i]), "%s.zig", cctx.items[i].symbol);
+        zig_imports[i] = zig_import_bufs[i];
+    }
+
+    char bundle_path[VFS_PATH_MAX];
+    snprintf(bundle_path, sizeof(bundle_path), "%s/yscript_aot_bundle%s", stage_dir, ext);
+    if (ok) {
+        u64 blen = 0;
+        char berr[256] = {0};
+        char* bundle_src = yscript_aot_emit_bundle(lang, entries, lang == YSCRIPT_TRANSPILE_ZIG ? zig_imports : 0, count, &alloc, &blen, berr, sizeof(berr));
+        if (!bundle_src) {
+            PRINT_WARNING("[export] AOT bundle generation failed: %s", berr);
+            ok = false;
+        } else {
+            ok = filesystem_write_file(bundle_path, bundle_src, blen);
+            allocator_free(&alloc, bundle_src, blen + 1U);
+        }
+    }
+
+    if (ok) {
+        const char* lib_name = (target == EXPORT_TARGET_WINDOWS) ? "ywmaa_aot_scripts.dll" : "libywmaa_aot_scripts.so";
+        snprintf(out_lib_path, VFS_PATH_MAX, "%s/%s", stage_dir, lib_name);
+        const char* triple = aot_target_triple(target);
+
+        if (lang == YSCRIPT_TRANSPILE_C99) {
+            char inc_arg[VFS_PATH_MAX + 4];
+            snprintf(inc_arg, sizeof(inc_arg), "-I%s/engine/src", engine_root);
+            const char** argv = yallocate(((u64)count + 16U) * sizeof(const char*), MEMORY_TAG_GAME);
+            u32 ac = 0;
+            argv[ac++] = zig_path;
+            argv[ac++] = "cc";
+            argv[ac++] = "-shared";
+            if (target != EXPORT_TARGET_WINDOWS) argv[ac++] = "-fPIC";
+            argv[ac++] = "-std=c11";
+            argv[ac++] = "-O2";
+            argv[ac++] = "-DYEXPORT";
+            if (triple) {
+                argv[ac++] = "-target";
+                argv[ac++] = triple;
+            }
+            argv[ac++] = inc_arg;
+            for (u32 i = 0; i < count; ++i) argv[ac++] = gen_files[i];
+            argv[ac++] = bundle_path;
+            argv[ac++] = "-o";
+            argv[ac++] = out_lib_path;
+            argv[ac] = 0;
+            PRINT_INFO("[export] AOT compiling %u YScript module(s) as C99 -> '%s'", count, out_lib_path);
+            ok = run_sync(argv, ".");
+            yfree(argv);
+        } else {
+            char root_mod[VFS_PATH_MAX + 16], rt_mod[VFS_PATH_MAX + 48], emit_arg[VFS_PATH_MAX + 16];
+            snprintf(root_mod, sizeof(root_mod), "-Mroot=%s", bundle_path);
+            snprintf(rt_mod, sizeof(rt_mod), "-Myscript_aot_rt=%s/sdk/zig/yscript_aot_rt.zig", engine_root);
+            snprintf(emit_arg, sizeof(emit_arg), "-femit-bin=%s", out_lib_path);
+            const char* argv[16];
+            u32 ac = 0;
+            argv[ac++] = zig_path;
+            argv[ac++] = "build-lib";
+            argv[ac++] = "-dynamic";
+            argv[ac++] = "-O";
+            argv[ac++] = "ReleaseFast";
+            argv[ac++] = "-lc";
+            if (triple) {
+                argv[ac++] = "-target";
+                argv[ac++] = triple;
+            }
+            argv[ac++] = "--dep";
+            argv[ac++] = "yscript_aot_rt";
+            argv[ac++] = root_mod;
+            argv[ac++] = rt_mod;
+            argv[ac++] = emit_arg;
+            argv[ac] = 0;
+            PRINT_INFO("[export] AOT compiling %u YScript module(s) as Zig -> '%s'", count, out_lib_path);
+            ok = run_sync(argv, ".");
+        }
+
+        if (!ok) {
+            out_lib_path[0] = 0;
+            PRINT_WARNING("[export] AOT compilation failed; falling back to interpreted YScript (%u script(s)).", count);
+            if (warning_buf && !warning_buf[0]) {
+                set_msg(warning_buf, 384, "AOT compile failed; %u .yscript script(s) kept interpreted.", count);
+            }
+        } else {
+            *out_script_count = count;
+        }
+    }
+
+    if (entries) yfree(entries);
+    if (zig_imports) yfree(zig_imports);
+    if (zig_import_bufs) yfree(zig_import_bufs);
+    if (gen_files) yfree(gen_files);
+    darray_destroy(cctx.items);
+    return ok;
+}
+
 b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_result) {
     if (!config || !out_result) return false;
     memset(out_result, 0, sizeof(*out_result));
@@ -715,11 +1077,30 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
         out_result->used_zig = true;
     }
 
-    // Stage 1: Cook & pack game.ypak.
-    progress_report(config, 0.1f, "Cooking & packing game.ypak...");
+    // Stage 0.5: Optional YScript AOT transpilation & compilation (before packing so raw .yscript can be stripped).
     char assets_dir[VFS_PATH_MAX], cooked_dir[VFS_PATH_MAX], engine_assets[VFS_PATH_MAX], pak_rel[VFS_PATH_MAX];
     project_path(&project, "assets", assets_dir);
     project_path(&project, ".ywmaa/cache/assets", cooked_dir);
+    char aot_lib_path[VFS_PATH_MAX] = {0};
+    if (!config->pack_only) {
+        if (aot_compile_yscripts(&project, &preset, config, target, assets_dir, aot_lib_path, &out_result->aot_script_count, out_result->warning)) {
+            out_result->aot_scripts_compiled = true;
+            out_result->used_zig = true;
+            if (project.scripting_strip_interpreter_when_aot) {
+                char stripped_tpl[VFS_PATH_MAX] = {0};
+                if (export_template_find_no_yscript(target, preset.cooked_only, config->templates_dir, config->program_path, stripped_tpl)) {
+                    memcpy(out_result->template_path, stripped_tpl, sizeof(stripped_tpl));
+                    out_result->interpreter_stripped = true;
+                    PRINT_INFO("[export] Using interpreter-stripped export template: %s", stripped_tpl);
+                } else {
+                    PRINT_INFO("[export] AOT scripts compiled; no -no-yscript template found, keeping template as-is (raw .yscript stripped from game.ypak).");
+                }
+            }
+        }
+    }
+
+    // Stage 1: Cook & pack game.ypak.
+    progress_report(config, 0.1f, "Cooking & packing game.ypak...");
     if (config->pack_only && preset.output_path[0]) {
         snprintf(out_result->pak_path, sizeof(out_result->pak_path), "%s", out_result->output_path);
     } else {
@@ -750,6 +1131,7 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
         .compress = preset.compress_pak,
         .include_engine_baseline = true,
         .pack_all_assets = config->pack_all_assets,
+        .exclude_yscript_sources = out_result->aot_scripts_compiled && project.scripting_strip_interpreter_when_aot,
     };
     if (!asset_pak_write(&pak_cfg, &out_result->pak_result)) {
         set_msg(out_result->error, sizeof(out_result->error), "Failed to cook and pack game.ypak.");
@@ -825,6 +1207,11 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
             snprintf(dst_lib, sizeof(dst_lib), "%s/lib%s.so", lib_out, project.game_lib);
             out_result->game_lib_packaged = copy_file_exact(game_lib_path, dst_lib, true);
         }
+        if (aot_lib_path[0]) {
+            char dst_aot[VFS_PATH_MAX];
+            snprintf(dst_aot, sizeof(dst_aot), "%s/libywmaa_aot_scripts.so", lib_out);
+            (void)copy_file_exact(aot_lib_path, dst_aot, true);
+        }
         char extra_plugins[VFS_PATH_MAX];
         if (project_path(&project, "bin/x86_64-linux", extra_plugins)) copy_dir_libs(extra_plugins, lib_out, ".so", 0);
     } else if (target == EXPORT_TARGET_WINDOWS) {
@@ -842,6 +1229,11 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
             char dst_lib[VFS_PATH_MAX];
             snprintf(dst_lib, sizeof(dst_lib), "%s/%s.dll", out_result->output_path, project.game_lib);
             out_result->game_lib_packaged = copy_file_exact(game_lib_path, dst_lib, false);
+        }
+        if (aot_lib_path[0]) {
+            char dst_aot[VFS_PATH_MAX];
+            snprintf(dst_aot, sizeof(dst_aot), "%s/ywmaa_aot_scripts.dll", out_result->output_path);
+            (void)copy_file_exact(aot_lib_path, dst_aot, false);
         }
         char extra_plugins[VFS_PATH_MAX];
         if (project_path(&project, "bin/x86_64-windows", extra_plugins)) copy_dir_libs(extra_plugins, out_result->output_path, ".dll", 0);
@@ -916,13 +1308,16 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
         char id_str[64];
         asset_id_to_string(project.id, id_str);
 
-        APK_EXTRA_LIB extra_lib = {0};
+        APK_EXTRA_LIB extra_libs[2];
         char extra_name[128] = {0};
         u32 extra_count = 0;
         if (game_lib_path[0]) {
             snprintf(extra_name, sizeof(extra_name), "lib%s.so", project.game_lib);
-            extra_lib = (APK_EXTRA_LIB){.source_path = game_lib_path, .entry_name = extra_name};
-            extra_count = 1;
+            extra_libs[extra_count++] = (APK_EXTRA_LIB){.source_path = game_lib_path, .entry_name = extra_name};
+        }
+        const b8 has_game_lib = (extra_count > 0);
+        if (aot_lib_path[0]) {
+            extra_libs[extra_count++] = (APK_EXTRA_LIB){.source_path = aot_lib_path, .entry_name = "libywmaa_aot_scripts.so"};
         }
 
         const APK_SIGN_CONFIG sign_cfg = {
@@ -935,7 +1330,7 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
             .pak_path = out_result->pak_path,
             .strip_template_assets = true,
             .extra_lib_abi = "arm64-v8a",
-            .extra_libs = extra_count ? &extra_lib : 0,
+            .extra_libs = extra_count ? extra_libs : 0,
             .extra_lib_count = extra_count,
         };
         char err[256] = {0};
@@ -948,7 +1343,7 @@ b8 export_project_run(const EXPORT_RUN_CONFIG* config, EXPORT_RUN_RESULT* out_re
             set_msg(out_result->error, sizeof(out_result->error), "APK self-verification failed: %s", vr.message);
             return false;
         }
-        out_result->game_lib_packaged = (extra_count > 0);
+        out_result->game_lib_packaged = has_game_lib;
     }
 
     progress_report(config, 1.0f, "Export complete.");

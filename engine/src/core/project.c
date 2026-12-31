@@ -14,7 +14,21 @@
 #define NEW_SCENE_PATH "scenes/main.y_scene"
 
 static const char* const s_export_target_names[EXPORT_TARGET_COUNT] = {"linux", "windows", "web", "android", "quest"};
-static const char* const s_aot_mode_names[3] = {"auto", "on", "off"};
+static const char* const s_aot_mode_names[4] = {"auto", "c", "zig", "off"};
+
+static E_EXPORT_AOT_MODE aot_mode_from_string(const char* s) {
+    if (!s || !s[0]) return EXPORT_AOT_AUTO;
+    if (strcmp(s, "c") == 0 || strcmp(s, "c99") == 0 || strcmp(s, "on") == 0) return EXPORT_AOT_C;
+    if (strcmp(s, "zig") == 0) return EXPORT_AOT_ZIG;
+    if (strcmp(s, "off") == 0) return EXPORT_AOT_OFF;
+    return EXPORT_AOT_AUTO;
+}
+
+E_EXPORT_AOT_MODE project_effective_aot_mode(const PROJECT* project, const PROJECT_EXPORT_PRESET* preset) {
+    if (preset && preset->aot_on_export != EXPORT_AOT_AUTO) return preset->aot_on_export;
+    if (project) return project->scripting_aot_on_export;
+    return EXPORT_AOT_AUTO;
+}
 
 const char* export_target_name(E_EXPORT_TARGET target) {
     return (target >= 0 && target < EXPORT_TARGET_COUNT) ? s_export_target_names[target] : "linux";
@@ -170,6 +184,9 @@ static b8 project_parse_ytext(YTEXT* text, PROJECT* project) {
 
     project->initial_size_mib = count_read(section_values(text, "memory"), "initial_size_mib", 1024 * 1024);
     value_read(project->game_lib, sizeof(project->game_lib), section_values(text, "plugins"), "game_lib", "");
+    const YTEXT_TABLE* scripting = section_values(text, "scripting");
+    project->scripting_aot_on_export = aot_mode_from_string(ytext_get_string(scripting, "aot_on_export", "auto"));
+    project->scripting_strip_interpreter_when_aot = ytext_get_b8(scripting, "strip_interpreter_when_aot", true);
     const YTEXT_TABLE* physics = section_values(text, "physics");
     project->has_gravity = ytext_get_f32s(physics, "gravity", project->gravity.elements, 3);
     project->physics_steps_per_second = count_read(physics, "steps_per_second", 1000);
@@ -188,10 +205,7 @@ static b8 project_parse_ytext(YTEXT* text, PROJECT* project) {
         p->cooked_only = ytext_get_b8(tbl, "cooked_only", true);
         p->compress_pak = ytext_get_b8(tbl, "compress_pak", true);
         p->embed_editor = ytext_get_b8(tbl, "embed_editor", false);
-        const char* aot = ytext_get_string(tbl, "aot_on_export", "auto");
-        if (strcmp(aot, "on") == 0) p->aot_on_export = EXPORT_AOT_ON;
-        else if (strcmp(aot, "off") == 0) p->aot_on_export = EXPORT_AOT_OFF;
-        else p->aot_on_export = EXPORT_AOT_AUTO;
+        p->aot_on_export = aot_mode_from_string(ytext_get_string(tbl, "aot_on_export", "auto"));
         value_read(p->package_name, sizeof(p->package_name), tbl, "package_name", "");
         value_read(p->app_label, sizeof(p->app_label), tbl, "app_label", "");
         p->version_code = count_read(tbl, "version_code", 2000000000);
@@ -325,6 +339,16 @@ b8 project_save(const PROJECT* project) {
     } else {
         default_remove(text, "plugins", "game_lib");
     }
+    if (project->scripting_aot_on_export != EXPORT_AOT_AUTO) {
+        ytext_set_string(text, &ytext_section_ensure(text, "scripting")->values, "aot_on_export", s_aot_mode_names[project->scripting_aot_on_export]);
+    } else {
+        default_remove(text, "scripting", "aot_on_export");
+    }
+    if (!project->scripting_strip_interpreter_when_aot) {
+        ytext_set_b8(text, &ytext_section_ensure(text, "scripting")->values, "strip_interpreter_when_aot", false);
+    } else {
+        default_remove(text, "scripting", "strip_interpreter_when_aot");
+    }
     if (project->has_gravity) ytext_set_f32s(text, &ytext_section_ensure(text, "physics")->values, "gravity", project->gravity.elements, 3);
     else default_remove(text, "physics", "gravity");
     count_write(text, "physics", "steps_per_second", project->physics_steps_per_second);
@@ -347,7 +371,7 @@ b8 project_save(const PROJECT* project) {
         else default_remove(text, sec_name, "compress_pak");
         if (p->embed_editor) ytext_set_b8(text, &ytext_section_ensure(text, sec_name)->values, "embed_editor", true);
         else default_remove(text, sec_name, "embed_editor");
-        if (p->aot_on_export == EXPORT_AOT_ON || p->aot_on_export == EXPORT_AOT_OFF) {
+        if (p->aot_on_export != EXPORT_AOT_AUTO) {
             ytext_set_string(text, &ytext_section_ensure(text, sec_name)->values, "aot_on_export", s_aot_mode_names[p->aot_on_export]);
         } else {
             default_remove(text, sec_name, "aot_on_export");
@@ -398,7 +422,7 @@ b8 project_scene_create(const char* path, ASSET_ID* out_id) {
 }
 
 b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
-    PROJECT project = {.renderer = "VULKAN"};
+    PROJECT project = {.renderer = "VULKAN", .scripting_strip_interpreter_when_aot = true};
     for (u32 t = 0; t < EXPORT_TARGET_COUNT; ++t) project_export_preset_defaults(&project.exports[t]);
     if (!paths_set(&project, folder)) {
         PRINT_ERROR("'%s' can't be the folder of a project.", folder ? folder : "");

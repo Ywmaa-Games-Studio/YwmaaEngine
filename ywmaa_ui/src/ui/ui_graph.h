@@ -30,6 +30,8 @@ typedef struct UI_GRAPH_LINK {
     u32 to_node;
     u32 to_socket;
     b8 disconnected;  // true when user pulled an existing wire off an input socket
+    b8 is_through;    // it began at a reroute: it goes the same way up to there
+    Vector2 through;
 } UI_GRAPH_LINK;
 
 typedef struct UI_GRAPH_LINK_DROP {
@@ -72,6 +74,12 @@ typedef struct UI_GRAPH_STATE {
     UI_RECT viewport_rect;
     Vector2 graph_screen_origin;
 
+    // Shift and the right button draw a line: wires that it crosses get a reroute.
+    b8 is_slashing;
+    b8 has_slash;
+    Vector2 slash_start;  // in the world
+    Vector2 slash_end;
+
     // Node dragging.
     u32 drag_node_id;
     b8 dragging_node;
@@ -87,6 +95,8 @@ typedef struct UI_GRAPH_STATE {
     Vector2 link_start_pointer;
     Color link_color;
     b8 link_pointer_moved;
+    b8 link_is_through;    // it began at a reroute, not at a socket
+    Vector2 link_through;
     b8 link_started_this_frame;
     b8 link_handled_this_frame;
     b8 link_just_released;
@@ -148,8 +158,35 @@ typedef struct UI_GRAPH_NODE_DESC {
     b8 is_active;             // the one of the selected nodes that is shown in an inspector
 } UI_GRAPH_NODE_DESC;
 
-#define UI_GRAPH_MIN_ZOOM 0.45f
-#define UI_GRAPH_MAX_ZOOM 1.65f
+// Those of Blender's node editor (space_node.cc). Godot has 0.23 to 2.07.
+#define UI_GRAPH_MIN_ZOOM 0.05f
+#define UI_GRAPH_MAX_ZOOM 2.31f
+
+// Of ui_graph_reroutes_build, in UI_GRAPH_STATE.drag_node_id.
+#define UI_GRAPH_REROUTE_ID 0xFFFFFFF0U
+
+// A point that a wire goes through, to keep a graph tidy. Blender, Unreal and Godot call it a reroute. Wires of the same
+// socket that go through the same place have one together.
+typedef struct UI_GRAPH_REROUTE {
+    Vector2* position;  // in the world
+    b8* is_selected;
+} UI_GRAPH_REROUTE;
+
+typedef struct UI_GRAPH_WIRE {
+    u32 from_node, from_socket;
+    Vector2 from, to;  // in the world
+    f32 thickness;
+    Color color;
+    const UI_GRAPH_REROUTE* reroutes;  // in the order the wire goes through them
+    u32 reroute_count;
+} UI_GRAPH_WIRE;
+
+// Where a wire gets a new reroute.
+typedef struct UI_GRAPH_REROUTE_PLACE {
+    u32 wire;
+    u32 index;  // in its reroutes
+    Vector2 position;
+} UI_GRAPH_REROUTE_PLACE;
 
 YAPI void ui_graph_init(UI_GRAPH_STATE* state);
 YAPI void ui_graph_preset_set(UI_GRAPH_STATE* state, E_UI_GRAPH_PRESET preset);
@@ -194,6 +231,20 @@ YAPI void ui_graph_move_begin(UI_GRAPH_STATE* state);
 YAPI Vector2 ui_graph_pointer_world(const UI_GRAPH_STATE* state);
 // Pans and zooms so that this part of the world is in the middle.
 YAPI void ui_graph_show(UI_GRAPH_STATE* state, UI_RECT world_rect);
+
+YAPI void ui_graph_wires_draw(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count);
+// The wire at a point of the world, or near to it. Returns false if there is none.
+YAPI b8 ui_graph_wire_find(const UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count, Vector2 at, UI_GRAPH_REROUTE_PLACE* out_place);
+// Reroutes that the user made in this frame: with a double click on a wire, or with Shift and the right button across wires.
+// At most one for each wire. Returns how many.
+YAPI u32 ui_graph_reroutes_poll(UI_GRAPH_STATE* state, UI_BOX* graph, const UI_GRAPH_WIRE* wires, u32 count, UI_GRAPH_REROUTE_PLACE* out_places, u32 capacity);
+// The dots, which can be dragged and selected. Shift and dragging begins a new wire there. Call it after the nodes. Returns
+// true when one was clicked without Shift: then nothing else should stay selected.
+YAPI b8 ui_graph_reroutes_build(UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count);
+// How high something that fingers press is, in UI units. Smaller when the graph is seen from far away.
+YAPI f32 ui_graph_touch_size(f32 zoom);
+// Text of this size can't be read: leave it out. Sizes of fonts in a graph are the zoom times the size at a zoom of 1.
+YAPI b8 ui_graph_text_is_hidden(f32 font_size);
 
 // Polls and clears the most recent link/disconnect event.
 YAPI b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link);

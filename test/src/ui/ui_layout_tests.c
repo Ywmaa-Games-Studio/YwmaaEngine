@@ -2670,6 +2670,94 @@ static u8 ui_graph_keys_as_in_blender(void) {
     return true;
 }
 
+static Vector2 reroute_at[4];
+static b8 reroute_selected[4];
+static u32 reroute_count;
+
+// Two wires from one socket, the first one through what is in reroute_at.
+static b8 reroutes_frame(UI_GRAPH_STATE* graph, f32 x, f32 y, u32 buttons, u32 modifiers, UI_GRAPH_REROUTE_PLACE* places, u32* out_count) {
+    UI_INPUT input = {.delta_time = 0.016f, .pointer_count = 1, .modifiers = modifiers};
+    input.pointers[0] = (UI_POINTER){.id = 1, .type = UI_POINTER_TYPE_MOUSE, .position = {{{x, y}}}, .buttons = buttons};
+    ui_input_set(&input);
+    ui_begin_frame(800.0f, 600.0f);
+    UI_GRAPH_REROUTE reroutes[4];
+    for (u32 i = 0; i < reroute_count; ++i) reroutes[i] = (UI_GRAPH_REROUTE){&reroute_at[i], &reroute_selected[i]};
+    const UI_GRAPH_WIRE wires[2] = {
+        {.from_node = 1, .from_socket = 2, .from = {{{100.0f, 100.0f}}}, .to = {{{500.0f, 100.0f}}}, .thickness = 2.0f, .color = {{{1.0f, 1.0f, 1.0f, 1.0f}}}, .reroutes = reroutes, .reroute_count = reroute_count},
+        {.from_node = 1, .from_socket = 2, .from = {{{100.0f, 100.0f}}}, .to = {{{500.0f, 300.0f}}}, .thickness = 2.0f, .color = {{{1.0f, 1.0f, 1.0f, 1.0f}}}},
+    };
+    UI_BOX* box = ui_graph_begin("graph", graph, 600.0f, 400.0f);
+    *out_count = ui_graph_reroutes_poll(graph, box, wires, 2, places, 4);
+    const b8 is_chosen = ui_graph_reroutes_build(graph, wires, 2);
+    ui_graph_end();
+    ui_end_frame();
+    return is_chosen;
+}
+
+static u8 ui_graph_reroutes(void) {
+    UI_CONTEXT context;
+    ui_context_create(&(UI_CONFIG){.measure_text = mock_measure_text, .default_backend = UI_BACKEND_RENDERED}, &context);
+    ui_context_set_current(&context);
+    UI_GRAPH_STATE graph;
+    ui_graph_init(&graph);
+    ui_graph_preset_set(&graph, UI_GRAPH_PRESET_BLENDER);
+    reroute_count = 0;
+    UI_GRAPH_REROUTE_PLACE places[4];
+    u32 count = 0, total = 0;
+    const u32 left = UI_POINTER_BUTTON_LEFT, right = UI_POINTER_BUTTON_RIGHT;
+    for (u32 i = 0; i < 3; ++i) reroutes_frame(&graph, 400.0f, 102.0f, 0, 0, places, &count);
+    // One click on a wire does nothing, two make a dot there.
+    reroutes_frame(&graph, 400.0f, 102.0f, left, 0, places, &count);
+    expect_should_be(0, count);
+    reroutes_frame(&graph, 400.0f, 102.0f, 0, 0, places, &count);
+    reroutes_frame(&graph, 400.0f, 102.0f, left, 0, places, &count);
+    expect_should_be(1, count);
+    expect_should_be(0, places[0].wire);
+    expect_should_be(0, places[0].index);
+    expect_to_be_true(places[0].position.x > 395.0f && places[0].position.x < 405.0f && places[0].position.y > 99.0f && places[0].position.y < 101.0f);
+    reroutes_frame(&graph, 400.0f, 102.0f, 0, 0, places, &count);
+
+    // It is dragged, and selected by that.
+    reroute_at[reroute_count++] = (Vector2){{{300.0f, 50.0f}}};
+    for (u32 i = 0; i < 2; ++i) reroutes_frame(&graph, 300.0f, 50.0f, 0, 0, places, &count);
+    expect_to_be_true(reroutes_frame(&graph, 300.0f, 50.0f, left, 0, places, &count));
+    reroutes_frame(&graph, 320.0f, 40.0f, left, 0, places, &count);
+    expect_float_to_be(320.0f, reroute_at[0].x);
+    expect_float_to_be(40.0f, reroute_at[0].y);
+    expect_to_be_true(reroute_selected[0] && graph.dragging_node && !graph.box_selecting);
+    for (u32 i = 0; i < 2; ++i) reroutes_frame(&graph, 320.0f, 40.0f, 0, 0, places, &count);
+    expect_to_be_false(graph.dragging_node);
+    // The wire now goes there: before and after it are other places.
+    UI_GRAPH_REROUTE reroute = {&reroute_at[0], &reroute_selected[0]};
+    const UI_GRAPH_WIRE wire = {.from = {{{100.0f, 100.0f}}}, .to = {{{500.0f, 100.0f}}}, .reroutes = &reroute, .reroute_count = 1};
+    expect_to_be_true(ui_graph_wire_find(&graph, &wire, 1, (Vector2){{{490.0f, 100.0f}}}, &places[0]) && places[0].index == 1);
+    expect_to_be_true(ui_graph_wire_find(&graph, &wire, 1, (Vector2){{{110.0f, 100.0f}}}, &places[0]) && places[0].index == 0);
+    expect_to_be_false(ui_graph_wire_find(&graph, &wire, 1, (Vector2){{{300.0f, 100.0f}}}, 0));
+
+    // Shift and the right button, across both wires: they have one dot together, as they come from one socket.
+    reroutes_frame(&graph, 440.0f, 20.0f, 0, UI_MODIFIER_SHIFT, places, &count);
+    reroutes_frame(&graph, 440.0f, 20.0f, right, UI_MODIFIER_SHIFT, places, &count);
+    reroutes_frame(&graph, 440.0f, 200.0f, right, UI_MODIFIER_SHIFT, places, &count);
+    reroutes_frame(&graph, 440.0f, 390.0f, right, UI_MODIFIER_SHIFT, places, &count);
+    for (u32 i = 0; i < 3 && !total; ++i) {
+        reroutes_frame(&graph, 440.0f, 390.0f, 0, UI_MODIFIER_SHIFT, places, &count);
+        total += count;
+    }
+    expect_should_be(2, total);
+    expect_to_be_true(places[0].wire == 0 && places[0].index == 1 && places[1].wire == 1 && places[1].index == 0);
+    expect_to_be_true(places[0].position.x == places[1].position.x && places[0].position.y == places[1].position.y);
+    expect_to_be_false(ui_graph_context_menu_poll(&graph, 0, 0));
+
+    // Shift and a drag from a dot is a new wire of its socket.
+    reroutes_frame(&graph, 320.0f, 40.0f, 0, UI_MODIFIER_SHIFT, places, &count);
+    reroutes_frame(&graph, 320.0f, 40.0f, left, UI_MODIFIER_SHIFT, places, &count);
+    reroutes_frame(&graph, 340.0f, 60.0f, left, UI_MODIFIER_SHIFT, places, &count);
+    expect_to_be_true(graph.linking && graph.link_is_through && graph.link_from_node == 1 && graph.link_from_socket == 2);
+    expect_float_to_be(320.0f, reroute_at[0].x);
+    ui_context_destroy(&context);
+    return true;
+}
+
 static u8 ui_graph_theme_styles(void) {
     const UI_THEME saved_theme = *ui_theme_get();
     test_ui_begin(128);
@@ -2994,6 +3082,7 @@ static u8 ui_graph_interaction_presets(void) {
 void ui_layout_register_tests() {
     test_manager_register_test(ui_color_window_closes, "UI color window: a press elsewhere closes it");
     test_manager_register_test(ui_graph_keys_as_in_blender, "UI graph: keys as in Blender move, select and show nodes");
+    test_manager_register_test(ui_graph_reroutes, "UI graph: reroutes are made on wires, dragged and selected, and begin new wires");
     test_manager_register_test(ui_graph_theme_styles, "UI graph: theme-aware Unreal/Blender/Godot and light/angular styling");
     test_manager_register_test(ui_graph_interaction_presets, "UI graph: Blender box-select/MMB and Touch pan/tap/long-press presets");
     test_manager_register_test(ui_double_right_middle_click, "UI: double, right and middle clicks");

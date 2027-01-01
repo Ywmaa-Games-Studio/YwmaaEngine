@@ -9,6 +9,7 @@
 
 #define UI_GRAPH_BODY_PAD_X 6.0f
 #define UI_GRAPH_TOUCH_MIN 44.0f
+#define TOUCH_ZOOM_MIN 0.45f  // at less, what fingers press gets smaller too
 
 // Sizes in the world, at a zoom of 1. Of Blender 5.3 (node_intern.hh, widget_unit 20), Godot 4.8 (theme_modern.cpp) and, by
 // pictures of it, Unreal 5.
@@ -103,9 +104,18 @@ static const GRAPH_METRICS* graph_metrics_get(void) {
     return &graph_metrics[graph_theme_style(ui_theme_get())];
 }
 
-// In the world. Fingers need their size at any zoom.
+// Fingers need their size, but from far away the nodes would only be rows that cover each other.
+f32 ui_graph_touch_size(f32 zoom) {
+    return zoom >= TOUCH_ZOOM_MIN ? UI_GRAPH_TOUCH_MIN * (zoom > 1.0f ? zoom : 1.0f) : UI_GRAPH_TOUCH_MIN * zoom / TOUCH_ZOOM_MIN;
+}
+
+// In the world.
 static f32 graph_touch_size(f32 zoom) {
-    return zoom < 1.0f ? UI_GRAPH_TOUCH_MIN / zoom : UI_GRAPH_TOUCH_MIN;
+    return ui_graph_touch_size(zoom) / zoom;
+}
+
+b8 ui_graph_text_is_hidden(f32 font_size) {
+    return font_size < 3.5f;
 }
 
 static f32 graph_header_height(const UI_GRAPH_STATE* state, f32 zoom) {
@@ -142,10 +152,12 @@ static f32 abs_f32(f32 x) {
     return x < 0.0f ? -x : x;
 }
 
+static b8 pointer_is_over(const UI_CONTEXT* context, const UI_BOX* graph);
+
 static f32 quantize_font_size(f32 size) {
     f32 q = (f32)((i32)(size * 0.5f + 0.5f)) * 2.0f;
-    if (q < 6.0f) return 6.0f;
-    if (q > 18.0f) return 18.0f;
+    if (q < 6.0f) return size < 1.0f ? 1.0f : (f32)(i32)(size + 0.5f);
+    if (q > 32.0f) return 32.0f;
     return q;
 }
 
@@ -250,6 +262,17 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
         } else if (right_started && state->linking) {
             state->linking = false;
             state->suppress_context_menu = true;
+        } else if (right_started && (context->input.modifiers & UI_MODIFIER_SHIFT) && pointer_is_over(context, box)) {
+            state->is_slashing = true;
+            state->suppress_context_menu = true;
+            state->slash_start = ui_graph_pointer_world(state);
+        }
+        if (state->is_slashing) {
+            state->slash_end = ui_graph_pointer_world(state);
+            if (!right_down) {
+                state->is_slashing = false;
+                state->has_slash = true;
+            }
         }
 
         // Right-click (desktop), long-press (touch), Menu key, or HTML contextmenu.
@@ -632,14 +655,18 @@ void ui_graph_draw_grid(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, UI_RE
     Color minor = graph_grid_minor_color(theme), major = graph_grid_major_color(theme);
 
     if (style == UI_GRAPH_STYLE_UNREAL) {
-        grid_lines_draw(paint, state, 16.0f * z, w, h, minor);
-        grid_lines_draw(paint, state, 128.0f * z, w, h, major);
+        // From far away, with larger squares.
+        f32 square = 16.0f * z;
+        while (square * 8.0f < 40.0f) square *= 8.0f;
+        grid_lines_draw(paint, state, square, w, h, minor);
+        grid_lines_draw(paint, state, square * 8.0f, w, h, major);
         return;
     }
     // Dots. The small ones fade out when they get near to each other.
     const f32 size = style == UI_GRAPH_STYLE_GODOT ? 3.0f : 2.0f;
-    const f32 small = 20.0f * z, large = 100.0f * z;
-    const f32 shown = (z - 0.4f) / 0.6f;
+    f32 small = 20.0f * z;
+    while (small * 5.0f < 30.0f) small *= 5.0f;
+    const f32 large = small * 5.0f, shown = (small - 8.0f) / 12.0f;
     minor.a *= shown < 0.0f ? 0.0f : shown > 1.0f ? 1.0f : shown;
     if (small >= 11.0f && minor.a > 0.004f) ui_paint_dots(paint, grid_start(state->pan.x, small), grid_start(state->pan.y, small), small, size, w, h, minor);
     ui_paint_dots(paint, grid_start(state->pan.x, large), grid_start(state->pan.y, large), large, size, w, h, major);
@@ -654,7 +681,14 @@ void ui_graph_draw_watermark(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, 
 }
 
 void ui_graph_draw_selection_box(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state) {
-    if (!paint || !state || !state->box_selecting) return;
+    if (!paint || !state) return;
+    if (state->is_slashing) {
+        const UI_THEME* slash_theme = ui_theme_get();
+        const f32 z = state->zoom;
+        ui_paint_line(paint, state->slash_start.x * z + state->pan.x, state->slash_start.y * z + state->pan.y, state->slash_end.x * z + state->pan.x, state->slash_end.y * z + state->pan.y, 1.5f,
+                      slash_theme ? slash_theme->text : (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}});
+    }
+    if (!state->box_selecting) return;
     const f32 x0 = state->box_select_start.x < state->box_select_end.x ? state->box_select_start.x : state->box_select_end.x;
     const f32 y0 = state->box_select_start.y < state->box_select_end.y ? state->box_select_start.y : state->box_select_end.y;
     const f32 w = abs_f32(state->box_select_end.x - state->box_select_start.x);
@@ -796,6 +830,7 @@ static UI_BOX* painted_box(const char* key, f32 width, f32 height, const UI_PAIN
 }
 
 static void header_icon_make(const char* key, const char* icon, Color color, f32 size) {
+    if (ui_graph_text_is_hidden(size)) return;
     UI_BOX* box = ui_box_make(key, 0);
     if (!box) return;
     box->role = UI_ROLE_TEXT;
@@ -812,7 +847,7 @@ static b8 header_toggle_make(const char* title, b8 is_collapsed, b8 is_touch, f3
     toggle->role = UI_ROLE_BUTTON;
     toggle->aria_label = title;
     toggle->aria_state = UI_ARIA_CAN_EXPAND | (is_collapsed ? 0 : UI_ARIA_EXPANDED);
-    toggle->size[UI_AXIS_X] = UI_FIXED(is_touch ? UI_GRAPH_TOUCH_MIN : 16.0f * z);
+    toggle->size[UI_AXIS_X] = UI_FIXED(is_touch ? ui_graph_touch_size(z) : 16.0f * z);
     toggle->size[UI_AXIS_Y] = UI_FIXED(is_touch ? height : 16.0f * z);
     toggle->layout.main_align = toggle->layout.cross_align = UI_ALIGN_CENTER;
     toggle->style.corner_radius = 3.0f * z;
@@ -883,12 +918,14 @@ static void node_header_build(const UI_GRAPH_NODE_DESC* desc, E_UI_GRAPH_STYLE s
     if (desc->status_icon) header_icon_make("##gstatus", desc->status_icon, desc->status_color.a > 0.0f ? desc->status_color : text, icon_size);
     UI_BOX* title_box = ui_box_make("##gtitle", 0);
     if (title_box) {
-        title_box->role = UI_ROLE_TEXT;
         title_box->size[UI_AXIS_X] = UI_GROW(1);
         title_box->style.text_color = text;
         title_box->style.font_size = quantize_font_size(m->title_font * z);
         title_box->style.text_max_lines = 1;
-        ui_box_text_set(title_box, title);
+        if (!ui_graph_text_is_hidden(m->title_font * z)) {
+            title_box->role = UI_ROLE_TEXT;
+            ui_box_text_set(title_box, title);
+        }
     }
     if (!is_arrow_first && desc->is_collapsed && header_toggle_make(title, *is_collapsed, is_touch, height, z, text)) *is_collapsed = *desc->is_collapsed = !*is_collapsed;
     ui_box_end();
@@ -942,7 +979,7 @@ b8 ui_graph_node_begin_ex(UI_GRAPH_STATE* state, const UI_GRAPH_NODE_DESC* desc,
     // The same when it is selected, so that nothing in it moves.
     node->style.border_width = m->border;
     node->style.corner_radius = base_radius;
-    if (theme && style != UI_GRAPH_STYLE_GODOT) node->style.shadow = theme->popup_shadow;
+    if (theme && style != UI_GRAPH_STYLE_GODOT && z > 0.3f) node->style.shadow = theme->popup_shadow;
 
     // Clicks and drags on the header go to the whole node, on both RENDERED and HTML.
     node_header_build(desc, style, &is_collapsed, is_touch, local.w - m->border * 2.0f, graph_header_height(state, z) * z, z, base_radius > m->border ? base_radius - m->border : 0.0f, node_bg);
@@ -1066,12 +1103,13 @@ static void pin_paint(UI_PAINT_LIST* paint, E_UI_GRAPH_STYLE style, E_UI_SOCKET_
 static void socket_label_make(const char* label, b8 is_output, b8 fits, Color color, f32 font_size) {
     UI_BOX* text = ui_box_make("##gslbl", 0);
     if (!text) return;
-    text->role = UI_ROLE_TEXT;
     text->size[UI_AXIS_X] = fits ? UI_FIT() : UI_GROW(1);
     if (is_output && !fits) text->style.text_align = UI_TEXT_ALIGN_END;
     text->style.text_color = color;
     text->style.font_size = quantize_font_size(font_size);
     text->style.text_max_lines = 1;
+    if (ui_graph_text_is_hidden(font_size)) return;
+    text->role = UI_ROLE_TEXT;
     ui_box_text_set(text, label ? label : is_output ? "Out" : "In");
 }
 
@@ -1135,7 +1173,7 @@ static b8 socket_row_begin_internal(UI_GRAPH_STATE* state, u32 node_id, u32 sock
 
     // What is pressed is larger than what is seen.
     if (!is_row_pressed) {
-        const f32 hit_w = is_hit_in_row ? UI_GRAPH_TOUCH_MIN : 24.0f * z;
+        const f32 hit_w = is_hit_in_row ? ui_graph_touch_size(z) : 24.0f * z;
         UI_BOX* hit = ui_box_make("##gshit", (is_hit_in_row ? 0 : UI_BOX_FLAG_FLOATING) | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         if (hit) {
             sig = ui_box_signal(hit);
@@ -1180,6 +1218,7 @@ static b8 socket_row_begin_internal(UI_GRAPH_STATE* state, u32 node_id, u32 sock
             state->link_from_socket = socket_id;
             state->link_from_is_output = is_output;
             state->link_from_was_linked = is_linked;
+            state->link_is_through = false;
             state->link_from_world = anchor_world;
             state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
             state->link_color = col;
@@ -1220,6 +1259,7 @@ static b8 socket_row_begin_internal(UI_GRAPH_STATE* state, u32 node_id, u32 sock
                 state->link_from_socket = socket_id;
                 state->link_from_is_output = is_output;
                 state->link_from_was_linked = is_linked;
+            state->link_is_through = false;
                 state->link_from_world = anchor_world;
                 state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
                 state->link_color = col;
@@ -1294,9 +1334,248 @@ void ui_graph_socket_row_end(void) {
     ui_pop_id();
 }
 
+//START Reroutes
+#define WIRE_PARTS 24  // straight ones, for finding a wire
+
+static u32 wire_segment_count(const UI_GRAPH_WIRE* wire) { return wire->reroute_count + 1; }
+
+static Vector2 wire_point(const UI_GRAPH_WIRE* wire, u32 index) {
+    return index == 0 ? wire->from : index > wire->reroute_count ? wire->to : *wire->reroutes[index - 1].position;
+}
+
+// A point of the curve that ui_graph_wire draws between two points.
+static Vector2 wire_curve_at(E_UI_GRAPH_STYLE style, f32 curvature, Vector2 from, Vector2 to, f32 t) {
+    const f32 handle = wire_handle(style, curvature, to.x - from.x, to.y - from.y), it = 1.0f - t;
+    const f32 a = it * it * it, b = 3.0f * it * it * t, c = 3.0f * it * t * t, d = t * t * t;
+    return (Vector2){{{a * from.x + b * (from.x + handle) + c * (to.x - handle) + d * to.x, (a + b) * from.y + (c + d) * to.y}}};
+}
+
+void ui_graph_wires_draw(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count) {
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 s = 0; s < wire_segment_count(&wires[i]); ++s) ui_graph_wire(paint, state, wire_point(&wires[i], s), wire_point(&wires[i], s + 1), wires[i].thickness, wires[i].color);
+    }
+}
+
+b8 ui_graph_wire_find(const UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count, Vector2 at, UI_GRAPH_REROUTE_PLACE* out_place) {
+    if (!state) return false;
+    const UI_THEME* theme = ui_theme_get();
+    const E_UI_GRAPH_STYLE style = graph_theme_style(theme);
+    const f32 curvature = theme ? theme->graph_wire_curvature : 0.0f;
+    f32 nearest = (graph_uses_touch_sizing(state) ? 20.0f : 8.0f) / (state->zoom > 0.0f ? state->zoom : 1.0f);
+    nearest *= nearest;
+    b8 has_found = false;
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 s = 0; s < wire_segment_count(&wires[i]); ++s) {
+            const Vector2 from = wire_point(&wires[i], s), to = wire_point(&wires[i], s + 1);
+            Vector2 a = from;
+            for (u32 p = 1; p <= WIRE_PARTS; ++p) {
+                const Vector2 b = wire_curve_at(style, curvature, from, to, (f32)p / (f32)WIRE_PARTS);
+                const f32 dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
+                f32 t = length > 0.0f ? ((at.x - a.x) * dx + (at.y - a.y) * dy) / length : 0.0f;
+                t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+                const Vector2 on = {{{a.x + dx * t, a.y + dy * t}}};
+                const f32 distance = (at.x - on.x) * (at.x - on.x) + (at.y - on.y) * (at.y - on.y);
+                if (distance < nearest) {
+                    nearest = distance;
+                    has_found = true;
+                    if (out_place) *out_place = (UI_GRAPH_REROUTE_PLACE){.wire = i, .index = s, .position = on};
+                }
+                a = b;
+            }
+        }
+    }
+    return has_found;
+}
+
+// Where the line from c to d crosses the one from a to b.
+static b8 lines_cross(Vector2 a, Vector2 b, Vector2 c, Vector2 d, Vector2* out_at) {
+    const f32 x1 = b.x - a.x, y1 = b.y - a.y, x2 = d.x - c.x, y2 = d.y - c.y, turn = x1 * y2 - y1 * x2;
+    if (abs_f32(turn) < 1.0e-6f) return false;
+    const f32 t = ((c.x - a.x) * y2 - (c.y - a.y) * x2) / turn, u = ((c.x - a.x) * y1 - (c.y - a.y) * x1) / turn;
+    if (t < 0.0f || t > 1.0f || u < 0.0f || u > 1.0f) return false;
+    *out_at = (Vector2){{{a.x + x1 * t, a.y + y1 * t}}};
+    return true;
+}
+
+static b8 wires_have_one_source(const UI_GRAPH_WIRE* a, const UI_GRAPH_WIRE* b) { return a->from_node == b->from_node && a->from_socket == b->from_socket; }
+
+static u32 slash_places(const UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count, UI_GRAPH_REROUTE_PLACE* out_places, u32 capacity) {
+    const UI_THEME* theme = ui_theme_get();
+    const E_UI_GRAPH_STYLE style = graph_theme_style(theme);
+    const f32 curvature = theme ? theme->graph_wire_curvature : 0.0f;
+    u32 found = 0;
+    for (u32 i = 0; i < count && found < capacity; ++i) {
+        b8 is_crossed = false;
+        for (u32 s = 0; s < wire_segment_count(&wires[i]) && !is_crossed; ++s) {
+            const Vector2 from = wire_point(&wires[i], s), to = wire_point(&wires[i], s + 1);
+            Vector2 a = from, at;
+            for (u32 p = 1; p <= WIRE_PARTS && !is_crossed; ++p) {
+                const Vector2 b = wire_curve_at(style, curvature, from, to, (f32)p / (f32)WIRE_PARTS);
+                if (lines_cross(a, b, state->slash_start, state->slash_end, &at)) {
+                    is_crossed = true;
+                    // Those of one socket get one together.
+                    for (u32 k = 0; k < found; ++k) if (wires_have_one_source(&wires[out_places[k].wire], &wires[i])) { at = out_places[k].position; break; }
+                    out_places[found++] = (UI_GRAPH_REROUTE_PLACE){.wire = i, .index = s, .position = at};
+                }
+                a = b;
+            }
+        }
+    }
+    return found;
+}
+
+u32 ui_graph_reroutes_poll(UI_GRAPH_STATE* state, UI_BOX* graph, const UI_GRAPH_WIRE* wires, u32 count, UI_GRAPH_REROUTE_PLACE* out_places, u32 capacity) {
+    const UI_CONTEXT* context = ui_context_get_current();
+    if (!state || !graph || !context || !out_places || !capacity) return 0;
+    if (state->has_slash) {
+        state->has_slash = false;
+        return slash_places(state, wires, count, out_places, capacity);
+    }
+    if (!ui_box_signal(graph).press_started || context->press_count != 2 || state->is_moving || state->linking || state->ignores_press) return 0;
+    if (!ui_graph_wire_find(state, wires, count, ui_graph_pointer_world(state), &out_places[0])) return 0;
+    state->box_selecting = false;
+    // A part that wires of one socket share gets one for all of them.
+    u32 found = 1;
+    const UI_GRAPH_REROUTE_PLACE first = out_places[0];
+    for (u32 i = 0; i < count && found < capacity; ++i) {
+        if (i == first.wire || !wires_have_one_source(&wires[i], &wires[first.wire]) || first.index >= wires[i].reroute_count || first.index >= wires[first.wire].reroute_count) continue;
+        b8 is_shared = true;
+        for (u32 k = 0; k <= first.index && is_shared; ++k) {
+            const Vector2 a = *wires[i].reroutes[k].position, b = *wires[first.wire].reroutes[k].position;
+            is_shared = a.x == b.x && a.y == b.y;
+        }
+        if (is_shared) out_places[found++] = (UI_GRAPH_REROUTE_PLACE){.wire = i, .index = first.index, .position = first.position};
+    }
+    return found;
+}
+
+// Calls for each reroute that is the same dot as this one: of the same socket, at the same place.
+static void reroute_change(const UI_GRAPH_WIRE* wires, u32 count, const UI_GRAPH_WIRE* wire, Vector2 at, const Vector2* to, const b8* is_selected) {
+    for (u32 i = 0; i < count; ++i) {
+        if (!wires_have_one_source(&wires[i], wire)) continue;
+        for (u32 r = 0; r < wires[i].reroute_count; ++r) {
+            const UI_GRAPH_REROUTE* reroute = &wires[i].reroutes[r];
+            if (reroute->position->x != at.x || reroute->position->y != at.y) continue;
+            if (is_selected) *reroute->is_selected = *is_selected;
+            if (to) *reroute->position = *to;
+        }
+    }
+}
+
+static b8 reroute_is_drawn(const UI_GRAPH_WIRE* wires, u32 wire, Vector2 at) {
+    for (u32 i = 0; i < wire; ++i) {
+        if (!wires_have_one_source(&wires[i], &wires[wire])) continue;
+        for (u32 r = 0; r < wires[i].reroute_count; ++r) if (wires[i].reroutes[r].position->x == at.x && wires[i].reroutes[r].position->y == at.y) return true;
+    }
+    return false;
+}
+
+static void reroute_paint(f32 half, f32 z, Color color, b8 is_selected, b8 is_hovered) {
+    const UI_THEME* theme = ui_theme_get();
+    const E_UI_GRAPH_STYLE style = graph_theme_style(theme);
+    const b8 is_angular = theme && theme->corner_radius <= 0.0f;
+    UI_PAINT_LIST* paint = ui_paint_list_begin(4);
+    const f32 unit = z < 0.35f ? 0.35f : z, radius = (style == UI_GRAPH_STYLE_UNREAL ? 6.5f : 5.5f) * unit;
+    if (is_selected) paint_disc(paint, half, half, radius + 3.0f * unit, is_angular, graph_node_selected_color(theme));
+    else if (is_hovered) paint_disc(paint, half, half, radius + 3.0f * unit, is_angular, (Color){{{color.r, color.g, color.b, 0.35f}}});
+    if (is_selected || style == UI_GRAPH_STYLE_BLENDER) paint_disc(paint, half, half, radius + 1.0f * unit, is_angular, color_opaque(graph_bg_color(theme)));
+    paint_disc(paint, half, half, radius, is_angular, color);
+    UI_BOX* dot = painted_box("##grdot", half * 2.0f, half * 2.0f, paint, UI_BOX_FLAG_FLOATING);
+    if (dot) {
+        dot->layout.float_anchor = UI_FLOAT_PARENT;
+        dot->layout.float_x = dot->layout.float_y = UI_FLOAT_CENTER;
+    }
+}
+
+b8 ui_graph_reroutes_build(UI_GRAPH_STATE* state, const UI_GRAPH_WIRE* wires, u32 count) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!state || !context) return false;
+    const f32 z = state->zoom > 0.0f ? state->zoom : 1.0f;
+    const f32 half = graph_uses_touch_sizing(state) ? ui_graph_touch_size(z) * 0.5f : z < 0.5f ? 6.0f : 12.0f * z;
+    const b8 is_adding = (context->input.modifiers & UI_MODIFIER_SHIFT) != 0;
+    b8 is_chosen = false;
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 r = 0; r < wires[i].reroute_count; ++r) {
+            const Vector2 at = *wires[i].reroutes[r].position;
+            if (reroute_is_drawn(wires, i, at)) continue;
+            const UI_RECT local = ui_graph_world_to_local(state, (UI_RECT){at.x, at.y, 0.0f, 0.0f});
+            const b8 is_dragged = state->dragging_node && state->drag_node_id == UI_GRAPH_REROUTE_ID;
+            if (!is_dragged && (local.x < -half || local.y < -half || local.x > state->viewport_rect.w + half || local.y > state->viewport_rect.h + half)) continue;
+            ui_push_id_u64(((u64)i << 32) | r);
+            UI_BOX* dot = ui_box_begin("##greroute", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+            if (!dot) {
+                ui_pop_id();
+                continue;
+            }
+            const UI_SIGNAL signal = ui_box_signal(dot);
+            dot->role = UI_ROLE_BUTTON;
+            dot->aria_label = "Reroute";
+            dot->layout.float_offset = (Vector2){{{local.x - half, local.y - half}}};
+            dot->size[UI_AXIS_X] = dot->size[UI_AXIS_Y] = UI_FIXED(half * 2.0f);
+
+            f32 dx = 0.0f, dy = 0.0f;
+            b8 is_moved = false;
+            if (ui_box_external_drag(dot, &dx, &dy)) {
+                is_moved = true;
+            } else if (signal.press_started && !state->ignores_press && !state->linking) {
+                state->dragging_node = !is_adding;
+                state->drag_node_id = UI_GRAPH_REROUTE_ID;
+                state->node_drag_last = context->pointer.position;
+                ui_capture_set(dot->id);
+                if (!is_adding) {
+                    const b8 is_selected = true, was_selected = *wires[i].reroutes[r].is_selected;
+                    for (u32 w = 0; w < count && !was_selected; ++w) for (u32 k = 0; k < wires[w].reroute_count; ++k) *wires[w].reroutes[k].is_selected = false;
+                    reroute_change(wires, count, &wires[i], at, 0, &is_selected);
+                    is_chosen = !was_selected;
+                }
+            } else if (signal.pressed && state->dragging_node && state->drag_node_id == UI_GRAPH_REROUTE_ID) {
+                dx = context->pointer.position.x - state->node_drag_last.x;
+                dy = context->pointer.position.y - state->node_drag_last.y;
+                state->node_drag_last = context->pointer.position;
+                is_moved = dx != 0.0f || dy != 0.0f;
+            } else if (signal.pressed && is_adding && !state->linking && !state->dragging_node) {
+                // A new wire, which goes the same way up to here.
+                if (abs_f32(context->pointer.position.x - state->node_drag_last.x) + abs_f32(context->pointer.position.y - state->node_drag_last.y) > 5.0f) {
+                    state->linking = state->link_from_is_output = state->link_pointer_moved = state->link_is_through = true;
+                    state->link_started_this_frame = state->link_handled_this_frame = true;
+                    state->link_from_was_linked = false;
+                    state->link_from_node = wires[i].from_node;
+                    state->link_from_socket = wires[i].from_socket;
+                    state->link_from_world = state->link_through = at;
+                    state->link_start_pointer = state->node_drag_last;
+                    state->link_color = wires[i].color;
+                    ui_capture_set(UI_ID_NONE);
+                }
+            } else if (signal.clicked && is_adding && !state->linking) {
+                const b8 is_selected = !*wires[i].reroutes[r].is_selected;
+                reroute_change(wires, count, &wires[i], at, 0, &is_selected);
+            }
+            if (is_moved) {
+                const Vector2 to = {{{at.x + dx / z, at.y + dy / z}}};
+                reroute_change(wires, count, &wires[i], at, &to, 0);
+                dot->layout.float_offset = (Vector2){{{local.x + dx - half, local.y + dy - half}}};
+            }
+            reroute_paint(half, z, wires[i].color, *wires[i].reroutes[r].is_selected, signal.hovered);
+            ui_box_end();
+            ui_pop_id();
+        }
+    }
+    if (state->dragging_node && state->drag_node_id == UI_GRAPH_REROUTE_ID && !context->pointer_down) {
+        state->dragging_node = false;
+        ui_capture_set(UI_ID_NONE);
+    }
+    return is_chosen;
+}
+//END Reroutes
+
 b8 ui_graph_link_poll(UI_GRAPH_STATE* state, UI_GRAPH_LINK* out_link) {
     if (!state || !state->has_link_event) return false;
-    if (out_link) *out_link = state->link_event;
+    if (out_link) {
+        *out_link = state->link_event;
+        out_link->is_through = state->link_is_through && !out_link->disconnected && state->link_from_is_output;
+        out_link->through = state->link_through;
+    }
+    state->link_is_through = false;
     state->has_link_event = false;
     return true;
 }

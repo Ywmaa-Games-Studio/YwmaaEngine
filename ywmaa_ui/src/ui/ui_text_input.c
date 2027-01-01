@@ -239,13 +239,17 @@ static u32 text_keys_apply(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER
     UI_TEXT_HISTORY* history = can_edit && !ui_in_html_scope() ? &context->history : 0;  // browsers have their own
     b8 multiline = is_multiline(box), is_number = box->value.kind == UI_VALUE_RANGE;
     if (history) ui_text_history_sync(history, edit);
+    const PFN_ui_text_key filter = context->text_key_filter;
+    void* filter_user = context->text_key_filter_user;
     u32 result = 0, count;
     const UI_KEY_EVENT* events = ui_key_events_get(&count);
     for (u32 i = 0; i < count && context->focused_id == box->id; ++i) {
         const UI_KEY_EVENT* event = &events[i];
         UI_TEXT_EDIT_STATE before = *state;
         b8 changed = false, from_history = false, keeps_goal_x = false;
-        if (event->type == UI_KEY_EVENT_CHAR) {
+        if (can_edit && filter && !context->composition_length && filter(filter_user, event, edit, state, &changed)) {
+            ui_text_edit_clamp(edit, state);
+        } else if (event->type == UI_KEY_EVENT_CHAR) {
             char bytes[4];
             u32 length = utf8_encode(event->codepoint, bytes);
             changed = can_edit && ui_text_edit_insert(edit, state, bytes, length);
@@ -435,6 +439,13 @@ static u32 input_update(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER* e
     if (is_focused && can_edit && context->composition_length) composition_show(context, box, edit);
     else ui_box_text_set_n(box, edit->text, edit->length);
     return result;
+}
+
+void ui_text_keys_filter(PFN_ui_text_key filter, void* user) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context) return;
+    context->text_key_filter = filter;
+    context->text_key_filter_user = user;
 }
 
 u32 ui_text_input(const char* label, char* buffer, u32 capacity) {

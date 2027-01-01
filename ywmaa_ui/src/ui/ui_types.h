@@ -481,13 +481,19 @@ typedef enum E_UI_KEY {
     UI_KEY_X,  // cut
     UI_KEY_Z,  // undo; with Shift: redo
     UI_KEY_Y,  // redo
-    UI_KEY_MENU  // the Menu key or Shift+F10: opens the focused box's context menu
+    UI_KEY_MENU,  // the Menu key or Shift+F10: opens the focused box's context menu
+    // Only for programs: widgets do nothing with them.
+    UI_KEY_B, UI_KEY_D, UI_KEY_E, UI_KEY_F, UI_KEY_G, UI_KEY_H, UI_KEY_I, UI_KEY_J, UI_KEY_K, UI_KEY_L,
+    UI_KEY_M, UI_KEY_N, UI_KEY_O, UI_KEY_P, UI_KEY_Q, UI_KEY_R, UI_KEY_S, UI_KEY_T, UI_KEY_U, UI_KEY_W,
+    UI_KEY_F1, UI_KEY_F2, UI_KEY_F3, UI_KEY_F4, UI_KEY_F5, UI_KEY_F6, UI_KEY_F7, UI_KEY_F8, UI_KEY_F9, UI_KEY_F10, UI_KEY_F11, UI_KEY_F12,
+    UI_KEY_0, UI_KEY_COMMA, UI_KEY_PERIOD, UI_KEY_SLASH, UI_KEY_EQUAL, UI_KEY_MINUS
 } E_UI_KEY;
 
 typedef enum E_UI_MODIFIERS {
     UI_MODIFIER_SHIFT = 0x01,
     UI_MODIFIER_SHORTCUT = 0x02,  // Ctrl, or Cmd on macOS: Ctrl+C, Ctrl+V
-    UI_MODIFIER_WORD = 0x04       // moves and deletes by word: Ctrl, or Alt on macOS
+    UI_MODIFIER_WORD = 0x04,      // moves and deletes by word: Ctrl, or Alt on macOS
+    UI_MODIFIER_ALT = 0x08        // Alt, or Option on macOS
 } E_UI_MODIFIERS;
 
 typedef enum E_UI_KEY_EVENT_TYPE {
@@ -504,6 +510,10 @@ typedef struct UI_KEY_EVENT {
     u32 codepoint;  // CHAR
     u32 text_offset, text_length;  // PASTE, REPLACE: bytes in the frame's text (ui_key_event_text)
 } UI_KEY_EVENT;
+
+struct UI_TEXT_EDIT_BUFFER;
+struct UI_TEXT_EDIT_STATE;
+typedef b8 (*PFN_ui_text_key)(void* user, const UI_KEY_EVENT* event, struct UI_TEXT_EDIT_BUFFER* text, struct UI_TEXT_EDIT_STATE* state, b8* out_changed);
 //END Keyboard
 
 // A text and what decides its size.

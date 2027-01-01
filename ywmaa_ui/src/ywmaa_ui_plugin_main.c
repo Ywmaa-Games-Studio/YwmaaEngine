@@ -345,6 +345,44 @@ static E_UI_KEY ui_key_from(u16 key) {
         case KEY_Z: return UI_KEY_Z;
         case KEY_Y: return UI_KEY_Y;
         case KEY_APPS: return UI_KEY_MENU;
+        case KEY_B: return UI_KEY_B;
+        case KEY_D: return UI_KEY_D;
+        case KEY_E: return UI_KEY_E;
+        case KEY_F: return UI_KEY_F;
+        case KEY_G: return UI_KEY_G;
+        case KEY_H: return UI_KEY_H;
+        case KEY_I: return UI_KEY_I;
+        case KEY_J: return UI_KEY_J;
+        case KEY_K: return UI_KEY_K;
+        case KEY_L: return UI_KEY_L;
+        case KEY_M: return UI_KEY_M;
+        case KEY_N: return UI_KEY_N;
+        case KEY_O: return UI_KEY_O;
+        case KEY_P: return UI_KEY_P;
+        case KEY_Q: return UI_KEY_Q;
+        case KEY_R: return UI_KEY_R;
+        case KEY_S: return UI_KEY_S;
+        case KEY_T: return UI_KEY_T;
+        case KEY_U: return UI_KEY_U;
+        case KEY_W: return UI_KEY_W;
+        case KEY_F1: return UI_KEY_F1;
+        case KEY_F2: return UI_KEY_F2;
+        case KEY_F3: return UI_KEY_F3;
+        case KEY_F4: return UI_KEY_F4;
+        case KEY_F5: return UI_KEY_F5;
+        case KEY_F6: return UI_KEY_F6;
+        case KEY_F7: return UI_KEY_F7;
+        case KEY_F8: return UI_KEY_F8;
+        case KEY_F9: return UI_KEY_F9;
+        case KEY_F10: return UI_KEY_F10;
+        case KEY_F11: return UI_KEY_F11;
+        case KEY_F12: return UI_KEY_F12;
+        case KEY_0: return UI_KEY_0;
+        case KEY_COMMA: return UI_KEY_COMMA;
+        case KEY_PERIOD: return UI_KEY_PERIOD;
+        case KEY_SLASH: return UI_KEY_SLASH;
+        case KEY_EQUAL: return UI_KEY_EQUAL;
+        case KEY_MINUS: return UI_KEY_MINUS;
         default: return UI_KEY_NONE;
     }
 }
@@ -359,6 +397,7 @@ static u32 ui_modifiers_from(u32 frame_modifiers) {
 #else
     if (frame_modifiers & UI_FRAME_MODIFIER_CONTROL) modifiers |= UI_MODIFIER_SHORTCUT | UI_MODIFIER_WORD;
 #endif
+    if (frame_modifiers & UI_FRAME_MODIFIER_ALT) modifiers |= UI_MODIFIER_ALT;
     return modifiers;
 }
 

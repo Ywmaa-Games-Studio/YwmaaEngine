@@ -97,6 +97,10 @@ typedef enum E_UI_TEXT_INPUT_RESULT {
 // has focus, game keybinds don't run (ui_wants_keyboard). Ctrl+A/C/X/V select all, copy, cut
 // and paste through the system clipboard. Returns E_UI_TEXT_INPUT_RESULT flags.
 YAPI u32 ui_text_input(const char* label, char* buffer, u32 capacity);
+// Keys go to this first, for the fields and text areas that are made until it is set to 0 again: for a list of completions, or
+// for shortcuts of a code editor. It returns true if the key was for it, and can change the text and the caret, which can
+// be undone as what is typed. Not in fields that the browser draws.
+YAPI void ui_text_keys_filter(PFN_ui_text_key filter, void* user);
 // Gives a text field the keyboard with all of its text selected, so that typing replaces it, such as to rename something.
 // Call it once, after the field was built: ui_text_focus_all(ui_last_box()).
 YAPI void ui_text_focus_all(const UI_BOX* field);

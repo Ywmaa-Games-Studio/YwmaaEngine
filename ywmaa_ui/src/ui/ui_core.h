@@ -428,6 +428,8 @@ typedef struct UI_CONTEXT {
     f32 caret_time;        // seconds since the caret last moved, for blinking
     b8 caret_has_goal_x;   // moving up and down keeps to this x
     f32 caret_goal_x;
+    PFN_ui_text_key text_key_filter;  // ui_text_keys_filter
+    void* text_key_filter_user;
     UI_TEXT_HISTORY history;
     u32 select_unit;       // dragging selects: 1 characters, 2 words, 3 paragraphs
     u32 select_start, select_end;  // the word or paragraph the selection began with

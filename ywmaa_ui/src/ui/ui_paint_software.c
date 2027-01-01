@@ -170,6 +170,8 @@ typedef struct LINE_COMMAND {
     COMMAND command;
     f32 x[4], y[4];  // the corners, in the order of the outline
     u32 color;
+    b8 is_smooth;    // soft edges, from how far a pixel is from the line:
+    f32 middle_x, middle_y, along_x, along_y, half_length, half_width, radius;
 } LINE_COMMAND;
 
 #define COMMAND_MAX_SIZE (sizeof(GLYPHS_COMMAND) + sizeof(GLYPH) * MAX_RUN)
@@ -258,6 +260,17 @@ static void line_add(UI_SOFTWARE_PAINTER* painter, const UI_VERTEX* v, UI_PIXEL_
         y0 = y < y0 ? y : y0;
         x1 = x > x1 ? x : x1;
         y1 = y > y1 ? y : y1;
+    }
+    c->is_smooth = v->texcoord.x < 0.0f;
+    if (c->is_smooth) {
+        const f32 width = v[3].rect.x - v[0].rect.x;
+        c->middle_x = (v[0].position.x + v[1].position.x) * 0.5f;
+        c->middle_y = (v[0].position.y + v[1].position.y) * 0.5f;
+        c->along_x = (v[3].position.x - v[0].position.x) / width;
+        c->along_y = (v[3].position.y - v[0].position.y) / width;
+        c->half_length = v->rect.z;
+        c->half_width = v->rect.w;
+        c->radius = v->params.x;
     }
     c->color = color_pack(v->color);
     if (c->color >> 24) command_add(painter, &c->command, COMMAND_LINE, sizeof(LINE_COMMAND), intersect(pixels_between(fixed_from(x0), fixed_from(y0), fixed_from(x1), fixed_from(y1)), clip));
@@ -361,7 +374,7 @@ static void quads_add(UI_SOFTWARE_PAINTER* painter, const UI_VERTEX* v, u32 coun
         const E_UI_VERTEX_MODE mode = (E_UI_VERTEX_MODE)(i32)(v->params.z + 0.5f);
         if (mode == UI_VERTEX_MODE_BOX) {
             // The corners of a slanted line all have the same place in a box.
-            if (v[0].rect.x == v[1].rect.x && v[0].rect.y == v[1].rect.y) line_add(painter, v, clip);
+            if (v->texcoord.x < 0.0f || (v[0].rect.x == v[1].rect.x && v[0].rect.y == v[1].rect.y)) line_add(painter, v, clip);
             else box_add(painter, v, clip);
         } else if (mode == UI_VERTEX_MODE_SHADOW) {
             shadow_add(painter, v, clip);
@@ -718,6 +731,18 @@ static void line_paint(const STRIP* strip, const LINE_COMMAND* c, UI_PIXEL_RECT 
             right = x > right ? x : right;
         }
         if (left > right) continue;
+        if (c->is_smooth) {
+            const i32 from = clamp_i(first_pixel(fixed_from(left)), area.x0, area.x1), to = clamp_i(first_pixel(fixed_from(right)), area.x0, area.x1);
+            SPAN span = {.strip = strip, .x = from, .y = y};
+            for (i32 x = from; x < to; ++x) {
+                const f32 dx = (f32)x + 0.5f - c->middle_x, dy = at - c->middle_y;
+                const f32 along = dx * c->along_x + dy * c->along_y, across = dy * c->along_x - dx * c->along_y;
+                const i32 distance = rounded_distance(fixed_from((along < 0.0f ? -along : along) - c->half_length), fixed_from((across < 0.0f ? -across : across) - c->half_width), fixed_from(c->radius));
+                span_add(&span, color_at(c->color, (u32)clamp_i(128 - distance, 0, 256)));
+            }
+            span_flush(&span);
+            continue;
+        }
         const i32 first = clamp_i(first_pixel(fixed_from(left)), area.x0, area.x1), end = clamp_i(first_pixel(fixed_from(right)), area.x0, area.x1);
         if (first < end) strip->format->fill(strip_at(strip, first, y), (u32)(end - first), color);
     }

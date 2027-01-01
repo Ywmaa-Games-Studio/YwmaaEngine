@@ -239,9 +239,9 @@ typedef enum E_UI_DENSITY {
 
 // Visual style of node graph editors (ui_graph.h).
 typedef enum E_UI_GRAPH_STYLE {
-    UI_GRAPH_STYLE_BLENDER = 0,  // Rounded nodes, circular sockets, smooth noodles, subtle grid
-    UI_GRAPH_STYLE_UNREAL,       // Blueprint nodes: gradient header, hollow/filled pins, angular exec pins, 8x8 Blueprint grid, cased wires
-    UI_GRAPH_STYLE_GODOT         // Godot GraphNodes: bordered cards, flat header, rounded-square ports, tighter S-curve wires
+    UI_GRAPH_STYLE_BLENDER = 0,  // flat header with an arrow, sockets on the edge, fields with their name inside, dots as a grid
+    UI_GRAPH_STYLE_UNREAL,       // glossy header with an icon, pins inside: rings, and arrows for what runs; lines as a grid
+    UI_GRAPH_STYLE_GODOT         // tall title bar over a darker body, round ports on the edge, thick wires, dots as a grid
 } E_UI_GRAPH_STYLE;
 
 // See ui_theme_set and ui_theme_push. Only 4-byte fields, so it can be compared and hashed.
@@ -307,8 +307,12 @@ typedef struct UI_THEME {
     Color graph_node_border;
     Color graph_node_selected;
     Color graph_selection_fill;
+    Color graph_selection_line;      // around the marquee. Alpha 0: graph_node_selected
+    Color graph_node_header;         // of nodes without a color of their own
+    Color graph_node_bg_selected;    // alpha 0: as the others
+    Color graph_node_selected_more;  // around selected nodes that aren't the active one. Alpha 0: graph_node_selected
     u32 graph_style;           // E_UI_GRAPH_STYLE
-    f32 graph_wire_curvature;  // Bezier handle ratio (0: style default)
+    f32 graph_wire_curvature;  // Bezier handle ratio (0: as in the program the style is from)
     //END Graph
 } UI_THEME;
 //END Theme

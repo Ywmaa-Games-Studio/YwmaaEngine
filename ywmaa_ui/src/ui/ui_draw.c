@@ -793,6 +793,28 @@ static void draw_line_quad(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f
     }
 }
 
+// With soft edges, unlike draw_line_quad: a turned box. is_round: its ends are half circles, so that the parts of a curve join.
+static void draw_line_smooth(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f32 thickness, b8 is_round, Vector4 color, UI_RECT scissor) {
+    const f32 dx = x1 - x0, dy = y1 - y0, len = ysqrt(dx * dx + dy * dy);
+    if (len < 0.001f || thickness <= 0.0f) return;
+    const f32 hh = thickness * 0.5f, hw = len * 0.5f + (is_round ? hh : 0.0f), cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+    // One pixel more on each side, where the edges fade out.
+    const f32 ux = dx / len, uy = dy / len, w = hw + 1.0f, h = hh + 1.0f;
+    const UI_RECT bounds = {(x0 < x1 ? x0 : x1) - h, (y0 < y1 ? y0 : y1) - h, (dx < 0.0f ? -dx : dx) + h * 2.0f, (dy < 0.0f ? -dy : dy) + h * 2.0f};
+    if (!rects_overlap(bounds, scissor)) return;
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    const f32 lx[4] = {-w, w, -w, w}, ly[4] = {-h, h, h, -h};
+    for (u32 i = 0; i < 4; ++i) {
+        v[i].position = (Vector2){{{cx + lx[i] * ux - ly[i] * uy, cy + lx[i] * uy + ly[i] * ux}}};
+        v[i].texcoord = (Vector2){{{UI_LINE_TEXCOORD, UI_LINE_TEXCOORD}}};
+        v[i].color = color;
+        v[i].rect = (Vector4){{{lx[i], ly[i], hw, hh}}};
+        v[i].params = (Vector4){{{is_round ? hh : 0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        v[i].border_color = (Vector4){0};
+    }
+}
+
 static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     draw_box(list, box, scale, scissor);
     const UI_PAINT_LIST* paint = box->paint;
@@ -840,12 +862,17 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
                 quad_write(v, cx - r, cy - r, cx + r, cy + r, 0.0f, 0.0f, 0.0f, 0.0f, c->color, params, none);
             } break;
             case UI_PAINT_LINE: {
-                draw_line_quad(list, ox + c->p[0] * scale, oy + c->p[1] * scale,
-                               ox + c->p[2] * scale, oy + c->p[3] * scale,
-                               c->thickness * scale, c->color, clip);
+                const f32 x0 = ox + c->p[0] * scale, y0 = oy + c->p[1] * scale, x1 = ox + c->p[2] * scale, y1 = oy + c->p[3] * scale;
+                // Those along the pixels stay sharp, like the lines of a grid.
+                if (x0 == x1 || y0 == y1) draw_line_quad(list, x0, y0, x1, y1, c->thickness * scale, c->color, clip);
+                else draw_line_smooth(list, x0, y0, x1, y1, c->thickness * scale, false, c->color, clip);
             } break;
             case UI_PAINT_BEZIER: {
-                const u32 segs = 20;
+                // Its handles are as long as it at most, so this is near its length.
+                const f32 reach = ((c->p[6] > c->p[0] ? c->p[6] - c->p[0] : c->p[0] - c->p[6]) + (c->p[7] > c->p[1] ? c->p[7] - c->p[1] : c->p[1] - c->p[7])) * scale;
+                const u32 segs = reach < 160.0f ? 16 : reach > 640.0f ? 64 : (u32)(reach * 0.1f);
+                // Round ends would be seen twice where a color lets something through.
+                const b8 is_round = c->color.a >= 1.0f;
                 f32 px = ox + c->p[0] * scale, py = oy + c->p[1] * scale;
                 for (u32 s = 1; s <= segs; ++s) {
                     f32 t = (f32)s / (f32)segs;
@@ -853,7 +880,7 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
                     f32 b0 = it * it * it, b1 = 3.0f * it * it * t, b2 = 3.0f * it * t * t, b3 = t * t * t;
                     f32 nx = ox + (b0 * c->p[0] + b1 * c->p[2] + b2 * c->p[4] + b3 * c->p[6]) * scale;
                     f32 ny = oy + (b0 * c->p[1] + b1 * c->p[3] + b2 * c->p[5] + b3 * c->p[7]) * scale;
-                    draw_line_quad(list, px, py, nx, ny, c->thickness * scale, c->color, clip);
+                    draw_line_smooth(list, px, py, nx, ny, c->thickness * scale, is_round, c->color, clip);
                     px = nx;
                     py = ny;
                 }
@@ -871,6 +898,23 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
                 v[1].color = c->color3;
                 v[2].color = c->color4;
                 v[3].color = c->color2;
+            } break;
+            case UI_PAINT_DOTS: {
+                const f32 step = c->p[2] * scale, size = c->p[3] * scale;
+                if (step < 2.0f || size <= 0.0f) break;
+                const f32 whole = size < 1.0f ? 1.0f : floor_f(size + 0.5f);
+                const f32 right = clip.x + clip.w, bottom = clip.y + clip.h;
+                const Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+                for (f32 y = oy + c->p[1] * scale; y - size < bottom && y < oy + c->p[5] * scale; y += step) {
+                    if (y + size < clip.y) continue;
+                    for (f32 x = ox + c->p[0] * scale; x - size < right && x < ox + c->p[4] * scale; x += step) {
+                        if (x + size < clip.x) continue;
+                        UI_VERTEX* v = quad_push(list, 0, clip);
+                        if (!v) break;
+                        const f32 x0 = floor_f(x - whole * 0.5f + 0.5f), y0 = floor_f(y - whole * 0.5f + 0.5f);
+                        quad_write(v, x0, y0, x0 + whole, y0 + whole, 0.0f, 0.0f, 0.0f, 0.0f, c->color, params, none);
+                    }
+                }
             } break;
             case UI_PAINT_TEXT: {
                 if (!paint->text || c->text_length == 0 || !config->fonts || !config->text_arena) break;

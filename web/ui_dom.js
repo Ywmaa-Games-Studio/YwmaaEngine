@@ -1419,6 +1419,12 @@ Module['uiDom'] = (function () {
                 ctx.stroke();
             } else if (op === 6) {  // GRADIENT_RECT (exact 4-corner bilinear interpolation)
                 drawBilinearGradient(ctx, p0, p1, p2, p3, f, w0);
+            } else if (op === 8) {  // DOTS
+                ctx.fillStyle = c1;
+                for (let y = p1; p2 > 0 && y - p3 / 2 < p5; y += p2) {
+                    for (let x = p0; x - p3 / 2 < p4; x += p2) ctx.rect(x - p3 / 2, y - p3 / 2, p3, p3);
+                }
+                ctx.fill();
             } else if (op === 7 && textRaw && tLen > 0) {  // TEXT
                 ctx.fillStyle = c1;
                 ctx.font = `${thickness || 14}px ${getComputedStyle(root).fontFamily}`;

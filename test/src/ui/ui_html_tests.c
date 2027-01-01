@@ -618,7 +618,7 @@ u8 ui_paint_and_html_canvas() {
     expect_should_be(0, idle.ops[UI_HTML_OP_SET_PAINT]);
     html_end();
 
-    // Verify RENDERED quad emission (1 bg + 1 rect + 1 circle + 1 line + 20 bezier + 1 gradient = 25 quads in 1 batch).
+    // Verify RENDERED quad emission (1 bg + 1 rect + 1 circle + 1 line + 16 bezier + 1 gradient = 21 quads in 1 batch).
     UI_CONFIG rconfig = {.default_backend = UI_BACKEND_RENDERED};
     UI_CONTEXT rctx;
     ui_context_create(&rconfig, &rctx);
@@ -636,7 +636,7 @@ u8 ui_paint_and_html_canvas() {
     ui_draw_list_create(64, &draw_list);
     UI_DRAW_CONFIG dcfg = {.viewport_width = 800, .viewport_height = 600, .scale = 1};
     ui_draw_build(&rctx, &dcfg, &draw_list);
-    expect_should_be(25, draw_list.quad_count);
+    expect_should_be(21, draw_list.quad_count);
     expect_should_be(2, draw_list.batch_count);  // 1 bg box + 1 clipped custom paint batch
 
     // Verify horizontal UI_PAINT_LINE quad has the exact same triangle winding sign as UI_PAINT_RECT

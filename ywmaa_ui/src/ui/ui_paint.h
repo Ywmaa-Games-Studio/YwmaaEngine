@@ -13,7 +13,8 @@ typedef enum E_UI_PAINT_OP {
     UI_PAINT_LINE = 4,
     UI_PAINT_BEZIER = 5,
     UI_PAINT_GRADIENT_RECT = 6,
-    UI_PAINT_TEXT = 7
+    UI_PAINT_TEXT = 7,
+    UI_PAINT_DOTS = 8  // squares in rows and columns, as one command
 } E_UI_PAINT_OP;
 
 // Flat, pointer-free, 128-byte command record (32 little-endian u32 words) for trivial
@@ -50,5 +51,7 @@ YAPI void ui_paint_rect_outline(UI_PAINT_LIST* list, f32 x, f32 y, f32 w, f32 h,
 YAPI void ui_paint_circle(UI_PAINT_LIST* list, f32 cx, f32 cy, f32 r, Color color);
 YAPI void ui_paint_line(UI_PAINT_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f32 thickness, Color color);
 YAPI void ui_paint_bezier(UI_PAINT_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3, f32 thickness, Color color);
+// Squares of this size, centred on (x + n * step, y + n * step), up to the far edges of the area. The area starts at 0, 0.
+YAPI void ui_paint_dots(UI_PAINT_LIST* list, f32 x, f32 y, f32 step, f32 size, f32 area_w, f32 area_h, Color color);
 YAPI void ui_paint_gradient_rect(UI_PAINT_LIST* list, f32 x, f32 y, f32 w, f32 h, Color tl, Color tr, Color br, Color bl);
 YAPI void ui_paint_text(UI_PAINT_LIST* list, f32 x, f32 y, f32 font_size, Color color, const char* text);

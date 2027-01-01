@@ -14,7 +14,8 @@ typedef enum E_UI_SOCKET_TYPE {
     UI_SOCKET_INT = 4,
     UI_SOCKET_BOOL = 5,
     UI_SOCKET_CUSTOM = 6,
-    UI_SOCKET_EXEC = 7
+    UI_SOCKET_EXEC = 7,  // what runs next
+    UI_SOCKET_POSE = 8   // of a skeleton
 } E_UI_SOCKET_TYPE;
 
 typedef enum E_UI_GRAPH_PRESET {
@@ -132,6 +133,21 @@ typedef enum E_UI_GRAPH_KEY {
     UI_GRAPH_KEY_DELETE      // X or Delete
 } E_UI_GRAPH_KEY;
 
+typedef struct UI_GRAPH_NODE_DESC {
+    u32 id;
+    const char* title;
+    const char* icon;         // of ui_icons.h, for what kind of node it is. Only UI_GRAPH_STYLE_UNREAL shows it. May be 0
+    const char* status_icon;  // shown in all styles, like a breakpoint. May be 0
+    Color status_color;
+    Color color;              // of the header. Alpha 0: UI_THEME.graph_node_header
+    Color outline;            // alpha 0: none. Behind the one of selected nodes
+    Vector2* position;
+    f32 width;
+    b8* is_collapsed;         // 0: can't be
+    b8 is_selected;
+    b8 is_active;             // the one of the selected nodes that is shown in an inspector
+} UI_GRAPH_NODE_DESC;
+
 #define UI_GRAPH_MIN_ZOOM 0.45f
 #define UI_GRAPH_MAX_ZOOM 1.65f
 
@@ -149,14 +165,19 @@ YAPI void ui_graph_draw_selection_box(UI_PAINT_LIST* paint, const UI_GRAPH_STATE
 YAPI void ui_graph_wire(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color);
 YAPI void ui_graph_arrow(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color, f32 curve_offset);
 YAPI void ui_graph_link_draw_preview(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state);
+// The program's name for the graph, large in a corner. Only in UI_GRAPH_STYLE_UNREAL.
+YAPI void ui_graph_draw_watermark(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, const char* text);
+// How high a node with so many rows of sockets is, in the world.
+YAPI f32 ui_graph_node_height(const UI_GRAPH_STATE* state, u32 row_count);
 YAPI f32 ui_graph_socket_anchor_y(const UI_GRAPH_STATE* state, f32 node_y, b8 collapsed, u32 row_idx);
 
 // Blender-style node container. Returns false if culled off-screen (caller must skip body and NOT call ui_graph_node_end).
 YAPI b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Color header_color, Vector2* world_pos, f32 world_width, b8* collapsed, b8 selected, b8* out_clicked);
+YAPI b8 ui_graph_node_begin_ex(UI_GRAPH_STATE* state, const UI_GRAPH_NODE_DESC* desc, b8* out_clicked);
 YAPI void ui_graph_node_end(void);
 
 // Typed socket row inside an open node. Reports world-space anchor in *out_world_pos (even when collapsed).
-// Returns true if the socket was clicked/interacted with.
+// Returns true if the socket was clicked/interacted with. custom_color with an alpha is used in place of the type's color.
 YAPI b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_output, E_UI_SOCKET_TYPE type, Color custom_color, const char* label, b8 is_linked, Vector2* out_world_pos);
 // Like ui_graph_socket, but leaves the horizontal socket row open for inline widgets (e.g. default value editors).
 // Returns true when expanded (caller must call ui_graph_socket_row_end); returns false when collapsed (do NOT call end).

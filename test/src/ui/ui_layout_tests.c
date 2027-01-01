@@ -2725,16 +2725,13 @@ static u8 ui_graph_theme_styles(void) {
         ui_end_frame();
 
         expect_to_be_true(grid_cmds[s] > 0 && grid_cmds[s] <= 256);
-        if (styles[s] == UI_GRAPH_STYLE_BLENDER) {
-            expect_should_be(UI_PAINT_RECT, pl->cmds[0].op);
-        } else {
-            expect_should_be(UI_PAINT_LINE, pl->cmds[0].op);
-        }
+        // Blender and Godot have dots, Unreal lines.
+        expect_should_be(styles[s] == UI_GRAPH_STYLE_UNREAL ? UI_PAINT_LINE : UI_PAINT_DOTS, pl->cmds[0].op);
     }
 
-    // Unreal draws a casing pass behind wires (2 bezier commands per wire).
-    expect_should_be(1, wire_cmds[0]);
-    expect_should_be(2, wire_cmds[1]);
+    // Blender draws a dark outline behind wires (2 bezier commands per wire).
+    expect_should_be(2, wire_cmds[0]);
+    expect_should_be(1, wire_cmds[1]);
     expect_should_be(1, wire_cmds[2]);
 
     // Check angular (Cyberpunk) + exec pin corner radius vs Blender/Godot.

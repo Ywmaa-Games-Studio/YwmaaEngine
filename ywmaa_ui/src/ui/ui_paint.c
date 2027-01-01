@@ -71,6 +71,15 @@ void ui_paint_circle(UI_PAINT_LIST* list, f32 cx, f32 cy, f32 r, Color color) {
     cmd_hash(list, c);
 }
 
+void ui_paint_dots(UI_PAINT_LIST* list, f32 x, f32 y, f32 step, f32 size, f32 area_w, f32 area_h, Color color) {
+    if (step < 2.0f || size <= 0.0f) return;  // they would touch
+    UI_PAINT_CMD* c = cmd_push(list, UI_PAINT_DOTS);
+    if (!c) return;
+    c->p[0] = x; c->p[1] = y; c->p[2] = step; c->p[3] = size; c->p[4] = area_w; c->p[5] = area_h;
+    c->color = color;
+    cmd_hash(list, c);
+}
+
 void ui_paint_line(UI_PAINT_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f32 thickness, Color color) {
     UI_PAINT_CMD* c = cmd_push(list, UI_PAINT_LINE);
     if (!c) return;

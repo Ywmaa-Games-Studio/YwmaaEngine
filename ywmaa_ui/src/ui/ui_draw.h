@@ -9,6 +9,9 @@
 
 struct LINEAR_ALLOCATOR;
 
+// The texcoord of a line with soft edges, which is a turned box. Boxes have 0, and neither reads a texture.
+#define UI_LINE_TEXCOORD -1.0f
+
 typedef struct UI_DRAW_BATCH {
     u32 first_quad;
     u32 quad_count;

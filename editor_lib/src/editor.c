@@ -974,8 +974,11 @@ static void shortcuts_update(EDITOR* editor) {
 
     if (!editor->is_embedded) {
         if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
-        if (input_is_key_just_pressed(KEY_F9)) editor->memory_overlay.open = !editor->memory_overlay.open;
-        if (input_is_key_just_pressed(KEY_F10)) editor->profiler.open = !editor->profiler.open;
+        // The code has some of these itself: breakpoints and steps, and with Shift upper and lower case.
+        const b8 is_code = panel_script_code_has_keys(editor);
+        performance_overlay_key_set(is_code ? (E_KEYS)0 : KEY_F3);  // the next match there
+        if (input_is_key_just_pressed(KEY_F9) && !is_code) editor->memory_overlay.open = !editor->memory_overlay.open;
+        if (input_is_key_just_pressed(KEY_F10) && !is_code) editor->profiler.open = !editor->profiler.open;
         const b8 has_scene = editor->has_project, shift = editor->shortcut_shift;
         if (editor->shortcut == KEY_O) editor_dialog_open(editor, has_scene && !shift ? EDITOR_DIALOG_SCENE_OPEN : EDITOR_DIALOG_PROJECT_OPEN);
         if (editor->shortcut == KEY_N && has_scene) editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
@@ -991,7 +994,7 @@ static void shortcuts_update(EDITOR* editor) {
         if (editor->shortcut == KEY_TAB && has_scene) editor_scene_tabs_step(editor, shift ? -1 : 1);
         if (editor->shortcut == KEY_B && has_scene) editor_game_lib_build(editor);
         if (editor->shortcut == KEY_Q) editor_request(editor, EDITOR_REQUEST_QUIT, 0);
-        if (editor_play_is_there(editor)) {
+        if (editor_play_is_there(editor) && !(is_code && editor->key_shift)) {
             if (input_is_key_just_pressed(KEY_F5)) {
                 if (editor->key_shift) editor_play_stop(editor);
                 else editor_request(editor, EDITOR_REQUEST_PLAY, 0);

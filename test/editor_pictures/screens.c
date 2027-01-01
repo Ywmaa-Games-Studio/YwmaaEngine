@@ -443,6 +443,62 @@ static void script_graph_add_menu_begin(void) {
     editor->script_graph.add_menu_requested = true;
     editor->script_graph.add_menu_pos = (Vector2){{{420.0f, 120.0f}}};
 }
+static const char code_text[] =
+    "# Walks back and forth, and turns at the ends.\n"
+    "@export var speed: float = 4.0;\n"
+    "var direction: float = 1.0;\n"
+    "const LIMIT: float = 10.0;\n"
+    "\n"
+    "func turned(x: float) -> bool {\n"
+    "    return abs(x) > LIMIT;\n"
+    "}\n"
+    "\n"
+    "func on_update(dt: float) {\n"
+    "    var x: float = position.x + speed * direction * dt;\n"
+    "    if (turned(x)) {\n"
+    "        direction = -direction;\n"
+    "        print(\"turned\");\n"
+    "    } else {\n"
+    "        translate(Vector3(speed * direction * dt, 0.0, 0.0));\n"
+    "    }\n"
+    "    \n"
+    "}\n";
+
+static void script_code_begin(void) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/assets/scripts/demo.yscript", project_folder);
+    text_write(path, code_text);
+    asset_registry_scan(resource_system_registry(), false, 0);
+    panel_script_graph_open_path(editor, "res://scripts/demo.yscript");
+    panes_show(EDITOR_PANE_SCRIPT_CODE, EDITOR_PANE_SCRIPT_CODE, 0.0f);
+    if (editor->script_graph.graph) yscript_graph_breakpoint_toggle_line(editor->script_graph.graph, 13U);
+}
+static void script_code_caret_set(const char* before) {
+    const char* at = strstr(editor->script_graph.code_buf, before);
+    if (!at) return;
+    editor->script_graph.code.pending_caret_offset = editor->script_graph.code.pending_anchor_offset = (u32)(at - editor->script_graph.code_buf);
+    editor->script_graph.code.has_pending_caret = true;
+}
+static void script_code_use(u32 now, UI_INPUT* input) {
+    (void)input;
+    if (now == 3) script_code_caret_set("direction = -");
+}
+static void script_code_complete_use(u32 now, UI_INPUT* input) {
+    (void)input;
+    if (now == 3) {
+        script_code_caret_set("    \n}");
+        editor->script_graph.code.pending_caret_offset += 4;
+        editor->script_graph.code.pending_anchor_offset += 4;
+    }
+    if (now == 7) ui_event_char('s');
+    if (now == 8) ui_event_key(UI_KEY_DOWN, 0);
+}
+static void script_code_find_use(u32 now, UI_INPUT* input) {
+    (void)input;
+    if (now == 3) script_code_caret_set("direction * dt;");
+    if (now == 5) ui_event_key(UI_KEY_R, UI_MODIFIER_SHORTCUT);
+    if (now == 7) ui_event_paste("direction", 9);
+}
 static void script_graph_end(void) {
     char path[VFS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/assets/scripts/demo.yscript", project_folder);
@@ -712,6 +768,15 @@ static const SCREEN screens[] = {
     {"script-graph-far-compact", 1280, 760, COMPACT, script_graph_far_begin},
     {"script-graph-arrange-compact", 1280, 760, COMPACT, script_graph_arrange_begin},
     {"script-graph-add-menu-compact", 1280, 760, COMPACT, script_graph_add_menu_begin, .theme = EDITOR_THEME_UNREAL},
+#endif
+#if defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
+    {"script-code-compact", 1100, 680, COMPACT, script_code_begin, script_code_use},
+    {"script-code-touch", 1280, 860, TOUCH, script_code_begin, script_code_complete_use},
+    {"script-code-unreal-compact", 900, 600, COMPACT, script_code_begin, script_code_complete_use, .theme = EDITOR_THEME_UNREAL},
+    {"script-code-blender-compact", 900, 600, COMPACT, script_code_begin, script_code_complete_use, .theme = EDITOR_THEME_BLENDER},
+    {"script-code-godot-compact", 900, 600, COMPACT, script_code_begin, script_code_complete_use, .theme = EDITOR_THEME_GODOT},
+    {"script-code-light-compact", 900, 600, COMPACT, script_code_begin, script_code_find_use, .theme = EDITOR_THEME_LIGHT},
+    {"script-code-cyberpunk-compact", 900, 600, COMPACT, script_code_begin, script_code_find_use, .theme = EDITOR_THEME_CYBERPUNK},
 #endif
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},
     {"help-search-touch", 700, 340, TOUCH, help_begin, help_search_use},

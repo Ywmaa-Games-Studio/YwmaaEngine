@@ -20,9 +20,19 @@ struct YSCRIPT_RUNTIME;
 #if defined(YUI_YWMAA) && defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
 #include <ui/ui_types.h>
 
-#define SC_MAX_COMPLETIONS 16U
+#define SC_MAX_COMPLETIONS 64U
+#define SC_COMPLETION_ROWS 10U  // shown at once
 #define SC_MAX_WATCHES     16U
 #define SC_WATCH_EXPR_MAX  128U
+
+typedef enum E_SCRIPT_CODE_BAR {
+    SCRIPT_CODE_BAR_NONE = 0,
+    SCRIPT_CODE_BAR_FIND,
+    SCRIPT_CODE_BAR_REPLACE,
+    SCRIPT_CODE_BAR_LINE,
+    SCRIPT_CODE_BAR_FUNCTION,
+    SCRIPT_CODE_BAR_RENAME
+} E_SCRIPT_CODE_BAR;
 
 typedef struct PANEL_SCRIPT_DEBUG_SESSION {
     struct YSCRIPT_RUNTIME* rt;
@@ -60,6 +70,8 @@ typedef struct PANEL_SCRIPT_CODE_STATE {
     YSCRIPT_COMPLETION ac_items[SC_MAX_COMPLETIONS];
     u32 ac_count;
     i32 ac_selected;
+    u32 ac_top;  // the first one that is shown
+    UI_ID list_id;
     u32 ac_replace_start;
     u32 ac_replace_end;
     u32 ac_trigger_cursor;
@@ -85,7 +97,23 @@ typedef struct PANEL_SCRIPT_CODE_STATE {
     UI_ID area_id;
     u32 last_cursor;
     u32 pending_caret_offset;
+    u32 pending_anchor_offset;  // the other end of what is selected then
     b8 has_pending_caret;
+    b8 wants_reveal;  // what was found, or else the caret
+    b8 skips_char;
+    u8 command;       // of the keys of this frame
+    f32 font_scale;   // 0: 1
+
+    // The bar above the text: Find, Replace and where to go.
+    u8 bar;  // E_SCRIPT_CODE_BAR
+    b8 bar_is_new;
+    UI_ID bar_id;  // its field with the keys
+    b8 find_matches_case;
+    char find_buf[128];
+    char replace_buf[128];
+    char bar_buf[64];
+    char rename_from[64];
+    u32 found_start, found_end;
 } PANEL_SCRIPT_CODE_STATE;
 
 void panel_script_code_init(PANEL_SCRIPT_CODE_STATE* state);
@@ -112,6 +140,8 @@ void panel_script_code_watch_remove(struct EDITOR* editor, u32 index);
 void panel_script_graph_conflict_banner_build(struct EDITOR* editor);
 void panel_script_graph_empty_state_build(struct EDITOR* editor, const char* key, const char* heading, const char* body);
 
+/** @brief Whether the text has the keys now. */
+b8 panel_script_code_has_keys(const struct EDITOR* editor);
 void panel_script_code_build(struct EDITOR* editor);
 
 #else
@@ -134,6 +164,7 @@ static inline void panel_script_code_debug_stop(struct EDITOR* editor) { (void)e
 static inline void panel_script_code_debug_sync_breakpoints(struct EDITOR* editor) { (void)editor; }
 static inline b8 panel_script_code_watch_add(struct EDITOR* editor, const char* expr) { (void)editor; (void)expr; return false; }
 static inline void panel_script_code_watch_remove(struct EDITOR* editor, u32 index) { (void)editor; (void)index; }
+static inline b8 panel_script_code_has_keys(const struct EDITOR* editor) { (void)editor; return false; }
 static inline void panel_script_code_build(struct EDITOR* editor) { (void)editor; }
 
 #endif

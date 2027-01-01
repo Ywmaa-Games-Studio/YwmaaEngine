@@ -5,9 +5,11 @@
 #if defined(YUI_YWMAA) && defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
 
 #include <assets/asset_registry.h>
+#include <core/logger.h>
 #include <core/ymemory.h>
 #include <core/yname.h>
 #include <core/ystring.h>
+#include <editor_code_keys.h>
 #include <editor_internal.h>
 #include <io/file_watch.h>
 #include <io/filesystem.h>
@@ -470,6 +472,187 @@ static u8 test_editor_script_code_ide_and_debugger(void) {
     return true;
 }
 
+// A "|" in a text is the caret, and a "[" the other end of what is selected.
+static b8 code_key_gives(const char* before, E_UI_KEY key, u32 modifiers, const char* after) {
+    char text[512], got[520];
+    UI_TEXT_EDIT_STATE state = {0};
+    u32 length = 0;
+    b8 has_anchor = false;
+    for (const char* c = before; *c; ++c) {
+        if (*c == '|') state.cursor = length;
+        else if (*c == '[') state.anchor = length, has_anchor = true;
+        else text[length++] = *c;
+    }
+    text[length] = 0;
+    if (!has_anchor) state.anchor = state.cursor;
+    UI_TEXT_EDIT_BUFFER edit = {.text = text, .length = length, .capacity = sizeof(text), .is_multiline = true};
+    const UI_KEY_EVENT event = {.type = UI_KEY_EVENT_KEY, .key = key, .modifiers = modifiers};
+    (void)editor_code_key_apply(&edit, &state, &event);
+    u32 count = 0;
+    for (u32 i = 0; i <= edit.length; ++i) {
+        if (state.anchor == i && state.anchor != state.cursor) got[count++] = '[';
+        if (state.cursor == i) got[count++] = '|';
+        if (i < edit.length) got[count++] = text[i];
+    }
+    got[count] = 0;
+    if (strcmp(got, after) == 0) return true;
+    PRINT_ERROR("Key %u (modifiers %u): got\n%s\ninstead of\n%s", key, modifiers, got, after);
+    return false;
+}
+
+static u8 test_editor_code_keys(void) {
+    const u32 ctrl = UI_MODIFIER_SHORTCUT, shift = UI_MODIFIER_SHIFT, alt = UI_MODIFIER_ALT;
+    // Lines: move, delete, duplicate, join.
+    expect_to_be_true(code_key_gives("a\nb|b\nc", UI_KEY_UP, alt, "b|b\na\nc"));
+    expect_to_be_true(code_key_gives("a\nb|b\nc", UI_KEY_DOWN, alt, "a\nc\nb|b"));
+    expect_to_be_true(code_key_gives("a|\nb", UI_KEY_UP, alt, "a|\nb"));
+    expect_to_be_true(code_key_gives("a\nb|b\nc", UI_KEY_K, ctrl | shift, "a\nc|"));
+    expect_to_be_true(code_key_gives("a|a\nb", UI_KEY_DOWN, ctrl | alt, "aa\na|a\nb"));
+    // Comments: on, and off again.
+    expect_to_be_true(code_key_gives("    a|b", UI_KEY_K, ctrl, "    # a|b"));
+    expect_to_be_true(code_key_gives("    # a|b", UI_KEY_SLASH, ctrl, "    a|b"));
+    // Indents.
+    expect_to_be_true(code_key_gives("[a\nb|", UI_KEY_TAB, 0, "[    a\n    b|"));
+    expect_to_be_true(code_key_gives("    a|", UI_KEY_TAB, shift, "a|"));
+    expect_to_be_true(code_key_gives("{|", UI_KEY_ENTER, 0, "{\n    |"));
+    // New lines around this one.
+    expect_to_be_true(code_key_gives("a|b\nc", UI_KEY_ENTER, ctrl, "ab\n|\nc"));
+    expect_to_be_true(code_key_gives("c\na|b", UI_KEY_ENTER, ctrl | shift, "c\n|\nab"));
+    // Words, and upper and lower case.
+    expect_to_be_true(code_key_gives("one tw|o", UI_KEY_G, alt, "one [two|"));
+    expect_to_be_true(code_key_gives("[ab|", UI_KEY_F4, shift, "[AB|"));
+    expect_to_be_true(code_key_gives("[AB|", UI_KEY_F5, shift, "[ab|"));
+    expect_to_be_true(code_key_gives("[ab|", UI_KEY_F6, shift, "[Ab|"));
+
+    char text[128] = "a_b = a + \"a\" # a\nA = a";
+    UI_TEXT_EDIT_BUFFER edit = {.text = text, .length = (u32)strlen(text), .capacity = sizeof(text), .is_multiline = true};
+    UI_TEXT_EDIT_STATE state = {0};
+    expect_should_be(2U, editor_code_name_replace(&edit, &state, "a", "long"));
+    expect_to_be_true(strcmp(text, "a_b = long + \"a\" # a\nA = long") == 0);
+    u32 at = 0, index = 0;
+    expect_to_be_true(editor_code_find(text, edit.length, "LONG", 7, false, false, &at) && at == 25U);
+    expect_to_be_true(editor_code_find(text, edit.length, "long", 25U, true, true, &at) && at == 6U);
+    expect_to_be_true(editor_code_find(text, edit.length, "long", 26U, false, true, &at) && at == 6U);  // around the end
+    expect_to_be_false(editor_code_find(text, edit.length, "LONG", 0, false, true, &at));
+    expect_should_be(2U, editor_code_find_count(text, edit.length, "long", true, 25U, &index));
+    expect_should_be(2U, index);
+    expect_should_be(2U, editor_code_replace_all(&edit, &state, "long", "x", true));
+    expect_to_be_true(strcmp(text, "a_b = x + \"a\" # a\nA = x") == 0);
+    return true;
+}
+
+static void sg_code_frame(EDITOR* editor) {
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1100.0f, 680.0f);
+    panel_script_code_build(editor);
+    ui_end_frame();
+}
+
+static void sg_code_type(EDITOR* editor, const char* text) {
+    for (const char* c = text; *c; ++c) {
+        ui_event_char((u32)(u8)*c);
+        sg_code_frame(editor);
+    }
+}
+
+static void sg_code_press(EDITOR* editor, E_UI_KEY key, u32 modifiers) {
+    ui_event_key(key, modifiers);
+    sg_code_frame(editor);
+    sg_code_frame(editor);
+}
+
+static u8 test_editor_script_code_keys_in_pane(void) {
+    if (!yname_system_init()) return false;
+    const char* source = "func on_update(dt: float) {\n    \n}\n";
+    EDITOR* editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
+    memset(editor, 0, sizeof(EDITOR));
+    editor->is_open = true;
+    editor_context_init(editor);
+    panel_script_graph_init(&editor->script_graph);
+    PANEL_SCRIPT_GRAPH_STATE* st = &editor->script_graph;
+    PANEL_SCRIPT_CODE_STATE* code = &st->code;
+    st->graph = yscript_graph_from_source(source, strlen(source), 0);
+    st->current_text = string_duplicate(source);
+    st->saved_text = string_duplicate(source);
+    UI_CONTEXT ui;
+    ui_context_create(&(UI_CONFIG){.measure_text = sg_measure_text, .default_backend = UI_BACKEND_RENDERED}, &ui);
+    ui_context_set_current(&ui);
+    sg_code_frame(editor);
+    ui_focus_set(code->area_id);
+    ui.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 32, .anchor = 32};
+    sg_code_frame(editor);
+
+    // Typing opens the list; Enter puts in what is chosen, with the caret where its arguments go, and doesn't make a line.
+    sg_code_type(editor, "transl");
+    expect_to_be_true(code->ac_open && code->ac_count > 0);
+    expect_to_be_true(strcmp(code->ac_items[0].label, "translate") == 0);
+    sg_code_press(editor, UI_KEY_ENTER, 0);
+    expect_to_be_false(code->ac_open);
+    expect_to_be_true(strstr(st->code_buf, "{\n    translate()\n}") != 0);
+    expect_should_be(32U + 10U, ui.focus_edit.cursor);
+
+    // Escape closes it, and Ctrl+Space opens it again. Down goes to the next one.
+    sg_code_type(editor, "d");
+    expect_to_be_true(code->ac_open);
+    sg_code_press(editor, UI_KEY_ESCAPE, 0);
+    expect_to_be_false(code->ac_open);
+    expect_should_be(code->area_id, ui_focus_get());
+    sg_code_press(editor, UI_KEY_SPACE, UI_MODIFIER_SHORTCUT);
+    expect_to_be_true(code->ac_open && code->ac_count > 1);
+    sg_code_press(editor, UI_KEY_DOWN, 0);
+    expect_should_be(1, code->ac_selected);
+    sg_code_press(editor, UI_KEY_UP, 0);
+    sg_code_press(editor, UI_KEY_UP, 0);
+    expect_should_be((i32)code->ac_count - 1, code->ac_selected);
+    sg_code_press(editor, UI_KEY_ESCAPE, 0);
+
+    // Tab takes the place of the whole word.
+    ui.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 35, .anchor = 35};  // tra|nslate
+    sg_code_press(editor, UI_KEY_SPACE, UI_MODIFIER_SHORTCUT);
+    expect_to_be_true(code->ac_open);
+    for (u32 i = 0; i < code->ac_count && strcmp(code->ac_items[code->ac_selected].label, "translate") != 0; ++i) sg_code_press(editor, UI_KEY_DOWN, 0);
+    sg_code_press(editor, UI_KEY_TAB, 0);
+    expect_to_be_true(strstr(st->code_buf, "{\n    translate(d)\n}") != 0);
+
+    // Undo goes back over it, also when the text area itself knows nothing anymore.
+    sg_code_press(editor, UI_KEY_K, UI_MODIFIER_SHORTCUT);
+    expect_to_be_true(strstr(st->code_buf, "#") != 0);
+    sg_code_press(editor, UI_KEY_Z, UI_MODIFIER_SHORTCUT);
+    expect_to_be_true(strstr(st->code_buf, "#") == 0);
+    expect_to_be_true(strcmp(st->code_buf, st->current_text) == 0);
+
+    // Breakpoint, find, go to a line.
+    ui.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 33, .anchor = 33};
+    sg_code_press(editor, UI_KEY_F9, 0);
+    expect_to_be_true(yscript_graph_breakpoint_has_line(st->graph, 2U));
+    sg_code_press(editor, UI_KEY_F, UI_MODIFIER_SHORTCUT);
+    expect_should_be(SCRIPT_CODE_BAR_FIND, code->bar);
+    expect_should_not_be(code->area_id, ui_focus_get());
+    sg_code_type(editor, "dt");
+    expect_should_be(15U, code->found_start);
+    sg_code_press(editor, UI_KEY_ESCAPE, 0);
+    expect_should_be(SCRIPT_CODE_BAR_NONE, code->bar);
+    expect_should_be(code->area_id, ui_focus_get());
+    expect_to_be_true(ui.focus_edit.anchor == 15U && ui.focus_edit.cursor == 17U);
+    snprintf(code->find_buf, sizeof(code->find_buf), "t");
+    ui.focus_edit = (UI_TEXT_EDIT_STATE){.cursor = 0, .anchor = 0};
+    sg_code_press(editor, UI_KEY_F3, 0);
+    const u32 first = ui.focus_edit.anchor;
+    sg_code_press(editor, UI_KEY_F3, 0);
+    expect_to_be_true(ui.focus_edit.anchor > first);
+    sg_code_press(editor, UI_KEY_F3, UI_MODIFIER_SHIFT);
+    expect_should_be(first, ui.focus_edit.anchor);
+    sg_code_press(editor, UI_KEY_G, UI_MODIFIER_SHORTCUT);
+    sg_code_type(editor, "3");
+    sg_code_press(editor, UI_KEY_ENTER, 0);
+    expect_should_be((u32)(strchr(st->code_buf, '}') - st->code_buf), ui.focus_edit.cursor);
+
+    panel_script_graph_destroy(st);
+    ui_context_destroy(&ui);
+    yfree(editor);
+    return true;
+}
+
 static const UI_BOX* sg_box_find(const UI_CONTEXT* ui, const char* name) {
     for (u32 i = 1; i < ui->box_capacity; ++i) {
         const UI_BOX* box = &ui->boxes[i];
@@ -562,6 +745,8 @@ static u8 test_editor_script_graph_categorized_add_menu(void) {
 void editor_script_graph_register_tests(void) {
     test_manager_register_test(test_editor_script_graph_panel_roundtrip_undo_save, "Script Graph Panel: live bi-directional sync, Code node, undo/redo, save, and test tick");
     test_manager_register_test(test_editor_anim_and_script_graph_unification, "Graph Panels: anim link-drop auto-wiring, SM drop, multi-select, and presets");
+    test_manager_register_test(test_editor_code_keys, "Script Code: lines, comments, indents, case, find and rename by keys");
+    test_manager_register_test(test_editor_script_code_keys_in_pane, "Script Code Panel: completion list by keys, undo, breakpoint, find and go to line");
     test_manager_register_test(test_editor_script_code_ide_and_debugger, "Script Code Panel: highlight runs, diagnostics, autocomplete, synced breakpoints, VM debugger");
     test_manager_register_test(test_editor_script_graph_categorized_add_menu, "Script Graph Panel: categorized scrollable Add menu and search submit");
 }

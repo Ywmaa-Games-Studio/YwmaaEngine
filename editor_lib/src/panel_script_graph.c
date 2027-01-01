@@ -44,6 +44,10 @@ static f32 sg_node_width(const PANEL_SCRIPT_GRAPH_STATE* state) {
     return sg_is_touch(state) ? SG_NODE_WIDTH_TOUCH : SG_NODE_WIDTH;
 }
 
+static f32 sg_node_height(const PANEL_SCRIPT_GRAPH_STATE* state, const YSGRAPH_NODE* n) {
+    return ui_graph_node_height(&state->graph_ui, n->collapsed ? 0 : n->input_count + n->output_count);
+}
+
 static void sg_select_only(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id) {
     if (!state || !state->graph) return;
     for (u32 i = 0; i < state->graph->node_count; ++i) {
@@ -52,25 +56,28 @@ static void sg_select_only(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id) {
     state->selected_node_id = node_id;
 }
 
-static Color sg_header_color(const YSGRAPH_NODE* n) {
-    Color c;
-    switch (n->kind) {
-        case YSGRAPH_NODE_EVENT:     c = (Color){{{0.68f, 0.22f, 0.26f, 1.0f}}}; break;  // crimson
-        case YSGRAPH_NODE_BRANCH:
-        case YSGRAPH_NODE_WHILE:
-        case YSGRAPH_NODE_RETURN:    c = (Color){{{0.34f, 0.30f, 0.66f, 1.0f}}}; break;  // indigo
-        case YSGRAPH_NODE_CALL:      c = (Color){{{0.16f, 0.48f, 0.56f, 1.0f}}}; break;  // teal
+static E_EDITOR_GRAPH_NODE sg_node_look(E_YSGRAPH_NODE_KIND kind) {
+    switch (kind) {
+        case YSGRAPH_NODE_EVENT:     return EDITOR_GRAPH_NODE_EVENT;
+        case YSGRAPH_NODE_BRANCH:    return EDITOR_GRAPH_NODE_BRANCH;
+        case YSGRAPH_NODE_WHILE:     return EDITOR_GRAPH_NODE_LOOP;
+        case YSGRAPH_NODE_RETURN:    return EDITOR_GRAPH_NODE_RETURN;
+        case YSGRAPH_NODE_CALL:      return EDITOR_GRAPH_NODE_CALL;
         case YSGRAPH_NODE_SET_VAR:
-        case YSGRAPH_NODE_LOCAL_VAR: c = (Color){{{0.42f, 0.50f, 0.22f, 1.0f}}}; break;  // olive
-        case YSGRAPH_NODE_GET_VAR:
-        case YSGRAPH_NODE_CONST:
-        case YSGRAPH_NODE_MATH:
-        case YSGRAPH_NODE_MAKE_VEC:
-        case YSGRAPH_NODE_PURE_CALL: c = (Color){{{0.24f, 0.40f, 0.62f, 1.0f}}}; break;  // slate-blue
+        case YSGRAPH_NODE_LOCAL_VAR: return EDITOR_GRAPH_NODE_SET_VARIABLE;
+        case YSGRAPH_NODE_GET_VAR:   return EDITOR_GRAPH_NODE_GET_VARIABLE;
+        case YSGRAPH_NODE_CONST:     return EDITOR_GRAPH_NODE_CONSTANT;
+        case YSGRAPH_NODE_MATH:      return EDITOR_GRAPH_NODE_MATH;
+        case YSGRAPH_NODE_MAKE_VEC:  return EDITOR_GRAPH_NODE_VECTOR;
+        case YSGRAPH_NODE_PURE_CALL: return EDITOR_GRAPH_NODE_PURE_CALL;
         case YSGRAPH_NODE_CODE:
         case YSGRAPH_NODE_EXPR:
-        default:                     c = (Color){{{0.68f, 0.44f, 0.16f, 1.0f}}}; break;  // amber
+        default:                     return EDITOR_GRAPH_NODE_CODE;
     }
+}
+
+static Color sg_header_color(const YSGRAPH_NODE* n) {
+    Color c = editor_graph_node_color(sg_node_look(n->kind));
     if (n->is_ghost) {
         c.r = c.r * 0.45f + 0.14f;
         c.g = c.g * 0.45f + 0.14f;
@@ -91,21 +98,22 @@ static Color sg_header_color(const YSGRAPH_NODE* n) {
 
 static Color sg_socket_color(E_YSGRAPH_SOCKET_TYPE t) {
     switch (t) {
-        case YSGRAPH_SOCK_FLOW:   return (Color){{{0.96f, 0.96f, 0.98f, 1.0f}}};  // crisp white
-        case YSGRAPH_SOCK_BOOL:   return (Color){{{0.86f, 0.34f, 0.42f, 1.0f}}};  // rose
-        case YSGRAPH_SOCK_INT:    return (Color){{{0.22f, 0.72f, 0.66f, 1.0f}}};  // teal
-        case YSGRAPH_SOCK_FLOAT:  return (Color){{{0.54f, 0.80f, 0.36f, 1.0f}}};  // lime
-        case YSGRAPH_SOCK_VEC:    return (Color){{{0.92f, 0.72f, 0.24f, 1.0f}}};  // gold
-        case YSGRAPH_SOCK_COLOR:  return (Color){{{0.90f, 0.48f, 0.86f, 1.0f}}};  // magenta
-        case YSGRAPH_SOCK_STRING: return (Color){{{0.92f, 0.56f, 0.26f, 1.0f}}};  // orange
-        case YSGRAPH_SOCK_ENTITY: return (Color){{{0.36f, 0.64f, 0.96f, 1.0f}}};  // sky blue
-        case YSGRAPH_SOCK_NAME:   return (Color){{{0.68f, 0.52f, 0.92f, 1.0f}}};  // violet
-        default:                  return (Color){{{0.72f, 0.74f, 0.78f, 1.0f}}};  // light gray
+        case YSGRAPH_SOCK_FLOW:   return editor_graph_pin_color(EDITOR_GRAPH_PIN_FLOW);
+        case YSGRAPH_SOCK_BOOL:   return editor_graph_pin_color(EDITOR_GRAPH_PIN_BOOL);
+        case YSGRAPH_SOCK_INT:    return editor_graph_pin_color(EDITOR_GRAPH_PIN_INT);
+        case YSGRAPH_SOCK_FLOAT:  return editor_graph_pin_color(EDITOR_GRAPH_PIN_FLOAT);
+        case YSGRAPH_SOCK_VEC:    return editor_graph_pin_color(EDITOR_GRAPH_PIN_VECTOR);
+        case YSGRAPH_SOCK_COLOR:  return editor_graph_pin_color(EDITOR_GRAPH_PIN_COLOR);
+        case YSGRAPH_SOCK_STRING: return editor_graph_pin_color(EDITOR_GRAPH_PIN_STRING);
+        case YSGRAPH_SOCK_ENTITY: return editor_graph_pin_color(EDITOR_GRAPH_PIN_ENTITY);
+        case YSGRAPH_SOCK_NAME:   return editor_graph_pin_color(EDITOR_GRAPH_PIN_NAME);
+        default:                  return editor_graph_pin_color(EDITOR_GRAPH_PIN_ANY);
     }
 }
 
 static E_UI_SOCKET_TYPE sg_ui_socket_type(E_YSGRAPH_SOCKET_TYPE t) {
     if (t == YSGRAPH_SOCK_FLOW) return UI_SOCKET_EXEC;
+    if (t == YSGRAPH_SOCK_BOOL) return UI_SOCKET_BOOL;
     return UI_SOCKET_CUSTOM;
 }
 
@@ -861,6 +869,7 @@ static void empty_state_build(EDITOR* editor, const char* key, const char* headi
 static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* state) {
     if (!paint || !state || !state->graph) return;
     ui_graph_draw_grid(paint, &state->graph_ui, state->graph_ui.viewport_rect);
+    ui_graph_draw_watermark(paint, &state->graph_ui, "SCRIPT");
     const YSCRIPT_GRAPH* g = state->graph;
     const f32 nw = sg_node_width(state);
 
@@ -895,17 +904,17 @@ static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
         return;
     }
     const f32 nw = sg_node_width(state);
-    const f32 nh = sg_is_touch(state) ? 260.0f : 160.0f;
     f32 min_x = state->graph->nodes[0].pos.x;
     f32 min_y = state->graph->nodes[0].pos.y;
     f32 max_x = min_x + nw;
-    f32 max_y = min_y + nh;
+    f32 max_y = min_y + sg_node_height(state, &state->graph->nodes[0]);
     for (u32 i = 1; i < state->graph->node_count; ++i) {
         const YSGRAPH_NODE* n = &state->graph->nodes[i];
         if (n->pos.x < min_x) min_x = n->pos.x;
         if (n->pos.y < min_y) min_y = n->pos.y;
         if (n->pos.x + nw > max_x) max_x = n->pos.x + nw;
-        if (n->pos.y + nh > max_y) max_y = n->pos.y + nh;
+        const f32 bottom = n->pos.y + sg_node_height(state, n);
+        if (bottom > max_y) max_y = bottom;
     }
     ui_graph_show(&state->graph_ui, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
     if (sg_is_touch(state) && state->graph_ui.zoom < 1.0f) {
@@ -1047,6 +1056,7 @@ static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened)
             .label = sp->label,
             .keywords = sp->keywords,
             .group = sp->group,
+            .icon = editor_graph_node_icon(sg_node_look(sp->kind)),
             .user_index = i,
         };
     }
@@ -1062,6 +1072,7 @@ static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened)
                 .label = glbl,
                 .keywords = v->name,
                 .group = 2,
+                .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_GET_VARIABLE),
                 .user_index = spec_count + i * 2U,
             };
         }
@@ -1073,6 +1084,7 @@ static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened)
                 .label = slbl,
                 .keywords = v->name,
                 .group = 2,
+                .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_SET_VARIABLE),
                 .user_index = spec_count + i * 2U + 1U,
             };
         }
@@ -1148,9 +1160,7 @@ static void draw_inline_text_editor(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id
     UI_BOX* box = ui_last_box();
     if (box) {
         box->size[UI_AXIS_X] = UI_GROW(1);
-        const f32 h = sg_is_touch(state) ? 44.0f : (18.0f * z < 16.0f ? 16.0f : 18.0f * z);
-        box->size[UI_AXIS_Y] = UI_FIXED(h);
-        box->style.font_size = sg_is_touch(state) ? 13.0f : 11.0f;
+        editor_graph_field_style(z, sg_is_touch(state));
     }
     const b8 has_focus = box && ui_focus_get() == box->id;
     if (!editing_this && has_focus) {
@@ -1223,6 +1233,7 @@ static void left_sidebar_build(PANEL_SCRIPT_GRAPH_STATE* state) {
         UI_BOX* vbtn = ui_last_box();
         if (vbtn) {
             vbtn->size[UI_AXIS_X] = UI_GROW(1);
+            vbtn->style.text_max_lines = 1;
             (void)ui_drag_source(vbtn, SG_DRAG_VAR, (u64)i, g->vars[i].name);
         }
         if (ui_button_key("##sg_vget", "G")) {
@@ -1559,10 +1570,10 @@ void panel_script_graph_build(EDITOR* editor) {
         state->add_menu_pos = (Vector2){{{bar->rect.x + 120.0f, bar->rect.y + bar->rect.h}}};
         state->add_world_pos = (Vector2){{{120.0f - state->graph_ui.pan.x, 120.0f - state->graph_ui.pan.y}}};
     }
-    if (ui_button_key("sg_auto_layout", state->auto_layout_on_sync ? "Auto-Layout: On" : "Auto-Layout: Off")) {
-        state->auto_layout_on_sync = !state->auto_layout_on_sync;
-    }
-    if (ui_button("Layout")) {
+    const b8 is_auto_layout = editor_icon_button("##sg_auto_layout", UI_ICON_WAND_SPARKLES, state->auto_layout_on_sync ? "Arrange new nodes by themselves: on" : "Arrange new nodes by themselves: off");
+    if (state->auto_layout_on_sync && ui_last_box()) ui_last_box()->style.text_color = ui_theme_get()->accent;
+    if (is_auto_layout) state->auto_layout_on_sync = !state->auto_layout_on_sync;
+    if (editor_icon_button("##sg_layout", UI_ICON_NETWORK, "Arrange All Nodes")) {
         char* snap = snapshot_graph(state);
         char* snap_sc = snapshot_sidecar(state);
         yscript_graph_auto_layout(state->graph, true);
@@ -1571,7 +1582,7 @@ void panel_script_graph_build(EDITOR* editor) {
         if (snap_sc) yfree(snap_sc);
         state->needs_frame_all = true;
     }
-    if (ui_button("Frame")) state->needs_frame_all = true;
+    if (editor_icon_button("##sg_frame", UI_ICON_SCAN, "Show All Nodes")) state->needs_frame_all = true;
     const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->graph_ui);
     const char* preset_tip = state->graph_ui.preset == UI_GRAPH_PRESET_AUTO
                                  ? (resolved_preset == UI_GRAPH_PRESET_TOUCH ? "Input: Auto (Touch)" : "Input: Auto (Blender)")
@@ -1581,10 +1592,10 @@ void panel_script_graph_build(EDITOR* editor) {
                                        state->graph_ui.preset == UI_GRAPH_PRESET_BLENDER ? UI_GRAPH_PRESET_TOUCH : UI_GRAPH_PRESET_AUTO;
         ui_graph_preset_set(&state->graph_ui, next);
     }
-    if (ui_button_key("sg_insp_toggle", state->show_inspector ? "Hide Inspector" : "Inspector")) {
-        state->show_inspector = !state->show_inspector;
-    }
-    if (ui_button_key("sg_code_open", "Code")) {
+    const b8 is_inspector_toggled = editor_icon_button("##sg_insp_toggle", UI_ICON_PANEL_RIGHT, state->show_inspector ? "Hide the Node Inspector" : "Show the Node Inspector");
+    if (state->show_inspector && ui_last_box()) ui_last_box()->style.text_color = ui_theme_get()->accent;
+    if (is_inspector_toggled) state->show_inspector = !state->show_inspector;
+    if (editor_icon_button("##sg_code_open", UI_ICON_FILE_CODE, "Show the Code")) {
         const u32 code_dock = ui_dock_find(&editor->dock, EDITOR_PANE_SCRIPT_CODE);
         const u32 graph_dock = ui_dock_find(&editor->dock, EDITOR_PANE_SCRIPT_GRAPH);
         if (code_dock == UI_DOCK_NONE && graph_dock != UI_DOCK_NONE) {
@@ -1615,10 +1626,7 @@ void panel_script_graph_build(EDITOR* editor) {
 
     UI_BOX* canvas = ui_graph_begin("##sg_canvas", &state->graph_ui, 0.0f, 0.0f);
     if (canvas) {
-        if (state->needs_frame_all) {
-            frame_all_nodes(state);
-            state->needs_frame_all = false;
-        }
+        if (editor_graph_show_all_poll(canvas, &state->needs_frame_all, &state->frame_all_size)) frame_all_nodes(state);
         const f32 nw = sg_node_width(state);
 
         // Snapshot before G-move begins so completing G-move commits one Undo + layout step.
@@ -1760,12 +1768,16 @@ void panel_script_graph_build(EDITOR* editor) {
         for (u32 i = 0; i < state->graph->node_count; ++i) {
             YSGRAPH_NODE* n = &state->graph->nodes[i];
             char display_title[YSGRAPH_NAME_MAX + 24];
-            const char* dbg_prefix = n->is_debug_current ? "> " : (n->has_breakpoint ? "* " : "");
-            if (n->is_ghost) snprintf(display_title, sizeof(display_title), "%s (Unused)", n->title);
-            else snprintf(display_title, sizeof(display_title), "%s%s", dbg_prefix, n->title);
+            snprintf(display_title, sizeof(display_title), n->is_ghost ? "%s (Unused)" : "%s", n->title);
 
             b8 clicked = false;
-            if (!ui_graph_node_begin(&state->graph_ui, n->id, display_title, sg_header_color(n), &n->pos, nw, &n->collapsed, n->selected, &clicked)) {
+            const UI_GRAPH_NODE_DESC desc = {
+                .id = n->id, .title = display_title, .icon = editor_graph_node_icon(sg_node_look(n->kind)),
+                .status_icon = n->is_debug_current ? UI_ICON_CIRCLE_PLAY : n->has_breakpoint ? UI_ICON_CIRCLE_DOT : 0,
+                .status_color = n->is_debug_current ? (Color){{{1.0f, 0.86f, 0.30f, 1.0f}}} : (Color){{{1.0f, 0.34f, 0.32f, 1.0f}}},
+                .color = sg_header_color(n), .position = &n->pos, .width = nw, .is_collapsed = &n->collapsed,
+                .is_selected = n->selected, .is_active = state->selected_node_id == n->id};
+            if (!ui_graph_node_begin_ex(&state->graph_ui, &desc, &clicked)) {
                 continue;
             }
             if (clicked) {
@@ -1797,7 +1809,13 @@ void panel_script_graph_build(EDITOR* editor) {
                     if (ui_graph_socket_row_begin(&state->graph_ui, n->id, p, false, sg_ui_socket_type(pin->type), sg_socket_color(pin->type), pin->name, false, 0)) {
                         if (pin->type == YSGRAPH_SOCK_BOOL) {
                             b8 val = pin->default_expr && strcmp(pin->default_expr, "true") == 0;
-                            if (ui_checkbox("##sg_pin_bool", &val)) {
+                            const b8 is_toggled = ui_checkbox("##sg_pin_bool", &val);
+                            UI_BOX* check = ui_last_box();
+                            if (check && !sg_is_touch(state)) {
+                                check->size[UI_AXIS_Y] = UI_FIXED(16.0f * z);
+                                check->value.mark_size = 14.0f * z;
+                            }
+                            if (is_toggled) {
                                 char* snap = snapshot_graph(state);
                                 char* snap_sc = snapshot_sidecar(state);
                                 (void)yscript_graph_pin_set_default(state->graph, n->id, p, val ? "true" : "false");
@@ -1839,6 +1857,7 @@ void panel_script_graph_build(EDITOR* editor) {
                         if (*ch == '\n' || *ch == '\r') *ch = ' ';
                     }
                     editor_muted(ui_label(preview));
+                    editor_graph_text_style(z, sg_is_touch(state));
                 }
             }
 

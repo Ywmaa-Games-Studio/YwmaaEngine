@@ -88,40 +88,45 @@ static const LOOK looks[EDITOR_THEME_COUNT] = {
 };
 
 typedef struct GRAPH_LOOK {
-    Color background, grid_minor, grid_major, node_bg, node_border, node_selected, selection_fill;
+    Color background, grid_minor, grid_major;
+    Color node_bg, node_bg_selected, node_header, node_border;
+    Color node_selected, node_selected_more;
+    Color selection_fill, selection_line;
     E_UI_GRAPH_STYLE style;
-    f32 wire_curvature;
+    f32 wire_curvature;  // 0: as in the program the style is from
 } GRAPH_LOOK;
 
+// Measured in pictures of Unreal 5: its thick lines are darker than the graph, its thin ones lighter.
+#define UNREAL_GRAPH \
+    .background = RGB(0x262626), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0x0A0A0A, 0.75f), \
+    .node_bg = RGBA(0x111311, 0.94f), .node_header = RGB(0x5C5C5C), .node_border = RGBA(0x050505, 0.90f), \
+    .selection_fill = RGBA(0xFFFFFF, 0.04f), .selection_line = RGBA(0xFFFFFF, 0.70f), .style = UI_GRAPH_STYLE_UNREAL
+
 static const GRAPH_LOOK graph_looks[EDITOR_THEME_COUNT] = {
-    [EDITOR_THEME_DARK] = {
-        .background = RGB(0x191919), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.12f),
-        .node_bg = RGBA(0x131316, 0.92f), .node_border = RGBA(0x060608, 0.95f), .node_selected = RGB(0x18A0FB),
-        .selection_fill = RGBA(0x18A0FB, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.45f},
+    [EDITOR_THEME_DARK] = {UNREAL_GRAPH, .node_selected = RGB(0x18A0FB)},
     [EDITOR_THEME_LIGHT] = {
-        .background = RGB(0xE4E6EA), .grid_minor = RGBA(0x000000, 0.06f), .grid_major = RGBA(0x000000, 0.14f),
-        .node_bg = RGBA(0xFAFAFC, 0.97f), .node_border = RGBA(0x000000, 0.22f), .node_selected = RGB(0x1862C8),
-        .selection_fill = RGBA(0x1862C8, 0.16f), .style = UI_GRAPH_STYLE_GODOT, .wire_curvature = 0.42f},
+        .background = RGB(0xE4E6EA), .grid_minor = RGBA(0x000000, 0.08f), .grid_major = RGBA(0x000000, 0.16f),
+        .node_bg = RGBA(0xFAFAFC, 0.97f), .node_bg_selected = RGB(0xEAF1FB), .node_header = RGB(0xD5D9E0), .node_border = RGBA(0x000000, 0.22f), .node_selected = RGB(0x1862C8),
+        .selection_fill = RGBA(0x1862C8, 0.12f), .selection_line = RGB(0x1862C8), .style = UI_GRAPH_STYLE_GODOT},
     [EDITOR_THEME_YWMAA] = {
         .background = RGB(0x0D0B16), .grid_minor = RGBA(0x8D7BC8, 0.08f), .grid_major = RGBA(0x28B8E7, 0.16f),
-        .node_bg = RGBA(0x1A162B, 0.94f), .node_border = RGBA(0x8D7BC8, 0.36f), .node_selected = RGB(0x02F2FA),
-        .selection_fill = RGBA(0x28B8E7, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.48f},
+        .node_bg = RGBA(0x1A162B, 0.94f), .node_header = RGB(0x3A2360), .node_border = RGBA(0x8D7BC8, 0.36f), .node_selected = RGB(0x02F2FA),
+        .selection_fill = RGBA(0x28B8E7, 0.14f), .selection_line = RGB(0x28B8E7), .style = UI_GRAPH_STYLE_UNREAL},
     [EDITOR_THEME_CYBERPUNK] = {
         .background = RGB(0x07060B), .grid_minor = RGBA(0x00F0FF, 0.06f), .grid_major = RGBA(0xFF2A4D, 0.18f),
-        .node_bg = RGBA(0x100E19, 0.95f), .node_border = RGBA(0xFF2A4D, 0.48f), .node_selected = RGB(0xFCEE0A),
-        .selection_fill = RGBA(0x00F0FF, 0.16f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.30f},
-    [EDITOR_THEME_UNREAL] = {
-        .background = RGB(0x191919), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.12f),
-        .node_bg = RGBA(0x131316, 0.92f), .node_border = RGBA(0x060608, 0.95f), .node_selected = RGB(0xF0A020),
-        .selection_fill = RGBA(0x18A0FB, 0.18f), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.45f},
+        .node_bg = RGBA(0x100E19, 0.95f), .node_header = RGB(0x2A0E22), .node_border = RGBA(0xFF2A4D, 0.48f), .node_selected = RGB(0xFCEE0A),
+        .selection_fill = RGBA(0x00F0FF, 0.12f), .selection_line = RGB(0x00F0FF), .style = UI_GRAPH_STYLE_UNREAL, .wire_curvature = 0.30f},
+    [EDITOR_THEME_UNREAL] = {UNREAL_GRAPH, .node_selected = RGB(0xF1A51E)},
+    // space_node of userdef_default_theme.c, 5.3.
     [EDITOR_THEME_BLENDER] = {
-        .background = RGB(0x1D1D1D), .grid_minor = RGBA(0xFFFFFF, 0.13f), .grid_major = RGBA(0xFFFFFF, 0.22f),
-        .node_bg = RGBA(0x303030, 0.96f), .node_border = RGB(0x464646), .node_selected = RGB(0xF2F2F2),
-        .selection_fill = RGBA(0x4772B3, 0.22f), .style = UI_GRAPH_STYLE_BLENDER, .wire_curvature = 0.48f},
+        .background = RGB(0x1A1A1A), .grid_minor = RGBA(0xFFFFFF, 0.04f), .grid_major = RGBA(0xFFFFFF, 0.11f),
+        .node_bg = RGB(0x303030), .node_header = RGB(0x303030), .node_border = RGB(0x4F4F4F), .node_selected = RGB(0xFFFFFF), .node_selected_more = RGB(0xED5700),
+        .selection_fill = RGBA(0xFFFFFF, 0.05f), .selection_line = RGBA(0xFFFFFF, 0.70f), .style = UI_GRAPH_STYLE_BLENDER},
+    // Read from GraphEdit and GraphNode in the running editor of Godot 4.8.
     [EDITOR_THEME_GODOT] = {
-        .background = RGB(0x181818), .grid_minor = RGBA(0xFFFFFF, 0.045f), .grid_major = RGBA(0xFFFFFF, 0.10f),
-        .node_bg = RGBA(0x252525, 0.96f), .node_border = RGB(0x3E3E3E), .node_selected = RGB(0x569EFF),
-        .selection_fill = RGBA(0x569EFF, 0.18f), .style = UI_GRAPH_STYLE_GODOT, .wire_curvature = 0.36f},
+        .background = RGB(0x141414), .grid_minor = RGBA(0xFFFFFF, 0.07f), .grid_major = RGBA(0xFFFFFF, 0.035f),
+        .node_bg = RGB(0x0B0B0B), .node_bg_selected = RGB(0x414141), .node_header = RGB(0x1F1F1F), .node_border = RGB(0x161616), .node_selected = RGB(0xFFFFFF),
+        .selection_fill = RGBA(0xA6A6A6, 0.15f), .selection_line = RGBA(0x8C8C8C, 0.55f), .style = UI_GRAPH_STYLE_GODOT},
 };
 
 // In place of those of Compact. In Touch, fingers decide, and only the arrangement stays.
@@ -219,6 +224,10 @@ UI_THEME editor_theme_get(E_EDITOR_THEME look, b8 is_light, E_UI_DENSITY density
     theme.graph_node_border = gl->node_border;
     theme.graph_node_selected = gl->node_selected;
     theme.graph_selection_fill = gl->selection_fill;
+    theme.graph_selection_line = gl->selection_line;
+    theme.graph_node_header = gl->node_header;
+    theme.graph_node_bg_selected = gl->node_bg_selected;
+    theme.graph_node_selected_more = gl->node_selected_more;
     theme.graph_style = (u32)gl->style;
     theme.graph_wire_curvature = gl->wire_curvature;
     ui_theme_density_set(&theme, density);

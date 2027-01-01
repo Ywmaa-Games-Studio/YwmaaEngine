@@ -33,31 +33,26 @@ static f32 pose_node_width(const PANEL_ANIM_GRAPH_STATE* state) {
     return is_touch ? 228.0f : GRAPH_NODE_WIDTH;
 }
 
-static Color node_header_color(E_YANIM_NODE_TYPE type) {
+static E_EDITOR_GRAPH_NODE node_look(E_YANIM_NODE_TYPE type) {
     switch (type) {
-        case YANIM_NODE_CLIP:          return (Color){{{0.24f, 0.44f, 0.68f, 1.0f}}};  // steel blue
-        case YANIM_NODE_BLEND_1D:      return (Color){{{0.20f, 0.52f, 0.48f, 1.0f}}};  // teal
-        case YANIM_NODE_BLEND_2D:      return (Color){{{0.18f, 0.56f, 0.40f, 1.0f}}};  // sea green
-        case YANIM_NODE_STATE_MACHINE: return (Color){{{0.58f, 0.36f, 0.68f, 1.0f}}};  // purple
-        case YANIM_NODE_LAYERED:       return (Color){{{0.66f, 0.44f, 0.20f, 1.0f}}};  // amber
-        case YANIM_NODE_ADDITIVE:      return (Color){{{0.68f, 0.32f, 0.32f, 1.0f}}};  // crimson
-        case YANIM_NODE_SLOT:          return (Color){{{0.50f, 0.46f, 0.22f, 1.0f}}};  // olive
+        case YANIM_NODE_CLIP:          return EDITOR_GRAPH_NODE_CLIP;
+        case YANIM_NODE_BLEND_1D:      return EDITOR_GRAPH_NODE_BLEND_1D;
+        case YANIM_NODE_BLEND_2D:      return EDITOR_GRAPH_NODE_BLEND_2D;
+        case YANIM_NODE_STATE_MACHINE: return EDITOR_GRAPH_NODE_STATE_MACHINE;
+        case YANIM_NODE_LAYERED:       return EDITOR_GRAPH_NODE_LAYERED;
+        case YANIM_NODE_ADDITIVE:      return EDITOR_GRAPH_NODE_ADDITIVE;
+        case YANIM_NODE_SLOT:          return EDITOR_GRAPH_NODE_SLOT;
     }
-    return (Color){{{0.35f, 0.35f, 0.38f, 1.0f}}};
+    return EDITOR_GRAPH_NODE_CLIP;
 }
 
-static Color output_header_color(void) { return (Color){{{0.72f, 0.28f, 0.22f, 1.0f}}}; }
-static Color any_state_color(void)     { return (Color){{{0.20f, 0.55f, 0.60f, 1.0f}}}; }
-static Color active_state_color(void)  { return (Color){{{0.14f, 0.62f, 0.42f, 1.0f}}}; }
-static Color entry_state_color(void)   { return (Color){{{0.68f, 0.46f, 0.16f, 1.0f}}}; }
-static Color normal_state_color(void)  { return (Color){{{0.26f, 0.34f, 0.48f, 1.0f}}}; }
-static Color pose_wire_color(void)     { return (Color){{{0.42f, 0.78f, 0.46f, 1.0f}}}; }
+static Color pose_wire_color(void) { return editor_graph_pin_color(EDITOR_GRAPH_PIN_POSE); }
 static Color trans_color_normal(void)  { return ui_theme_get()->text_muted; }
 static Color trans_color_sel(void) {
     const UI_THEME* theme = ui_theme_get();
     return theme->graph_node_selected.a > 0.0f ? theme->graph_node_selected : theme->accent;
 }
-static Color trans_color_active(void)  { return (Color){{{0.24f, 0.86f, 0.56f, 1.00f}}}; }
+static Color trans_color_active(void)  { return editor_graph_playing_color(); }
 
 static const char* const param_type_labels[] = {"Float", "Bool", "Int", "Trigger"};
 static const char* const blend2d_mode_labels[] = {"Directional", "Cartesian"};
@@ -1518,6 +1513,18 @@ static const char* node_input_target(const ANIM_DOC_NODE* n, u32 sock) {
     return "";
 }
 
+// Whether the pose of a node goes to another one or to the output.
+static b8 pose_node_is_used(const ANIM_GRAPH_DOC* doc, const ANIM_DOC_NODE* node) {
+    if (strcmp(doc->output_node, node->name) == 0) return true;
+    for (u32 i = 0; i < doc->node_count; ++i) {
+        const u32 count = node_input_count(&doc->nodes[i]);
+        for (u32 s = 0; s < count; ++s) {
+            if (strcmp(node_input_target(&doc->nodes[i], s), node->name) == 0) return true;
+        }
+    }
+    return false;
+}
+
 static void pose_graph_frame_all(PANEL_ANIM_GRAPH_STATE* state) {
     ANIM_GRAPH_DOC* doc = state->doc;
     const f32 nw = pose_node_width(state);
@@ -1568,10 +1575,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     const f32 nw = pose_node_width(state);
     UI_BOX* graph = ui_graph_begin("##ag_pose_canvas", ui, 0.0f, 0.0f);
     if (!graph) return;
-    if (state->needs_frame_all && graph->rect.w > 1.0f && graph->rect.h > 1.0f) {
-        pose_graph_frame_all(state);
-        state->needs_frame_all = false;
-    }
+    if (editor_graph_show_all_poll(graph, &state->needs_frame_all, &state->frame_all_size)) pose_graph_frame_all(state);
 
     // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Del, F, Home) and box select.
     UI_GRAPH_NODE gnodes[ANIM_DOC_MAX_NODES + 1];
@@ -1642,6 +1646,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     // Background grid + wires layer
     UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
     ui_graph_draw_grid(wires, ui, ui->viewport_rect);
+    ui_graph_draw_watermark(wires, ui, "ANIMATION");
     for (u32 i = 0; i < doc->node_count; ++i) {
         const ANIM_DOC_NODE* dst = &doc->nodes[i];
         const u32 ic = node_input_count(dst);
@@ -1652,7 +1657,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
             const ANIM_DOC_NODE* src = &doc->nodes[si];
             const Vector2 from = {{{src->pos.x + nw, ui_graph_socket_anchor_y(ui, src->pos.y, src->collapsed, 0)}}};
             const Vector2 to = {{{dst->pos.x, ui_graph_socket_anchor_y(ui, dst->pos.y, dst->collapsed, 1 + s)}}};
-            ui_graph_wire(wires, ui, from, to, 2.5f, pose_wire_color());
+            ui_graph_wire(wires, ui, from, to, 3.0f, pose_wire_color());
         }
     }
     if (doc->output_node[0]) {
@@ -1681,14 +1686,18 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         ANIM_DOC_NODE* n = &doc->nodes[i];
         char title[96];
         snprintf(title, sizeof(title), "%s", n->name);
-        Color hdr = node_header_color(n->type);
+        b8 is_playing = false;
         yname live_st = YNAME_NONE;
         if (n->type == YANIM_NODE_STATE_MACHINE && entity_handle_is_valid(preview_ent)) {
             live_st = scene_animation_graph_state_get(editor->animation.scene, preview_ent, n->name);
-            if (live_st != YNAME_NONE) hdr = active_state_color();
+            is_playing = live_st != YNAME_NONE;
         }
         b8 clicked = false;
-        if (!ui_graph_node_begin(ui, i, title, hdr, &n->pos, nw, &n->collapsed, n->selected, &clicked)) continue;
+        const UI_GRAPH_NODE_DESC desc = {
+            .id = i, .title = title, .icon = editor_graph_node_icon(node_look(n->type)), .color = editor_graph_node_color(node_look(n->type)),
+            .status_icon = is_playing ? UI_ICON_CIRCLE_PLAY : 0, .status_color = editor_graph_playing_color(), .outline = is_playing ? editor_graph_playing_color() : (Color){0},
+            .position = &n->pos, .width = nw, .is_collapsed = &n->collapsed, .is_selected = n->selected, .is_active = state->selected_node == (i32)i};
+        if (!ui_graph_node_begin_ex(ui, &desc, &clicked)) continue;
         if (clicked) {
             UI_CONTEXT* ui_ctx = ui_context_get_current();
             const b8 shift_held = ui_ctx && (ui_ctx->input.modifiers & UI_MODIFIER_SHIFT) != 0;
@@ -1708,7 +1717,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
             }
         }
         // Output pose socket (row 0)
-        ui_graph_socket(ui, i, 0, true, UI_SOCKET_SHADER, (Color){0}, "Pose", strcmp(doc->output_node, n->name) == 0, 0);
+        ui_graph_socket(ui, i, 0, true, UI_SOCKET_POSE, pose_wire_color(), "Pose", pose_node_is_used(doc, n), 0);
 
         // Input sockets (row 1+)
         const u32 ic = node_input_count(n);
@@ -1721,7 +1730,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
             else if (n->type == YANIM_NODE_BLEND_2D) snprintf(slbl, sizeof(slbl), "(%.2g,%.2g)", (f64)n->blend2d.samples[s].x, (f64)n->blend2d.samples[s].y);
             else snprintf(slbl, sizeof(slbl), "%s", n->sm.states[s].name);
             const b8 linked = node_input_target(n, s)[0] != 0;
-            ui_graph_socket(ui, i, s, false, UI_SOCKET_SHADER, (Color){0}, slbl, linked, 0);
+            ui_graph_socket(ui, i, s, false, UI_SOCKET_POSE, pose_wire_color(), slbl, linked, 0);
         }
 
         if (!n->collapsed && n->type == YANIM_NODE_STATE_MACHINE) {
@@ -1729,14 +1738,17 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
                 char stlbl[96];
                 snprintf(stlbl, sizeof(stlbl), "Active: %s", yname_string(live_st));
                 editor_muted(ui_label(stlbl));
+                editor_graph_text_style(ui->zoom, ui_graph_preset_resolve(ui) == UI_GRAPH_PRESET_TOUCH);
             }
             if (ui_button("Edit States")) enter_sm = (i32)i;
             if (ui_last_box()) {
                 ui_last_box()->size[UI_AXIS_X] = UI_GROW(1);
                 ui_last_box()->style.text_max_lines = 1;
+                editor_graph_text_style(ui->zoom, ui_graph_preset_resolve(ui) == UI_GRAPH_PRESET_TOUCH);
             }
         } else if (!n->collapsed && n->type == YANIM_NODE_CLIP && n->clip.clip[0]) {
             editor_muted(ui_label(n->clip.clip));
+            editor_graph_text_style(ui->zoom, ui_graph_preset_resolve(ui) == UI_GRAPH_PRESET_TOUCH);
         }
         ui_graph_node_end();
     }
@@ -1744,13 +1756,16 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     // Virtual Output Pose sink node
     {
         b8 clicked = false;
-        if (ui_graph_node_begin(ui, ANIM_DOC_OUTPUT_NODE_ID, "Output Pose", output_header_color(), &doc->output_pos, nw, 0, doc->output_selected, &clicked)) {
+        const UI_GRAPH_NODE_DESC desc = {
+            .id = ANIM_DOC_OUTPUT_NODE_ID, .title = "Output Pose", .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_OUTPUT), .color = editor_graph_node_color(EDITOR_GRAPH_NODE_OUTPUT),
+            .position = &doc->output_pos, .width = nw, .is_selected = doc->output_selected, .is_active = state->selected_node < 0};
+        if (ui_graph_node_begin_ex(ui, &desc, &clicked)) {
             if (clicked) {
                 for (u32 k = 0; k < doc->node_count; ++k) doc->nodes[k].selected = false;
                 doc->output_selected = true;
                 state->selected_node = -1;
             }
-            ui_graph_socket(ui, ANIM_DOC_OUTPUT_NODE_ID, 0, false, UI_SOCKET_SHADER, (Color){0}, "Final Pose", doc->output_node[0] != 0, 0);
+            ui_graph_socket(ui, ANIM_DOC_OUTPUT_NODE_ID, 0, false, UI_SOCKET_POSE, pose_wire_color(), "Final Pose", doc->output_node[0] != 0, 0);
             ui_graph_node_end();
         }
     }
@@ -1808,10 +1823,7 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
     UI_GRAPH_STATE* ui = &state->sm_graph_ui;
     UI_BOX* graph = ui_graph_begin("##ag_sm_canvas", ui, 0.0f, 0.0f);
     if (!graph) return;
-    if (state->needs_frame_all && graph->rect.w > 1.0f && graph->rect.h > 1.0f) {
-        sm_graph_frame_all(state, sm);
-        state->needs_frame_all = false;
-    }
+    if (editor_graph_show_all_poll(graph, &state->needs_frame_all, &state->frame_all_size)) sm_graph_frame_all(state, sm);
 
     // Keyboard shortcuts (A, G/X/Y, Shift+A, X/Del, F, Home) and right-click add
     const u32 sc = sm->sm.states ? sm->sm.state_count : 0;
@@ -1881,6 +1893,7 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
     // Draw grid + directed transition arrows
     UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
     ui_graph_draw_grid(wires, ui, ui->viewport_rect);
+    ui_graph_draw_watermark(wires, ui, "STATES");
     for (u32 t = 0; sm->sm.transitions && t < sm->sm.transition_count; ++t) {
         const ANIM_DOC_TRANSITION* tr = &sm->sm.transitions[t];
         const i32 ti = anim_graph_doc_sm_state_find(sm, tr->to_state);
@@ -1922,9 +1935,13 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
 
     // * Any State node
     {
-        b8 clicked = false;
-        if (ui_graph_node_begin(ui, ANIM_DOC_ANY_STATE_ID, "* Any State", any_state_color(), &sm->sm.any_state_pos, GRAPH_STATE_WIDTH, 0, false, &clicked)) {
-            ui_graph_socket(ui, ANIM_DOC_ANY_STATE_ID, 0, true, UI_SOCKET_CUSTOM, any_state_color(), "Transition", true, 0);
+        b8 clicked = false, has_out = false;
+        for (u32 t = 0; sm->sm.transitions && t < sm->sm.transition_count; ++t) has_out = has_out || strcmp(sm->sm.transitions[t].from_state, "*") == 0;
+        const UI_GRAPH_NODE_DESC desc = {
+            .id = ANIM_DOC_ANY_STATE_ID, .title = "Any State", .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_ANY_STATE), .color = editor_graph_node_color(EDITOR_GRAPH_NODE_ANY_STATE),
+            .position = &sm->sm.any_state_pos, .width = GRAPH_STATE_WIDTH};
+        if (ui_graph_node_begin_ex(ui, &desc, &clicked)) {
+            ui_graph_socket(ui, ANIM_DOC_ANY_STATE_ID, 0, true, UI_SOCKET_CUSTOM, trans_color_normal(), "Transition", has_out, 0);
             ui_graph_node_end();
         }
     }
@@ -1934,11 +1951,15 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
         ANIM_DOC_STATE* st = &sm->sm.states[s];
         const b8 is_active = live_name && strcmp(live_name, st->name) == 0;
         const b8 is_entry = strcmp(sm->sm.entry_state, st->name) == 0;
-        Color hdr = is_active ? active_state_color() : is_entry ? entry_state_color() : normal_state_color();
         b8 clicked = false;
         char title[96];
-        snprintf(title, sizeof(title), is_entry ? "%s (Entry)" : "%s", st->name);
-        if (!ui_graph_node_begin(ui, s, title, hdr, &st->pos, GRAPH_STATE_WIDTH, 0, st->selected || state->selected_state == (i32)s, &clicked)) continue;
+        snprintf(title, sizeof(title), "%s", st->name);
+        const Color status = is_active ? editor_graph_playing_color() : is_entry ? editor_graph_entry_color() : (Color){0};
+        const UI_GRAPH_NODE_DESC desc = {
+            .id = s, .title = title, .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_STATE), .color = editor_graph_node_color(EDITOR_GRAPH_NODE_STATE),
+            .status_icon = is_active ? UI_ICON_CIRCLE_PLAY : is_entry ? UI_ICON_FLAG : 0, .status_color = status, .outline = status,
+            .position = &st->pos, .width = GRAPH_STATE_WIDTH, .is_selected = st->selected || state->selected_state == (i32)s, .is_active = state->selected_state == (i32)s};
+        if (!ui_graph_node_begin_ex(ui, &desc, &clicked)) continue;
         if (clicked) {
             UI_CONTEXT* ui_ctx = ui_context_get_current();
             const b8 shift_held = ui_ctx && (ui_ctx->input.modifiers & UI_MODIFIER_SHIFT) != 0;
@@ -1957,10 +1978,17 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
             }
             state->selected_transition = -1;
         }
-        ui_graph_socket(ui, s, 0, false, UI_SOCKET_CUSTOM, hdr, "In", false, 0);
-        ui_graph_socket(ui, s, 0, true, UI_SOCKET_CUSTOM, hdr, "Transition", false, 0);
-        if (st->node[0]) editor_muted(ui_label(st->node));
-        else if (st->clip[0]) editor_muted(ui_label(st->clip));
+        b8 has_in = false, has_out = false;
+        for (u32 t = 0; sm->sm.transitions && t < sm->sm.transition_count; ++t) {
+            has_in = has_in || strcmp(sm->sm.transitions[t].to_state, st->name) == 0;
+            has_out = has_out || strcmp(sm->sm.transitions[t].from_state, st->name) == 0;
+        }
+        ui_graph_socket(ui, s, 0, false, UI_SOCKET_CUSTOM, trans_color_normal(), "In", has_in, 0);
+        ui_graph_socket(ui, s, 0, true, UI_SOCKET_CUSTOM, trans_color_normal(), "Transition", has_out, 0);
+        if (st->node[0] || st->clip[0]) {
+            editor_muted(ui_label(st->node[0] ? st->node : st->clip));
+            editor_graph_text_style(ui->zoom, ui_graph_preset_resolve(ui) == UI_GRAPH_PRESET_TOUCH);
+        }
         ui_graph_node_end();
     }
 
@@ -2014,6 +2042,7 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
             .category = "State",
             .label = "New State",
             .keywords = "state",
+            .icon = editor_graph_node_icon(EDITOR_GRAPH_NODE_STATE),
             .group = 0,
             .user_index = 0,
         };
@@ -2027,6 +2056,7 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
                 .category = pose_cats[i],
                 .label = anim_graph_doc_node_type_label(pose_types[i]),
                 .keywords = 0,
+                .icon = editor_graph_node_icon(node_look(pose_types[i])),
                 .group = pose_groups[i],
                 .user_index = i,
             };
@@ -2179,7 +2209,7 @@ static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {
     if (editor_icon_button("##ag_undo", UI_ICON_UNDO_2, "Undo")) panel_anim_graph_undo(editor);
     if (editor_icon_button("##ag_redo", UI_ICON_REDO_2, "Redo")) panel_anim_graph_redo(editor);
     if (editor_icon_button("##ag_save", UI_ICON_SAVE, "Save Animation Graph")) panel_anim_graph_save(editor);
-    if (editor_icon_button("##ag_layout", UI_ICON_LAYOUT_GRID, "Auto Layout")) {
+    if (editor_icon_button("##ag_layout", UI_ICON_NETWORK, "Arrange All Nodes")) {
         char* snap = snapshot_doc(state);
         if (state->in_sm_view && state->active_sm_node < state->doc->node_count) {
             anim_graph_doc_sm_auto_layout(&state->doc->nodes[state->active_sm_node]);
@@ -2190,7 +2220,7 @@ static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {
         state->needs_frame_all = true;
         if (snap) yfree(snap);
     }
-    if (editor_icon_button("##ag_frame", UI_ICON_MAXIMIZE_2, "Frame All")) state->needs_frame_all = true;
+    if (editor_icon_button("##ag_frame", UI_ICON_SCAN, "Show All Nodes")) state->needs_frame_all = true;
     const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->pose_graph_ui);
     const char* preset_tip = state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO
                                  ? (resolved_preset == UI_GRAPH_PRESET_TOUCH ? "Input: Auto (Touch)" : "Input: Auto (Blender)")

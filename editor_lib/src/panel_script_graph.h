@@ -39,6 +39,7 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     b8 code_is_hovered;
     b8 code_is_focused;
     b8 needs_frame_all;
+    Vector2 frame_all_size;
     b8 show_inspector;
     b8 auto_layout_on_sync;
 

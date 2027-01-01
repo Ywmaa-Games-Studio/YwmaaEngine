@@ -1,6 +1,7 @@
 #include "editor_graph_add_menu.h"
 
 #ifdef YUI_YWMAA
+#include "editor_graph_look.h"
 #include "editor_theme.h"
 
 #include <ui/ui_core.h>
@@ -193,6 +194,7 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
         }
     }
 
+    const b8 has_icons = editor_graph_menu_has_icons();
     const b8 is_filtering = desc->filter_buf[0] != '\0';
     const b8 flat_mode = is_filtering || desc->force_flat_results;
     const b8 single_flat = !flat_mode && cat_count == 1 && desc->item_count <= 2;
@@ -236,7 +238,7 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
                 if (!add_item_matches(item, desc->filter_buf)) continue;
                 any_shown = true;
                 ui_push_id_u64(i);
-                const b8 clicked = ui_menu_item_key(item->label, item->label, 0);
+                const b8 clicked = ui_menu_item_key(item->label, item->label, &(UI_MENU_ITEM_CONFIG){.icon = has_icons ? item->icon : 0});
                 if (item->tooltip) ui_tooltip(item->tooltip);
                 ui_pop_id();
                 if (!picked && (clicked || takes_first)) {
@@ -270,7 +272,7 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
                     const char* cname = item->category ? item->category : "General";
                     if (!add_cat_eq(cname, cats[c].name)) continue;
                     ui_push_id_u64(i);
-                    const b8 clicked = ui_menu_item_key(item->label, item->label, 0);
+                    const b8 clicked = ui_menu_item_key(item->label, item->label, &(UI_MENU_ITEM_CONFIG){.icon = has_icons ? item->icon : 0});
                     if (item->tooltip) ui_tooltip(item->tooltip);
                     ui_pop_id();
                     if (clicked && !picked) {

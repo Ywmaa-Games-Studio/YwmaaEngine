@@ -363,6 +363,12 @@ static void anim_graph_begin(void) {
         editor->anim_graph.selected_node = 0;
     }
 }
+static void state_graph_begin(void) {
+    anim_graph_begin();
+    editor->anim_graph.in_sm_view = true;
+    editor->anim_graph.active_sm_node = 1;
+    editor->anim_graph.needs_frame_all = true;
+}
 static void anim_graph_end(void) {
     char path[VFS_PATH_MAX];
     snprintf(path, sizeof(path), "%s/assets/animations/locomotion.y_anim_graph", project_folder);
@@ -395,7 +401,14 @@ static void script_graph_begin(void) {
     panel_script_graph_open_path(editor, "res://scripts/demo.yscript");
     if (editor->script_graph.graph && editor->script_graph.graph->node_count > 0) {
         editor->script_graph.selected_node_id = editor->script_graph.graph->nodes[0].id;
+        editor->script_graph.graph->nodes[0].selected = true;
+        editor->script_graph.needs_frame_all = true;
     }
+}
+static void script_graph_add_menu_begin(void) {
+    script_graph_begin();
+    editor->script_graph.add_menu_requested = true;
+    editor->script_graph.add_menu_pos = (Vector2){{{420.0f, 120.0f}}};
 }
 static void script_graph_end(void) {
     char path[VFS_PATH_MAX];
@@ -648,6 +661,20 @@ static const SCREEN screens[] = {
 #if defined(YSCRIPT_GRAPH_ENABLED) && YSCRIPT_GRAPH_ENABLED
     {"script-graph-compact", 1100, 680, COMPACT, script_graph_begin},
     {"script-graph-touch", 1280, 860, TOUCH, script_graph_begin},
+    {"script-graph-unreal-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_UNREAL},
+    {"anim-graph-unreal-compact", 1280, 760, COMPACT, anim_graph_begin, .theme = EDITOR_THEME_UNREAL},
+    {"state-graph-unreal-compact", 1280, 760, COMPACT, state_graph_begin, .theme = EDITOR_THEME_UNREAL},
+    {"script-graph-blender-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_BLENDER},
+    {"anim-graph-blender-compact", 1280, 760, COMPACT, anim_graph_begin, .theme = EDITOR_THEME_BLENDER},
+    {"state-graph-blender-compact", 1280, 760, COMPACT, state_graph_begin, .theme = EDITOR_THEME_BLENDER},
+    {"script-graph-godot-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_GODOT},
+    {"anim-graph-godot-compact", 1280, 760, COMPACT, anim_graph_begin, .theme = EDITOR_THEME_GODOT},
+    {"state-graph-godot-compact", 1280, 760, COMPACT, state_graph_begin, .theme = EDITOR_THEME_GODOT},
+    {"script-graph-light-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_LIGHT},
+    {"anim-graph-light-compact", 1280, 760, COMPACT, anim_graph_begin, .theme = EDITOR_THEME_LIGHT},
+    {"state-graph-light-compact", 1280, 760, COMPACT, state_graph_begin, .theme = EDITOR_THEME_LIGHT},
+    {"script-graph-cyberpunk-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_CYBERPUNK},
+    {"script-graph-add-menu-compact", 1280, 760, COMPACT, script_graph_add_menu_begin, .theme = EDITOR_THEME_UNREAL},
 #endif
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},
     {"help-search-touch", 700, 340, TOUCH, help_begin, help_search_use},

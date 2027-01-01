@@ -10,6 +10,7 @@ typedef struct EDITOR_GRAPH_ADD_ITEM {
     const char* keywords;   // Optional extra searchable text (e.g. symbol name, legacy prefix)
     const char* tooltip;    // Optional hover tooltip shown on the menu item
     u32 group;              // Visual group id: a subtle divider is drawn between differing groups in browse mode
+    const char* icon;       // Optional, of ui_icons.h. Not shown in themes whose program has none there
     u32 user_index;         // Caller-defined index returned when picked
 } EDITOR_GRAPH_ADD_ITEM;
 

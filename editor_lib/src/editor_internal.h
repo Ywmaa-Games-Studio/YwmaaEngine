@@ -23,6 +23,7 @@
 #include "editor_text_editor.h"
 #include "editor_theme.h"
 #include "editor_graph_add_menu.h"
+#include "editor_graph_look.h"
 #include "panel_anim_graph.h"
 #include "panel_script_graph.h"
 #include "panel_asset_browser.h"

@@ -39,6 +39,7 @@ typedef struct PANEL_ANIM_GRAPH_STATE {
     UI_GRAPH_STATE pose_graph_ui;
     UI_GRAPH_STATE sm_graph_ui;
     b8 needs_frame_all;
+    Vector2 frame_all_size;
 
     i32 selected_node;
     i32 selected_state;

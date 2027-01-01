@@ -1221,12 +1221,31 @@ static u8 anim_graph_doc_roundtrip_and_mutations(void) {
     char msg[160] = {0};
     expect_to_be_true(anim_graph_doc_validate(doc, msg, sizeof(msg)));
 
+    // Reroutes of a wire of a state, and of the output's. One of a wire that doesn't exist goes.
+    {
+        const i32 sm = anim_graph_doc_node_find(doc, "main_sm");
+        expect_to_be_true(sm >= 0);
+        ANIM_DOC_REROUTE reroute = {.pos = {{{40.0f, 50.0f}}}};
+        snprintf(reroute.from, sizeof(reroute.from), "locomotion");
+        snprintf(reroute.to, sizeof(reroute.to), "main_sm");
+        expect_to_be_true(anim_graph_doc_reroute_insert(doc, &reroute, 0));
+        reroute.to[0] = 0;
+        snprintf(reroute.from, sizeof(reroute.from), "%s", doc->output_node);
+        expect_to_be_true(anim_graph_doc_reroute_insert(doc, &reroute, 0));
+        snprintf(reroute.from, sizeof(reroute.from), "nothing");
+        expect_to_be_true(anim_graph_doc_reroute_insert(doc, &reroute, 0));
+        anim_graph_doc_reroutes_update(doc);
+        expect_should_be(2, doc->reroute_count);
+    }
+
     // Canonical round-trip idempotency.
     u64 len1 = 0, len2 = 0;
     char* w1 = anim_graph_doc_write(doc, true, &len1);
     expect_to_be_true(w1 != 0 && len1 > 0);
     ANIM_GRAPH_DOC* doc2 = anim_graph_doc_parse(w1, len1, "rt.y_anim_graph");
     expect_to_be_true(doc2 != 0);
+    expect_should_be(2, doc2->reroute_count);
+    expect_float_to_be(50.0f, doc2->reroutes[1].pos.y);
     char* w2 = anim_graph_doc_write(doc2, true, &len2);
     expect_to_be_true(w2 != 0 && len1 == len2 && strcmp(w1, w2) == 0);
     yfree(w1);
@@ -1240,6 +1259,9 @@ static u8 anim_graph_doc_roundtrip_and_mutations(void) {
     const i32 sm_idx = anim_graph_doc_node_find(doc, "main_sm");
     expect_to_be_true(sm_idx >= 0);
     expect_string_to_be("loco_renamed", doc->nodes[sm_idx].sm.states[0].node);
+    expect_string_to_be("loco_renamed", doc->reroutes[0].from);
+    anim_graph_doc_reroutes_update(doc);
+    expect_should_be(2, doc->reroute_count);
 
     // Param rename updates blend1d and transition conditions.
     const i32 speed_idx = anim_graph_doc_param_find(doc, "speed");

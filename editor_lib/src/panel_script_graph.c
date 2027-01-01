@@ -53,6 +53,7 @@ static void sg_select_only(PANEL_SCRIPT_GRAPH_STATE* state, u32 node_id) {
     for (u32 i = 0; i < state->graph->node_count; ++i) {
         state->graph->nodes[i].selected = (state->graph->nodes[i].id == node_id);
     }
+    for (u32 i = 0; i < state->graph->reroute_count; ++i) state->graph->reroutes[i].selected = false;
     state->selected_node_id = node_id;
 }
 
@@ -866,11 +867,22 @@ static void empty_state_build(EDITOR* editor, const char* key, const char* headi
 //END Conflict Banner & Empty State
 
 //START Canvas, Wire Drawing & Searchable Add / Drop Menu
-static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* state) {
-    if (!paint || !state || !state->graph) return;
-    ui_graph_draw_grid(paint, &state->graph_ui, state->graph_ui.viewport_rect);
-    ui_graph_draw_watermark(paint, &state->graph_ui, "SCRIPT");
-    const YSCRIPT_GRAPH* g = state->graph;
+typedef struct SG_WIRES {
+    UI_GRAPH_WIRE* wires;
+    YSGRAPH_LINK* links;  // of each wire
+    u32 count;
+} SG_WIRES;
+
+// For this frame, and until reroutes or links are added or removed.
+static SG_WIRES sg_wires_get(PANEL_SCRIPT_GRAPH_STATE* state) {
+    YSCRIPT_GRAPH* g = state->graph;
+    SG_WIRES out = {0};
+    if (!g->link_count) return out;
+    out.wires = ui_frame_allocate(g->link_count * sizeof(UI_GRAPH_WIRE));
+    out.links = ui_frame_allocate(g->link_count * sizeof(YSGRAPH_LINK));
+    UI_GRAPH_REROUTE* reroutes = g->reroute_count ? ui_frame_allocate(g->reroute_count * sizeof(UI_GRAPH_REROUTE)) : 0;
+    if (!out.wires || !out.links) return (SG_WIRES){0};
+    u32 reroute_count = 0;
     const f32 nw = sg_node_width(state);
 
     for (u32 i = 0; i < g->link_count; ++i) {
@@ -890,11 +902,64 @@ static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* stat
         const b8 active = yscript_graph_link_is_active(g, i);
         Color col = active ? (Color){{{0.24f, 0.94f, 0.56f, 1.0f}}} : sg_socket_color(fn->outputs[lk->from_pin].type);
         f32 thick = lk->is_flow ? (active ? 4.0f : 3.0f) : (active ? 3.0f : 2.0f);
-        ui_graph_wire(paint, &state->graph_ui, a, b, thick, col);
+        const u32 first = reroute_count;
+        for (u32 r = 0; reroutes && r < g->reroute_count; ++r) {
+            YSGRAPH_REROUTE* reroute = &g->reroutes[r];
+            if (reroute->link.from_node != lk->from_node || reroute->link.from_pin != lk->from_pin || reroute->link.to_node != lk->to_node || reroute->link.to_pin != lk->to_pin) continue;
+            if (reroute_count < g->reroute_count) reroutes[reroute_count++] = (UI_GRAPH_REROUTE){.position = &reroute->pos, .is_selected = &reroute->selected};
+        }
+        out.links[out.count] = *lk;
+        out.wires[out.count++] = (UI_GRAPH_WIRE){
+            .from_node = lk->from_node, .from_socket = YSGRAPH_MAX_PINS + lk->from_pin, .from = a, .to = b, .thickness = thick, .color = col,
+            .reroutes = reroutes ? reroutes + first : 0, .reroute_count = reroute_count - first};
     }
+    return out;
+}
 
+static void draw_wires_into(UI_PAINT_LIST* paint, PANEL_SCRIPT_GRAPH_STATE* state, const SG_WIRES* wires) {
+    if (!paint || !state || !state->graph) return;
+    ui_graph_draw_grid(paint, &state->graph_ui, state->graph_ui.viewport_rect);
+    ui_graph_draw_watermark(paint, &state->graph_ui, "SCRIPT");
+    ui_graph_wires_draw(paint, &state->graph_ui, wires->wires, wires->count);
     ui_graph_link_draw_preview(paint, &state->graph_ui);
     ui_graph_draw_selection_box(paint, &state->graph_ui);
+}
+
+static void sg_reroutes_add(PANEL_SCRIPT_GRAPH_STATE* state, const SG_WIRES* wires, const UI_GRAPH_REROUTE_PLACE* places, u32 count) {
+    if (!count) return;
+    char* snap = snapshot_graph(state);
+    char* snap_sc = snapshot_sidecar(state);
+    sg_select_only(state, YSGRAPH_NONE);
+    for (u32 i = 0; i < count; ++i) (void)yscript_graph_reroute_insert(state->graph, &wires->links[places[i].wire], places[i].index, places[i].position);
+    sync_node_buffers(state);
+    commit_graph_change_ex(state, snap, snap_sc, "Add Reroute", 0);
+    if (snap) yfree(snap);
+    if (snap_sc) yfree(snap_sc);
+}
+
+// Connects, and if the wire began at a reroute, it goes through the same ones up to there.
+static b8 sg_connect(PANEL_SCRIPT_GRAPH_STATE* state, const UI_GRAPH_LINK* event, char* err, u32 err_size) {
+    YSCRIPT_GRAPH* g = state->graph;
+    const YSGRAPH_LINK link = {.from_node = event->from_node, .from_pin = event->from_socket >= YSGRAPH_MAX_PINS ? event->from_socket - YSGRAPH_MAX_PINS : event->from_socket,
+                               .to_node = event->to_node, .to_pin = event->to_socket};
+    // Before connecting, as that can take the other wire away.
+    Vector2 points[32];
+    u32 point_count = 0;
+    for (u32 end = 0; event->is_through && end < g->reroute_count; ++end) {
+        const YSGRAPH_REROUTE* last = &g->reroutes[end];
+        if (last->link.from_node != link.from_node || last->link.from_pin != link.from_pin || last->pos.x != event->through.x || last->pos.y != event->through.y) continue;
+        for (u32 i = 0; i <= end && point_count < 32; ++i) {
+            if (g->reroutes[i].link.from_node == link.from_node && g->reroutes[i].link.from_pin == link.from_pin && g->reroutes[i].link.to_node == last->link.to_node && g->reroutes[i].link.to_pin == last->link.to_pin) points[point_count++] = g->reroutes[i].pos;
+        }
+        break;
+    }
+    if (!yscript_graph_link_connect(g, link.from_node, link.from_pin, link.to_node, link.to_pin, err, err_size)) return false;
+    for (u32 i = 0; i < g->reroute_count; ++i) {
+        const YSGRAPH_LINK* other = &g->reroutes[i].link;
+        if (other->from_node == link.from_node && other->from_pin == link.from_pin && other->to_node == link.to_node && other->to_pin == link.to_pin) return true;  // the wire that it was
+    }
+    for (u32 i = 0; i < point_count; ++i) (void)yscript_graph_reroute_insert(g, &link, i, points[i]);
+    return true;
 }
 
 static void frame_all_nodes(PANEL_SCRIPT_GRAPH_STATE* state) {
@@ -1038,14 +1103,19 @@ static void spawn_node_and_maybe_connect(PANEL_SCRIPT_GRAPH_STATE* state, E_YSGR
 }
 
 #define SG_ADD_MAX_VARS 64U
+#define SG_ADD_REROUTE YSGRAPH_NONE
 
 static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened) {
     if (!state || !state->graph) return;
     const u32 spec_count = (u32)(sizeof(sg_add_specs) / sizeof(sg_add_specs[0]));
     const u32 var_count = YMIN(state->graph->var_count, SG_ADD_MAX_VARS);
-    EDITOR_GRAPH_ADD_ITEM items[(sizeof(sg_add_specs) / sizeof(sg_add_specs[0])) + SG_ADD_MAX_VARS * 2U];
+    EDITOR_GRAPH_ADD_ITEM items[(sizeof(sg_add_specs) / sizeof(sg_add_specs[0])) + SG_ADD_MAX_VARS * 2U + 1U];
     char var_labels[SG_ADD_MAX_VARS * 2U][96];
     u32 item_count = 0;
+
+    if (state->add_on_wire && !state->has_pending_drop) {
+        items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){.category = "Wire", .label = "Reroute", .keywords = "dot organize", .tooltip = "A point that the wire goes through. Double click on a wire adds one too", .icon = UI_ICON_CIRCLE_DOT, .group = 100, .is_direct = true, .user_index = SG_ADD_REROUTE};
+    }
 
     // Built-in node specs (lifecycle hooks are always present as ghost stubs, never spawnable).
     for (u32 i = 0; i < spec_count; ++i) {
@@ -1111,7 +1181,11 @@ static void add_node_menu_build(PANEL_SCRIPT_GRAPH_STATE* state, b8 just_opened)
         return;
     }
     if (!picked) return;
-    if (picked_idx < spec_count) {
+    if (picked_idx == SG_ADD_REROUTE) {
+        const SG_WIRES wires = sg_wires_get(state);
+        UI_GRAPH_REROUTE_PLACE place;
+        if (ui_graph_wire_find(&state->graph_ui, wires.wires, wires.count, state->add_world_pos, &place)) sg_reroutes_add(state, &wires, &place, 1);
+    } else if (picked_idx < spec_count) {
         const SG_ADD_SPEC* sp = &sg_add_specs[picked_idx];
         spawn_node_and_maybe_connect(state, sp->kind, sp->name);
     } else {
@@ -1565,6 +1639,7 @@ void panel_script_graph_build(EDITOR* editor) {
 
     if (ui_button(UI_ICON_PLUS " Add")) {
         state->has_pending_drop = false;
+        state->add_on_wire = false;
         state->add_filter[0] = '\0';
         state->add_menu_requested = true;
         state->add_menu_pos = (Vector2){{{bar->rect.x + 120.0f, bar->rect.y + bar->rect.h}}};
@@ -1573,15 +1648,7 @@ void panel_script_graph_build(EDITOR* editor) {
     const b8 is_auto_layout = editor_icon_button("##sg_auto_layout", UI_ICON_WAND_SPARKLES, state->auto_layout_on_sync ? "Arrange new nodes by themselves: on" : "Arrange new nodes by themselves: off");
     if (state->auto_layout_on_sync && ui_last_box()) ui_last_box()->style.text_color = ui_theme_get()->accent;
     if (is_auto_layout) state->auto_layout_on_sync = !state->auto_layout_on_sync;
-    if (editor_icon_button("##sg_layout", UI_ICON_NETWORK, "Arrange All Nodes")) {
-        char* snap = snapshot_graph(state);
-        char* snap_sc = snapshot_sidecar(state);
-        yscript_graph_auto_layout(state->graph, true);
-        commit_graph_change_ex(state, snap, snap_sc, "Auto Layout Script Graph", 0);
-        if (snap) yfree(snap);
-        if (snap_sc) yfree(snap_sc);
-        state->needs_frame_all = true;
-    }
+    if (editor_icon_button("##sg_layout", UI_ICON_NETWORK, "Arrange All Nodes")) state->is_asking_arrange = true;
     if (editor_icon_button("##sg_frame", UI_ICON_SCAN, "Show All Nodes")) state->needs_frame_all = true;
     const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->graph_ui);
     const char* preset_tip = state->graph_ui.preset == UI_GRAPH_PRESET_AUTO
@@ -1645,11 +1712,13 @@ void panel_script_graph_build(EDITOR* editor) {
             state->add_menu_requested = true;
             state->add_menu_pos = ctx_pt;
             state->add_world_pos = ctx_world;
+            const SG_WIRES wires = sg_wires_get(state);
+            state->add_on_wire = ui_graph_wire_find(&state->graph_ui, wires.wires, wires.count, ctx_world, 0);
         }
 
         // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Delete, F, Home) and box select.
-        const u32 ncount = state->graph->node_count;
-        UI_GRAPH_NODE* key_nodes = ncount ? ui_frame_allocate(ncount * sizeof(UI_GRAPH_NODE)) : 0;
+        const u32 ncount = state->graph->node_count, rcount = state->graph->reroute_count;
+        UI_GRAPH_NODE* key_nodes = ncount ? ui_frame_allocate((ncount + rcount) * sizeof(UI_GRAPH_NODE)) : 0;
         if (key_nodes) {
             for (u32 i = 0; i < ncount; ++i) {
                 YSGRAPH_NODE* n = &state->graph->nodes[i];
@@ -1659,9 +1728,11 @@ void panel_script_graph_build(EDITOR* editor) {
                     .is_selected = &n->selected,
                 };
             }
-            E_UI_GRAPH_KEY key = ui_graph_keys(&state->graph_ui, canvas, key_nodes, ncount);
+            for (u32 i = 0; i < rcount; ++i) key_nodes[ncount + i] = (UI_GRAPH_NODE){.position = &state->graph->reroutes[i].pos, .is_selected = &state->graph->reroutes[i].selected};
+            E_UI_GRAPH_KEY key = ui_graph_keys(&state->graph_ui, canvas, key_nodes, ncount + rcount);
             if (key == UI_GRAPH_KEY_ADD) {
                 state->has_pending_drop = false;
+                state->add_on_wire = false;
                 state->add_filter[0] = '\0';
                 state->add_menu_requested = true;
                 state->add_menu_pos = ui_ctx ? ui_ctx->pointer.position : (Vector2){{{200.0f, 200.0f}}};
@@ -1690,19 +1761,21 @@ void panel_script_graph_build(EDITOR* editor) {
                     for (u32 i = 0; i < ncount; ++i) {
                         if (state->graph->nodes[i].selected) del_ids[del_count++] = state->graph->nodes[i].id;
                     }
-                    if (!del_count && state->selected_node_id != YSGRAPH_NONE) del_ids[del_count++] = state->selected_node_id;
                 }
-                if (del_count > 0) {
+                b8 has_reroute = false;
+                for (u32 i = 0; i < rcount; ++i) has_reroute |= state->graph->reroutes[i].selected;
+                if (del_ids && !del_count && !has_reroute && state->selected_node_id != YSGRAPH_NONE) del_ids[del_count++] = state->selected_node_id;
+                if (del_count > 0 || has_reroute) {
                     char* snap = snapshot_graph(state);
                     char* snap_sc = snapshot_sidecar(state);
-                    b8 deleted = false;
+                    b8 deleted = yscript_graph_reroutes_remove(state->graph, true);
                     for (u32 d = 0; d < del_count; ++d) {
                         if (yscript_graph_node_delete(state->graph, del_ids[d])) deleted = true;
                     }
                     if (deleted) {
                         if (yscript_graph_node_find(state->graph, state->selected_node_id) < 0) state->selected_node_id = YSGRAPH_NONE;
                         sync_node_buffers(state);
-                        commit_graph_change_ex(state, snap, snap_sc, "Delete Script Node", 0);
+                        commit_graph_change_ex(state, snap, snap_sc, del_count ? "Delete Script Node" : "Delete Reroute", 0);
                     }
                     if (snap) yfree(snap);
                     if (snap_sc) yfree(snap_sc);
@@ -1724,7 +1797,7 @@ void panel_script_graph_build(EDITOR* editor) {
                             if (dup != YSGRAPH_NONE) dup_ids[dup_count++] = dup;
                         }
                         if (dup_count > 0) {
-                            for (u32 i = 0; i < state->graph->node_count; ++i) state->graph->nodes[i].selected = false;
+                            sg_select_only(state, YSGRAPH_NONE);
                             for (u32 d = 0; d < dup_count; ++d) {
                                 const i32 idx = yscript_graph_node_find(state->graph, dup_ids[d]);
                                 if (idx >= 0) state->graph->nodes[idx].selected = true;
@@ -1744,9 +1817,16 @@ void panel_script_graph_build(EDITOR* editor) {
         state->was_key_moving = state->graph_ui.is_moving;
 
         // Single-layer grid & wires.
-        UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
-        draw_wires_into(wires, state);
-        UI_BOX* wire_layer = ui_custom_canvas("##sg_wires", "Script Graph Wires", 0.0f, 0.0f, wires);
+        SG_WIRES wires = sg_wires_get(state);
+        UI_GRAPH_REROUTE_PLACE places[64];
+        const u32 place_count = ui_graph_reroutes_poll(&state->graph_ui, canvas, wires.wires, wires.count, places, 64);
+        if (place_count) {
+            sg_reroutes_add(state, &wires, places, place_count);
+            wires = sg_wires_get(state);
+        }
+        UI_PAINT_LIST* wire_paint = ui_paint_list_begin(1024);
+        draw_wires_into(wire_paint, state, &wires);
+        UI_BOX* wire_layer = ui_custom_canvas("##sg_wires", "Script Graph Wires", 0.0f, 0.0f, wire_paint);
         if (wire_layer) {
             wire_layer->flags = UI_BOX_FLAG_FLOATING;
             wire_layer->layout.float_offset = (Vector2){{{0.0f, 0.0f}}};
@@ -1864,6 +1944,15 @@ void panel_script_graph_build(EDITOR* editor) {
             ui_graph_node_end();
         }
 
+        // Changes of values don't add or remove links, but the nodes may have been moved.
+        wires = sg_wires_get(state);
+        if (ui_graph_reroutes_build(&state->graph_ui, wires.wires, wires.count)) {
+            for (u32 i = 0; i < state->graph->node_count; ++i) state->graph->nodes[i].selected = false;
+            state->selected_node_id = YSGRAPH_NONE;
+            state->selected_var = -1;
+            sync_node_buffers(state);
+        }
+
         if (!dragging_now && state->was_dragging) {
             const i32 moved_idx = yscript_graph_node_find(state->graph, state->graph_ui.drag_node_id);
             if (moved_idx >= 0) state->graph->nodes[moved_idx].has_explicit_layout = true;
@@ -1882,9 +1971,8 @@ void panel_script_graph_build(EDITOR* editor) {
                     commit_graph_change_ex(state, snap, snap_sc, "Disconnect Script Wire", 0);
                 }
             } else {
-                const u32 from_pin = link_ev.from_socket >= YSGRAPH_MAX_PINS ? (link_ev.from_socket - YSGRAPH_MAX_PINS) : link_ev.from_socket;
                 char err[128] = {0};
-                if (yscript_graph_link_connect(state->graph, link_ev.from_node, from_pin, link_ev.to_node, link_ev.to_socket, err, sizeof(err))) {
+                if (sg_connect(state, &link_ev, err, sizeof(err))) {
                     commit_graph_change_ex(state, snap, snap_sc, "Connect Script Wire", 0);
                 } else if (err[0]) {
                     snprintf(state->status_msg, sizeof(state->status_msg), "%s", err);
@@ -1951,6 +2039,15 @@ void panel_script_graph_build(EDITOR* editor) {
         engine_request_redraw();
     }
     var_drop_menu_build(state);
+    if (editor_graph_arrange_ask(&state->is_asking_arrange, state->graph->reroute_count > 0)) {
+        char* snap = snapshot_graph(state);
+        char* snap_sc = snapshot_sidecar(state);
+        yscript_graph_auto_layout(state->graph, true);
+        commit_graph_change_ex(state, snap, snap_sc, "Auto Layout Script Graph", 0);
+        if (snap) yfree(snap);
+        if (snap_sc) yfree(snap_sc);
+        state->needs_frame_all = true;
+    }
 }
 //END Main Script Graph Panel Build
 

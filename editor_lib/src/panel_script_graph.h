@@ -42,6 +42,7 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     Vector2 frame_all_size;
     b8 show_inspector;
     b8 auto_layout_on_sync;
+    b8 is_asking_arrange;
 
     // External edit conflict state (when both editor and disk changed).
     b8 external_conflict;
@@ -60,6 +61,7 @@ typedef struct PANEL_SCRIPT_GRAPH_STATE {
     Vector2 add_world_pos;
     b8 add_menu_requested;
     b8 add_at_pointer;
+    b8 add_on_wire;  // at add_world_pos: the menu has a reroute
     char add_filter[64];
     b8 has_pending_drop;
     UI_GRAPH_LINK_DROP pending_drop;

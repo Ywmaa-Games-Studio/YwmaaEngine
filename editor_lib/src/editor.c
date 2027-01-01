@@ -963,7 +963,7 @@ b8 editor_is_typing(void) {
 
 static void shortcuts_update(EDITOR* editor) {
     // A question or a file dialog has all keys.
-    if (editor->dialog || editor->new_project.is_open || editor->text_editor_menu.is_open || editor->copy_question.is_asking || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser) || editor->about_open || editor->version_modal.is_open) {
+    if (editor->dialog || editor->new_project.is_open || editor->text_editor_menu.is_open || editor->copy_question.is_asking || editor->scene_io.is_asking || editor->scene_io.is_asking_disk || panel_asset_browser_is_asking(&editor->asset_browser) || editor->about_open || editor->version_modal.is_open || ui_modal_is_active()) {
         editor->shortcut = (E_KEYS)0;
         return;
     }

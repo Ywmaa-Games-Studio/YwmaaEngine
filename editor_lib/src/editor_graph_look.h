@@ -58,6 +58,11 @@ Color editor_graph_playing_color(void);
 b8 editor_graph_menu_has_icons(void);
 /** @brief Makes the last box a field in a node: in the size of the zoom, and as the theme's program has them. */
 void editor_graph_field_style(f32 zoom, b8 is_touch);
+/**
+ * @brief Asks before all nodes of a graph are arranged, as that loses the places that the user gave them. Call it while *is_asking.
+ * @return Whether to arrange them now.
+ */
+b8 editor_graph_arrange_ask(b8* is_asking, b8 has_reroutes);
 /** @brief Gives the last box, a text or a button in a node, the size of the zoom. */
 void editor_graph_text_style(f32 zoom, b8 is_touch);
 /**

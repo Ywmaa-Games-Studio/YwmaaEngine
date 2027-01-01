@@ -1,4 +1,7 @@
 #include "editor_graph_look.h"
+#include "editor_theme.h"
+
+#include <ui/ui_graph.h>
 
 #ifdef YUI_YWMAA
 #include <core/engine.h>
@@ -164,6 +167,12 @@ b8 editor_graph_menu_has_icons(void) {
     return style_get() != UI_GRAPH_STYLE_BLENDER;
 }
 
+// Text that is too small to be read is left out, in its place.
+static f32 text_size(f32 size, Color* color) {
+    if (ui_graph_text_is_hidden(size)) color->a = 0.0f;
+    return size < 1.0f ? 1.0f : size;
+}
+
 b8 editor_graph_show_all_poll(const UI_BOX* graph, b8* is_wanted, Vector2* size) {
     if (!*is_wanted) return false;
     engine_request_redraw();
@@ -177,11 +186,30 @@ b8 editor_graph_show_all_poll(const UI_BOX* graph, b8* is_wanted, Vector2* size)
     return true;
 }
 
+b8 editor_graph_arrange_ask(b8* is_asking, b8 has_reroutes) {
+    b8 is_open = true;
+    if (!*is_asking) return false;
+    ui_root_scope_begin();  // over what floats in the pane
+    if (!ui_modal_begin_key("##graph_arrange", "Arrange all nodes?", &is_open)) {
+        ui_root_scope_end();
+        return false;
+    }
+    ui_paragraph(has_reroutes ? "The places you gave the nodes are lost, and the reroutes of the wires are removed. Undo brings them back." : "The places you gave the nodes are lost. Undo brings them back.");
+    editor_choices_begin();
+    const b8 cancels = ui_button("Cancel");
+    const b8 arranges = ui_button(UI_ICON_NETWORK " Arrange");
+    ui_row_end();
+    if ((cancels || arranges) && is_open) ui_popup_close();
+    ui_modal_end();
+    ui_root_scope_end();
+    if (cancels || arranges || !is_open) *is_asking = false;
+    return arranges;
+}
+
 void editor_graph_text_style(f32 zoom, b8 is_touch) {
     UI_BOX* box = ui_last_box();
     if (!box) return;
-    const f32 font = (is_touch ? 14.0f : 12.0f) * zoom;
-    box->style.font_size = font < 6.0f ? 6.0f : font;
+    box->style.font_size = text_size((is_touch ? 14.0f : 12.0f) * zoom, &box->style.text_color);
     if (box->role != UI_ROLE_BUTTON || is_touch) return;
     box->size[UI_AXIS_Y] = UI_FIXED(20.0f * zoom);
     const f32 above = (20.0f * zoom - box->style.font_size * 1.36f) * 0.5f;
@@ -196,9 +224,10 @@ void editor_graph_field_style(f32 zoom, b8 is_touch) {
     const UI_THEME* theme = ui_theme_get();
     const u32 style = style_get();
     const f32 height = style == UI_GRAPH_STYLE_GODOT ? 24.0f : 18.0f;
-    const f32 font = (is_touch ? 13.0f : style == UI_GRAPH_STYLE_GODOT ? 13.0f : 12.0f) * zoom;
-    box->size[UI_AXIS_Y] = UI_FIXED(is_touch ? 44.0f : height * zoom);
-    box->style.font_size = is_touch ? 13.0f : font < 6.0f ? 6.0f : font;
+    const f32 touch_size = ui_graph_touch_size(zoom);
+    const f32 font = is_touch ? 13.0f * touch_size / 44.0f : (style == UI_GRAPH_STYLE_GODOT ? 13.0f : 12.0f) * zoom;
+    box->size[UI_AXIS_Y] = UI_FIXED(is_touch ? touch_size : height * zoom);
+    box->style.font_size = text_size(font, &box->style.text_color);
     box->layout.padding = (UI_EDGES){5.0f * zoom, 0.0f, 5.0f * zoom, 0.0f};
     if (theme->corner_radius > 0.0f) box->style.corner_radius = 3.0f * zoom;
     const b8 has_focus = ui_focus_get() == box->id;

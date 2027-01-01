@@ -15,6 +15,7 @@
 typedef struct ADD_MENU_CAT {
     const char* name;
     u32 group;
+    b8 is_direct;
 } ADD_MENU_CAT;
 
 static b8 add_str_contains_ci(const char* hay, const char* needle) {
@@ -190,6 +191,7 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
         if (!seen && cat_count < ADD_MENU_MAX_CATEGORIES) {
             cats[cat_count].name = cname;
             cats[cat_count].group = desc->items[i].group;
+            cats[cat_count].is_direct = desc->items[i].is_direct;
             cat_count++;
         }
     }
@@ -261,9 +263,9 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
             last_group = cats[c].group;
             shown_cats++;
             ui_push_id_u64(1000U + c);
-            if (ui_submenu_begin_key(cats[c].name, cats[c].name)) {
+            if (cats[c].is_direct || ui_submenu_begin_key(cats[c].name, cats[c].name)) {
                 UI_BOX* sub = ui_box_parent();
-                if (sub) {
+                if (sub && !cats[c].is_direct) {
                     sub->size[UI_AXIS_X].min = desc->is_touch ? 220.0f : 188.0f;
                     sub->size[UI_AXIS_Y].max = desc->is_touch ? 340.0f : 300.0f;
                 }
@@ -280,7 +282,7 @@ b8 editor_graph_add_menu_build(const EDITOR_GRAPH_ADD_MENU_DESC* desc, b8* out_p
                         picked_idx = item->user_index;
                     }
                 }
-                ui_submenu_end();
+                if (!cats[c].is_direct) ui_submenu_end();
             }
             ui_pop_id();
         }

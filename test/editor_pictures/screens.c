@@ -363,6 +363,15 @@ static void anim_graph_begin(void) {
         editor->anim_graph.selected_node = 0;
     }
 }
+// A wire that goes around a node.
+static void anim_graph_reroute_begin(void) {
+    anim_graph_begin();
+    ANIM_GRAPH_DOC* doc = editor->anim_graph.doc;
+    if (!doc) return;
+    ANIM_DOC_REROUTE reroute = {.pos = {{{doc->output_pos.x - 20.0f, doc->output_pos.y + 130.0f}}}, .selected = true};
+    snprintf(reroute.from, sizeof(reroute.from), "%s", doc->output_node);
+    anim_graph_doc_reroute_insert(doc, &reroute, 0);
+}
 static void state_graph_begin(void) {
     anim_graph_begin();
     editor->anim_graph.in_sm_view = true;
@@ -404,6 +413,30 @@ static void script_graph_begin(void) {
         editor->script_graph.graph->nodes[0].selected = true;
         editor->script_graph.needs_frame_all = true;
     }
+}
+static void script_graph_reroute_begin(void) {
+    script_graph_begin();
+    YSCRIPT_GRAPH* graph = editor->script_graph.graph;
+    b8 has_flow = false;
+    for (u32 i = 0; graph && i < graph->link_count; ++i) {
+        const YSGRAPH_LINK link = graph->links[i];
+        const i32 from = yscript_graph_node_find(graph, link.from_node), to = yscript_graph_node_find(graph, link.to_node);
+        if (from < 0 || to < 0 || (link.is_flow && has_flow) || (!link.is_flow && graph->reroute_count > has_flow)) continue;
+        const Vector2 a = graph->nodes[from].pos, b = graph->nodes[to].pos;
+        yscript_graph_reroute_insert(graph, &link, 0, (Vector2){{{b.x - 30.0f, link.is_flow ? a.y - 40.0f : (a.y + b.y) * 0.5f}}});
+        graph->reroutes[graph->reroute_count - 1].selected = link.is_flow;
+        has_flow |= link.is_flow;
+    }
+}
+static void script_graph_far_begin(void) {
+    script_graph_begin();
+    editor->script_graph.needs_frame_all = false;
+    editor->script_graph.graph_ui.zoom = 0.2f;
+    editor->script_graph.graph_ui.pan = (Vector2){{{160.0f, 120.0f}}};
+}
+static void script_graph_arrange_begin(void) {
+    script_graph_begin();
+    editor->script_graph.is_asking_arrange = true;
 }
 static void script_graph_add_menu_begin(void) {
     script_graph_begin();
@@ -674,6 +707,10 @@ static const SCREEN screens[] = {
     {"anim-graph-light-compact", 1280, 760, COMPACT, anim_graph_begin, .theme = EDITOR_THEME_LIGHT},
     {"state-graph-light-compact", 1280, 760, COMPACT, state_graph_begin, .theme = EDITOR_THEME_LIGHT},
     {"script-graph-cyberpunk-compact", 1280, 760, COMPACT, script_graph_begin, .theme = EDITOR_THEME_CYBERPUNK},
+    {"script-graph-reroute-compact", 1280, 760, COMPACT, script_graph_reroute_begin, .theme = EDITOR_THEME_BLENDER},
+    {"anim-graph-reroute-compact", 1280, 760, COMPACT, anim_graph_reroute_begin, .theme = EDITOR_THEME_UNREAL},
+    {"script-graph-far-compact", 1280, 760, COMPACT, script_graph_far_begin},
+    {"script-graph-arrange-compact", 1280, 760, COMPACT, script_graph_arrange_begin},
     {"script-graph-add-menu-compact", 1280, 760, COMPACT, script_graph_add_menu_begin, .theme = EDITOR_THEME_UNREAL},
 #endif
     {"help-search-compact", 620, 240, COMPACT, help_begin, help_search_use},

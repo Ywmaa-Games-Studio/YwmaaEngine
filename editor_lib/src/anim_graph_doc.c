@@ -334,6 +334,77 @@ ANIM_GRAPH_DOC* anim_graph_doc_create_default(ASSET_ID id) {
 }
 //END Lifecycle
 
+//START Inputs & Reroutes
+u32 anim_graph_doc_input_count(const ANIM_DOC_NODE* n) {
+    switch (n->type) {
+        case YANIM_NODE_CLIP:          return 0;
+        case YANIM_NODE_BLEND_1D:      return n->blend1d.sample_count;
+        case YANIM_NODE_BLEND_2D:      return n->blend2d.sample_count;
+        case YANIM_NODE_STATE_MACHINE: return n->sm.state_count;
+        case YANIM_NODE_LAYERED:       return 2;
+        case YANIM_NODE_ADDITIVE:      return 2;
+        case YANIM_NODE_SLOT:          return 1;
+    }
+    return 0;
+}
+
+const char* anim_graph_doc_input_target(const ANIM_DOC_NODE* n, u32 sock) {
+    switch (n->type) {
+        case YANIM_NODE_LAYERED:       return sock == 0 ? n->layered.base_node : sock == 1 ? n->layered.overlay_node : "";
+        case YANIM_NODE_ADDITIVE:      return sock == 0 ? n->additive.base_node : sock == 1 ? n->additive.additive_node : "";
+        case YANIM_NODE_SLOT:          return sock == 0 ? n->slot.source_node : "";
+        case YANIM_NODE_BLEND_1D:      return sock < n->blend1d.sample_count ? n->blend1d.samples[sock].node : "";
+        case YANIM_NODE_BLEND_2D:      return sock < n->blend2d.sample_count ? n->blend2d.samples[sock].node : "";
+        case YANIM_NODE_STATE_MACHINE: return (n->sm.states && sock < n->sm.state_count) ? n->sm.states[sock].node : "";
+        case YANIM_NODE_CLIP:          return "";
+    }
+    return "";
+}
+
+// The source of a reroute's wire must still be there. Inputs can have got another number, as samples are kept in order.
+void anim_graph_doc_reroutes_update(ANIM_GRAPH_DOC* doc) {
+    if (!doc) return;
+    u32 kept = 0;
+    for (u32 i = 0; i < doc->reroute_count; ++i) {
+        ANIM_DOC_REROUTE reroute = doc->reroutes[i];
+        b8 is_used = false;
+        if (!reroute.to[0]) {
+            is_used = strcmp(doc->output_node, reroute.from) == 0;
+        } else {
+            const i32 to = anim_graph_doc_node_find(doc, reroute.to);
+            if (to < 0) continue;
+            const u32 count = anim_graph_doc_input_count(&doc->nodes[to]);
+            is_used = reroute.to_socket < count && strcmp(anim_graph_doc_input_target(&doc->nodes[to], reroute.to_socket), reroute.from) == 0;
+            for (u32 s = 0; s < count && !is_used; ++s) {
+                if (strcmp(anim_graph_doc_input_target(&doc->nodes[to], s), reroute.from) != 0) continue;
+                reroute.to_socket = s;
+                is_used = true;
+            }
+        }
+        if (is_used && anim_graph_doc_node_find(doc, reroute.from) >= 0) doc->reroutes[kept++] = reroute;
+    }
+    doc->reroute_count = kept;
+}
+
+b8 anim_graph_doc_reroute_insert(ANIM_GRAPH_DOC* doc, const ANIM_DOC_REROUTE* reroute, u32 index) {
+    if (!doc || !reroute || doc->reroute_count >= ANIM_DOC_MAX_REROUTES) return false;
+    u32 at = 0, before = 0;
+    while (at < doc->reroute_count && !(strcmp(doc->reroutes[at].to, reroute->to) == 0 && doc->reroutes[at].to_socket == reroute->to_socket && before++ == index)) ++at;
+    for (u32 i = doc->reroute_count++; i > at; --i) doc->reroutes[i] = doc->reroutes[i - 1];
+    doc->reroutes[at] = *reroute;
+    return true;
+}
+
+b8 anim_graph_doc_reroutes_remove(ANIM_GRAPH_DOC* doc, b8 only_selected) {
+    if (!doc) return false;
+    const u32 count = doc->reroute_count;
+    u32 kept = 0;
+    for (u32 i = 0; i < count; ++i) if (only_selected && !doc->reroutes[i].selected) doc->reroutes[kept++] = doc->reroutes[i];
+    doc->reroute_count = kept;
+    return kept != count;
+}
+//END Inputs & Reroutes
+
 //START Parsing & Writing
 ANIM_GRAPH_DOC* anim_graph_doc_parse(const char* text, u64 length, const char* source_name) {
     if (!text) return 0;
@@ -351,6 +422,16 @@ ANIM_GRAPH_DOC* anim_graph_doc_parse(const char* text, u64 length, const char* s
     doc->root_motion_mode = yanim_root_motion_mode_parse(ytext_get_string(root, "root_motion", "off"));
     str_copy(doc->root_joint, ANIM_DOC_NAME_MAX, ytext_get_string(root, "root_joint", ""));
     doc->has_output_pos = read_pos2(root, "output_pos", &doc->output_pos);
+    const YTEXT_VALUE* reroutes = ytext_get(root, "reroutes");
+    for (u32 i = 0; reroutes && reroutes->type == YTEXT_TYPE_ARRAY && i < reroutes->count && doc->reroute_count < ANIM_DOC_MAX_REROUTES; ++i) {
+        if (reroutes->items[i].type != YTEXT_TYPE_TABLE) continue;
+        const YTEXT_TABLE* table = reroutes->items[i].table;
+        ANIM_DOC_REROUTE* reroute = &doc->reroutes[doc->reroute_count];
+        str_copy(reroute->from, ANIM_DOC_NAME_MAX, ytext_get_string(table, "from", ""));
+        str_copy(reroute->to, ANIM_DOC_NAME_MAX, ytext_get_string(table, "to", ""));
+        reroute->to_socket = (u32)ytext_get_u64(table, "socket", 0);
+        if (read_pos2(table, "at", &reroute->pos)) ++doc->reroute_count;
+    }
 
     // Pass 1: params, masks, nodes.
     const YTEXT_SECTION* node_secs[ANIM_DOC_MAX_NODES] = {0};
@@ -612,6 +693,18 @@ char* anim_graph_doc_write(const ANIM_GRAPH_DOC* doc, b8 include_layout, u64* ou
     if (include_layout && doc->has_output_pos) {
         sb_printf(&sb, "output_pos = [%d, %d]\n", (i32)lroundf(doc->output_pos.x), (i32)lroundf(doc->output_pos.y));
     }
+    if (include_layout && doc->reroute_count) {
+        sb_append_str(&sb, "reroutes = [");
+        for (u32 i = 0; i < doc->reroute_count; ++i) {
+            const ANIM_DOC_REROUTE* reroute = &doc->reroutes[i];
+            sb_printf(&sb, "%s{ at = [%d, %d], from = ", i ? ", " : "", (i32)lroundf(reroute->pos.x), (i32)lroundf(reroute->pos.y));
+            sb_append_quoted(&sb, reroute->from);
+            sb_printf(&sb, ", socket = %u, to = ", reroute->to_socket);
+            sb_append_quoted(&sb, reroute->to);
+            sb_append_str(&sb, " }");
+        }
+        sb_append_str(&sb, "]\n");
+    }
     if (doc->root_joint[0]) sb_append_kv_str(&sb, "root_joint", doc->root_joint);
     if (doc->root_motion_mode != YANIM_ROOT_MOTION_OFF) {
         sb_append_kv_str(&sb, "root_motion", yanim_root_motion_mode_name(doc->root_motion_mode));
@@ -859,6 +952,7 @@ static void add_dep_edge(const ANIM_GRAPH_DOC* doc, u32 node_idx, const char* ch
 
 void anim_graph_doc_auto_layout(ANIM_GRAPH_DOC* doc) {
     if (!doc) return;
+    doc->reroute_count = 0;  // they were for the places that the nodes had
     u32 depth[ANIM_DOC_MAX_NODES] = {0};
     for (u32 pass = 0; pass < doc->node_count + 1U; ++pass) {
         b8 changed = false;
@@ -1105,6 +1199,10 @@ b8 anim_graph_doc_node_rename(ANIM_GRAPH_DOC* doc, u32 index, const char* new_na
     if (strcmp(old_name, new_name) == 0) return false;
     str_copy(doc->nodes[index].name, ANIM_DOC_NAME_MAX, new_name);
     doc_replace_node_refs(doc, old_name, doc->nodes[index].name);
+    for (u32 i = 0; i < doc->reroute_count; ++i) {
+        rename_ref(doc->reroutes[i].from, old_name, doc->nodes[index].name);
+        rename_ref(doc->reroutes[i].to, old_name, doc->nodes[index].name);
+    }
     return true;
 }
 

@@ -167,6 +167,7 @@ static void push_undo_text(PANEL_ANIM_GRAPH_STATE* state, const char* before_tex
 
 static void commit_doc_change(PANEL_ANIM_GRAPH_STATE* state, const char* before_text, const char* label, u64 join_key) {
     if (!state->doc) return;
+    anim_graph_doc_reroutes_update(state->doc);
     u64 len = 0;
     char* after = anim_graph_doc_write(state->doc, true, &len);
     if (!after) return;
@@ -1487,39 +1488,13 @@ static void right_sidebar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, f
 //END Right Inspector Sidebar
 
 //START Pose Graph Canvas
-static u32 node_input_count(const ANIM_DOC_NODE* n) {
-    switch (n->type) {
-        case YANIM_NODE_CLIP:          return 0;
-        case YANIM_NODE_BLEND_1D:      return n->blend1d.sample_count;
-        case YANIM_NODE_BLEND_2D:      return n->blend2d.sample_count;
-        case YANIM_NODE_STATE_MACHINE: return n->sm.state_count;
-        case YANIM_NODE_LAYERED:       return 2;
-        case YANIM_NODE_ADDITIVE:      return 2;
-        case YANIM_NODE_SLOT:          return 1;
-    }
-    return 0;
-}
-
-static const char* node_input_target(const ANIM_DOC_NODE* n, u32 sock) {
-    switch (n->type) {
-        case YANIM_NODE_LAYERED:       return sock == 0 ? n->layered.base_node : sock == 1 ? n->layered.overlay_node : "";
-        case YANIM_NODE_ADDITIVE:      return sock == 0 ? n->additive.base_node : sock == 1 ? n->additive.additive_node : "";
-        case YANIM_NODE_SLOT:          return sock == 0 ? n->slot.source_node : "";
-        case YANIM_NODE_BLEND_1D:      return sock < n->blend1d.sample_count ? n->blend1d.samples[sock].node : "";
-        case YANIM_NODE_BLEND_2D:      return sock < n->blend2d.sample_count ? n->blend2d.samples[sock].node : "";
-        case YANIM_NODE_STATE_MACHINE: return (n->sm.states && sock < n->sm.state_count) ? n->sm.states[sock].node : "";
-        case YANIM_NODE_CLIP:          return "";
-    }
-    return "";
-}
-
 // Whether the pose of a node goes to another one or to the output.
 static b8 pose_node_is_used(const ANIM_GRAPH_DOC* doc, const ANIM_DOC_NODE* node) {
     if (strcmp(doc->output_node, node->name) == 0) return true;
     for (u32 i = 0; i < doc->node_count; ++i) {
-        const u32 count = node_input_count(&doc->nodes[i]);
+        const u32 count = anim_graph_doc_input_count(&doc->nodes[i]);
         for (u32 s = 0; s < count; ++s) {
-            if (strcmp(node_input_target(&doc->nodes[i], s), node->name) == 0) return true;
+            if (strcmp(anim_graph_doc_input_target(&doc->nodes[i], s), node->name) == 0) return true;
         }
     }
     return false;
@@ -1544,6 +1519,7 @@ static void request_add_menu(PANEL_ANIM_GRAPH_STATE* state, Vector2 screen_pos, 
     state->has_pending_drop = false;
     state->pending_drop_is_sm = false;
     state->add_menu_requested = true;
+    state->add_on_wire = false;
     state->add_menu_pos = screen_pos;
     state->add_at_pointer = at_pointer;
     state->add_world_pos = world_pos;
@@ -1569,6 +1545,104 @@ static void request_add_menu_for_drop(PANEL_ANIM_GRAPH_STATE* state, const UI_GR
     engine_request_redraw();
 }
 
+typedef struct POSE_WIRES {
+    UI_GRAPH_WIRE* wires;
+    ANIM_DOC_REROUTE* links;  // of each wire, with a reroute's names and socket
+    u32 count;
+} POSE_WIRES;
+
+// For this frame, and until reroutes or wires are added or removed.
+static POSE_WIRES pose_wires_get(PANEL_ANIM_GRAPH_STATE* state) {
+    ANIM_GRAPH_DOC* doc = state->doc;
+    const UI_GRAPH_STATE* ui = &state->pose_graph_ui;
+    const f32 nw = pose_node_width(state);
+    u32 capacity = 1;
+    for (u32 i = 0; i < doc->node_count; ++i) capacity += anim_graph_doc_input_count(&doc->nodes[i]);
+    POSE_WIRES out = {.wires = ui_frame_allocate(capacity * sizeof(UI_GRAPH_WIRE)), .links = ui_frame_allocate(capacity * sizeof(ANIM_DOC_REROUTE))};
+    UI_GRAPH_REROUTE* reroutes = doc->reroute_count ? ui_frame_allocate(doc->reroute_count * sizeof(UI_GRAPH_REROUTE)) : 0;
+    if (!out.wires || !out.links) return (POSE_WIRES){0};
+    u32 reroute_count = 0;
+    for (u32 i = 0; i <= doc->node_count; ++i) {
+        const ANIM_DOC_NODE* dst = i < doc->node_count ? &doc->nodes[i] : 0;  // after the nodes, the output
+        const u32 input_count = dst ? anim_graph_doc_input_count(dst) : 1;
+        for (u32 s = 0; s < input_count; ++s) {
+            const i32 si = anim_graph_doc_node_find(doc, dst ? anim_graph_doc_input_target(dst, s) : doc->output_node);
+            if (si < 0) continue;
+            const ANIM_DOC_NODE* src = &doc->nodes[si];
+            const Vector2 from = {{{src->pos.x + nw, ui_graph_socket_anchor_y(ui, src->pos.y, src->collapsed, 0)}}};
+            const Vector2 to = dst ? (Vector2){{{dst->pos.x, ui_graph_socket_anchor_y(ui, dst->pos.y, dst->collapsed, 1 + s)}}}
+                                   : (Vector2){{{doc->output_pos.x, ui_graph_socket_anchor_y(ui, doc->output_pos.y, false, 0)}}};
+            ANIM_DOC_REROUTE* link = &out.links[out.count];
+            *link = (ANIM_DOC_REROUTE){.to_socket = s, .selected = true};
+            snprintf(link->from, sizeof(link->from), "%s", src->name);
+            if (dst) snprintf(link->to, sizeof(link->to), "%s", dst->name);
+            const u32 first = reroute_count;
+            for (u32 r = 0; reroutes && r < doc->reroute_count && reroute_count < doc->reroute_count; ++r) {
+                ANIM_DOC_REROUTE* reroute = &doc->reroutes[r];
+                if (reroute->to_socket != s || strcmp(reroute->to, link->to) != 0 || strcmp(reroute->from, link->from) != 0) continue;
+                reroutes[reroute_count++] = (UI_GRAPH_REROUTE){.position = &reroute->pos, .is_selected = &reroute->selected};
+            }
+            out.wires[out.count++] = (UI_GRAPH_WIRE){
+                .from_node = (u32)si, .from_socket = 0, .from = from, .to = to, .thickness = 3.0f, .color = pose_wire_color(),
+                .reroutes = reroutes ? reroutes + first : 0, .reroute_count = reroute_count - first};
+        }
+    }
+    return out;
+}
+
+static void pose_select_none(PANEL_ANIM_GRAPH_STATE* state) {
+    ANIM_GRAPH_DOC* doc = state->doc;
+    for (u32 i = 0; i < doc->node_count; ++i) doc->nodes[i].selected = false;
+    for (u32 i = 0; i < doc->reroute_count; ++i) doc->reroutes[i].selected = false;
+    doc->output_selected = false;
+    state->selected_node = -1;
+    sync_bufs_mark_dirty(state);
+}
+
+static void pose_reroutes_add(PANEL_ANIM_GRAPH_STATE* state, const POSE_WIRES* wires, const UI_GRAPH_REROUTE_PLACE* places, u32 count) {
+    if (!count) return;
+    char* snap = snapshot_doc(state);
+    pose_select_none(state);
+    for (u32 i = 0; i < count; ++i) {
+        ANIM_DOC_REROUTE reroute = wires->links[places[i].wire];
+        reroute.pos = places[i].position;
+        (void)anim_graph_doc_reroute_insert(state->doc, &reroute, places[i].index);
+    }
+    commit_doc_change(state, snap, "Add reroute", 0);
+    if (snap) yfree(snap);
+}
+
+// Connects, and if the wire began at a reroute, it goes through the same ones up to there.
+static b8 pose_connect(PANEL_ANIM_GRAPH_STATE* state, const UI_GRAPH_LINK* event) {
+    ANIM_GRAPH_DOC* doc = state->doc;
+    if (!anim_graph_doc_wire_connect(doc, event->from_node, event->to_node, event->to_socket)) return false;
+    anim_graph_doc_reroutes_update(doc);
+    if (event->is_through && event->from_node < doc->node_count) {
+        const char* from = doc->nodes[event->from_node].name;
+        ANIM_DOC_REROUTE added = {.to_socket = event->to_socket};
+        snprintf(added.from, sizeof(added.from), "%s", from);
+        if (event->to_node < doc->node_count) snprintf(added.to, sizeof(added.to), "%s", doc->nodes[event->to_node].name);
+        ANIM_DOC_REROUTE last = {0};
+        for (u32 i = 0; i < doc->reroute_count && !last.from[0]; ++i) {
+            if (strcmp(doc->reroutes[i].from, from) == 0 && doc->reroutes[i].pos.x == event->through.x && doc->reroutes[i].pos.y == event->through.y) last = doc->reroutes[i];
+        }
+        Vector2 points[ANIM_DOC_MAX_REROUTES];
+        u32 count = 0;
+        for (u32 i = 0; i < doc->reroute_count && last.from[0]; ++i) {
+            const ANIM_DOC_REROUTE* reroute = &doc->reroutes[i];
+            if (strcmp(reroute->from, last.from) != 0 || strcmp(reroute->to, last.to) != 0 || reroute->to_socket != last.to_socket) continue;
+            points[count++] = reroute->pos;
+            if (reroute->pos.x == event->through.x && reroute->pos.y == event->through.y) break;
+        }
+        if (strcmp(last.to, added.to) == 0 && last.to_socket == added.to_socket) count = 0;  // the wire that it was
+        for (u32 i = 0; i < count; ++i) {
+            added.pos = points[i];
+            (void)anim_graph_doc_reroute_insert(doc, &added, i);
+        }
+    }
+    return true;
+}
+
 static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTITY_HANDLE preview_ent) {
     ANIM_GRAPH_DOC* doc = state->doc;
     UI_GRAPH_STATE* ui = &state->pose_graph_ui;
@@ -1578,12 +1652,13 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     if (editor_graph_show_all_poll(graph, &state->needs_frame_all, &state->frame_all_size)) pose_graph_frame_all(state);
 
     // Keyboard shortcuts (A, G/X/Y, Shift+A, Shift+D, X/Del, F, Home) and box select.
-    UI_GRAPH_NODE gnodes[ANIM_DOC_MAX_NODES + 1];
+    UI_GRAPH_NODE gnodes[ANIM_DOC_MAX_NODES + 1 + ANIM_DOC_MAX_REROUTES];
     for (u32 i = 0; i < doc->node_count; ++i) {
         gnodes[i] = (UI_GRAPH_NODE){.position = &doc->nodes[i].pos, .size = {{{nw, 110.0f}}}, .is_selected = &doc->nodes[i].selected};
     }
     gnodes[doc->node_count] = (UI_GRAPH_NODE){.position = &doc->output_pos, .size = {{{nw, 80.0f}}}, .is_selected = &doc->output_selected};
-    const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, doc->node_count + 1);
+    for (u32 i = 0; i < doc->reroute_count; ++i) gnodes[doc->node_count + 1 + i] = (UI_GRAPH_NODE){.position = &doc->reroutes[i].pos, .is_selected = &doc->reroutes[i].selected};
+    const E_UI_GRAPH_KEY gkey = ui_graph_keys(ui, graph, gnodes, doc->node_count + 1 + doc->reroute_count);
     Vector2 ctx_pt = {0}, ctx_world = {0};
     if (gkey == UI_GRAPH_KEY_ADD || (pointer_over_box(graph) && editor_pane_key_pressed(editor) == PANE_KEY_ADD)) {
         Vector2 screen_ptr = ui_box_local_pointer(graph);
@@ -1592,6 +1667,8 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         request_add_menu(state, screen_ptr, true, ui_graph_pointer_world(ui));
     } else if (ui_graph_context_menu_poll(ui, &ctx_pt, &ctx_world)) {
         request_add_menu(state, ctx_pt, true, ctx_world);
+        const POSE_WIRES pose_wires = pose_wires_get(state);
+        state->add_on_wire = ui_graph_wire_find(ui, pose_wires.wires, pose_wires.count, ctx_world, 0);
     } else if (gkey == UI_GRAPH_KEY_SELECTED) {
         state->selected_node = -1;
         for (u32 i = 0; i < doc->node_count; ++i) {
@@ -1615,15 +1692,16 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         if (snap) yfree(snap);
     } else if (gkey == UI_GRAPH_KEY_DELETE) {
         char* snap = snapshot_doc(state);
-        b8 deleted = false;
+        const b8 deletes_reroutes = anim_graph_doc_reroutes_remove(doc, true);
+        b8 deletes_nodes = false;
         for (i32 i = (i32)doc->node_count - 1; i >= 0; --i) {
             if (doc->nodes[i].selected) {
                 anim_graph_doc_node_delete(doc, (u32)i);
-                deleted = true;
+                deletes_nodes = true;
             }
         }
-        if (deleted) {
-            commit_doc_change(state, snap, "Delete node", 0);
+        if (deletes_nodes || deletes_reroutes) {
+            commit_doc_change(state, snap, deletes_nodes ? "Delete node" : "Delete reroute", 0);
             selection_clamp(state);
             sync_bufs_mark_dirty(state);
         }
@@ -1643,32 +1721,19 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
     }
     state->was_dragging_pose = ui->dragging_node;
 
+    POSE_WIRES pose_wires = pose_wires_get(state);
+    UI_GRAPH_REROUTE_PLACE places[64];
+    const u32 place_count = ui_graph_reroutes_poll(ui, graph, pose_wires.wires, pose_wires.count, places, 64);
+    if (place_count) {
+        pose_reroutes_add(state, &pose_wires, places, place_count);
+        pose_wires = pose_wires_get(state);
+    }
+
     // Background grid + wires layer
     UI_PAINT_LIST* wires = ui_paint_list_begin(1024);
     ui_graph_draw_grid(wires, ui, ui->viewport_rect);
     ui_graph_draw_watermark(wires, ui, "ANIMATION");
-    for (u32 i = 0; i < doc->node_count; ++i) {
-        const ANIM_DOC_NODE* dst = &doc->nodes[i];
-        const u32 ic = node_input_count(dst);
-        for (u32 s = 0; s < ic; ++s) {
-            const char* src_name = node_input_target(dst, s);
-            const i32 si = anim_graph_doc_node_find(doc, src_name);
-            if (si < 0) continue;
-            const ANIM_DOC_NODE* src = &doc->nodes[si];
-            const Vector2 from = {{{src->pos.x + nw, ui_graph_socket_anchor_y(ui, src->pos.y, src->collapsed, 0)}}};
-            const Vector2 to = {{{dst->pos.x, ui_graph_socket_anchor_y(ui, dst->pos.y, dst->collapsed, 1 + s)}}};
-            ui_graph_wire(wires, ui, from, to, 3.0f, pose_wire_color());
-        }
-    }
-    if (doc->output_node[0]) {
-        const i32 oi = anim_graph_doc_node_find(doc, doc->output_node);
-        if (oi >= 0) {
-            const ANIM_DOC_NODE* src = &doc->nodes[oi];
-            const Vector2 from = {{{src->pos.x + nw, ui_graph_socket_anchor_y(ui, src->pos.y, src->collapsed, 0)}}};
-            const Vector2 to = {{{doc->output_pos.x, ui_graph_socket_anchor_y(ui, doc->output_pos.y, false, 0)}}};
-            ui_graph_wire(wires, ui, from, to, 3.0f, pose_wire_color());
-        }
-    }
+    ui_graph_wires_draw(wires, ui, pose_wires.wires, pose_wires.count);
     ui_graph_link_draw_preview(wires, ui);
     ui_graph_draw_selection_box(wires, ui);
     UI_BOX* wire_layer = ui_custom_canvas("##ag_pwires", "Animation Graph Wires", 0.0f, 0.0f, wires);
@@ -1711,8 +1776,8 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
                     }
                 }
             } else {
-                for (u32 k = 0; k < doc->node_count; ++k) doc->nodes[k].selected = (k == i);
-                doc->output_selected = false;
+                pose_select_none(state);
+                n->selected = true;
                 state->selected_node = (i32)i;
             }
         }
@@ -1720,7 +1785,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
         ui_graph_socket(ui, i, 0, true, UI_SOCKET_POSE, pose_wire_color(), "Pose", pose_node_is_used(doc, n), 0);
 
         // Input sockets (row 1+)
-        const u32 ic = node_input_count(n);
+        const u32 ic = anim_graph_doc_input_count(n);
         for (u32 s = 0; s < ic; ++s) {
             char slbl[64];
             if (n->type == YANIM_NODE_LAYERED) snprintf(slbl, sizeof(slbl), "%s", s == 0 ? "Base" : "Overlay");
@@ -1729,7 +1794,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
             else if (n->type == YANIM_NODE_BLEND_1D) snprintf(slbl, sizeof(slbl), "x=%.2g", (f64)n->blend1d.samples[s].x);
             else if (n->type == YANIM_NODE_BLEND_2D) snprintf(slbl, sizeof(slbl), "(%.2g,%.2g)", (f64)n->blend2d.samples[s].x, (f64)n->blend2d.samples[s].y);
             else snprintf(slbl, sizeof(slbl), "%s", n->sm.states[s].name);
-            const b8 linked = node_input_target(n, s)[0] != 0;
+            const b8 linked = anim_graph_doc_input_target(n, s)[0] != 0;
             ui_graph_socket(ui, i, s, false, UI_SOCKET_POSE, pose_wire_color(), slbl, linked, 0);
         }
 
@@ -1761,13 +1826,21 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
             .position = &doc->output_pos, .width = nw, .is_selected = doc->output_selected, .is_active = state->selected_node < 0};
         if (ui_graph_node_begin_ex(ui, &desc, &clicked)) {
             if (clicked) {
-                for (u32 k = 0; k < doc->node_count; ++k) doc->nodes[k].selected = false;
+                pose_select_none(state);
                 doc->output_selected = true;
                 state->selected_node = -1;
             }
             ui_graph_socket(ui, ANIM_DOC_OUTPUT_NODE_ID, 0, false, UI_SOCKET_POSE, pose_wire_color(), "Final Pose", doc->output_node[0] != 0, 0);
             ui_graph_node_end();
         }
+    }
+
+    pose_wires = pose_wires_get(state);
+    if (ui_graph_reroutes_build(ui, pose_wires.wires, pose_wires.count)) {
+        for (u32 i = 0; i < doc->node_count; ++i) doc->nodes[i].selected = false;
+        doc->output_selected = false;
+        state->selected_node = -1;
+        sync_bufs_mark_dirty(state);
     }
 
     if (enter_sm >= 0) {
@@ -1787,7 +1860,7 @@ static void pose_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENT
                 commit_doc_change(state, snap, "Disconnect wire", 0);
             }
         } else {
-            if (anim_graph_doc_wire_connect(doc, ev.from_node, ev.to_node, ev.to_socket)) {
+            if (pose_connect(state, &ev)) {
                 commit_doc_change(state, snap, "Connect wire", 0);
             }
         }
@@ -2022,6 +2095,8 @@ static void sm_canvas_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state, ENTIT
 //END State Machine Canvas
 
 //START Toolbar & Add Menu
+#define ADD_REROUTE 100U
+
 static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
     if (!state || !state->doc) return;
     const b8 is_touch = (state->pose_graph_ui.preset == UI_GRAPH_PRESET_TOUCH) ||
@@ -2035,7 +2110,7 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
         "Source", "Blending", "Blending", "Blending", "Blending", "Flow", "Override"};
     static const u32 pose_groups[7] = {0, 1, 1, 1, 1, 2, 2};
 
-    EDITOR_GRAPH_ADD_ITEM items[7];
+    EDITOR_GRAPH_ADD_ITEM items[8];
     u32 item_count = 0;
     if (is_sm) {
         items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){
@@ -2047,6 +2122,9 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
             .user_index = 0,
         };
     } else {
+        if (state->add_on_wire && !state->has_pending_drop) {
+            items[item_count++] = (EDITOR_GRAPH_ADD_ITEM){.category = "Wire", .label = "Reroute", .keywords = "dot organize", .tooltip = "A point that the wire goes through. Double click on a wire adds one too", .icon = UI_ICON_CIRCLE_DOT, .group = 100, .is_direct = true, .user_index = ADD_REROUTE};
+        }
         for (u32 i = 0; i < 7; ++i) {
             // Clip nodes have no pose inputs, so hide them when dragging from an output socket.
             if (state->has_pending_drop && !state->pending_drop_is_sm && state->pending_drop.from_is_output && pose_types[i] == YANIM_NODE_CLIP) {
@@ -2127,6 +2205,10 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
             sync_bufs_mark_dirty(state);
         }
         if (snap) yfree(snap);
+    } else if (picked_idx == ADD_REROUTE) {
+        const POSE_WIRES pose_wires = pose_wires_get(state);
+        UI_GRAPH_REROUTE_PLACE place;
+        if (ui_graph_wire_find(&state->pose_graph_ui, pose_wires.wires, pose_wires.count, state->add_world_pos, &place)) pose_reroutes_add(state, &pose_wires, &place, 1);
     } else if (picked_idx < 7) {
         const E_YANIM_NODE_TYPE chosen_type = pose_types[picked_idx];
         char* snap = snapshot_doc(state);
@@ -2141,8 +2223,8 @@ static void add_node_menu_build(PANEL_ANIM_GRAPH_STATE* state, b8 just_opened) {
         }
         const i32 ni = anim_graph_doc_node_add(state->doc, chosen_type, 0, pos);
         if (ni >= 0) {
-            for (u32 k = 0; k < state->doc->node_count; ++k) state->doc->nodes[k].selected = (k == (u32)ni);
-            state->doc->output_selected = false;
+            pose_select_none(state);
+            state->doc->nodes[ni].selected = true;
             state->selected_node = ni;
             if (state->has_pending_drop && !state->pending_drop_is_sm) {
                 const UI_GRAPH_LINK_DROP* d = &state->pending_drop;
@@ -2209,17 +2291,7 @@ static void toolbar_build(EDITOR* editor, PANEL_ANIM_GRAPH_STATE* state) {
     if (editor_icon_button("##ag_undo", UI_ICON_UNDO_2, "Undo")) panel_anim_graph_undo(editor);
     if (editor_icon_button("##ag_redo", UI_ICON_REDO_2, "Redo")) panel_anim_graph_redo(editor);
     if (editor_icon_button("##ag_save", UI_ICON_SAVE, "Save Animation Graph")) panel_anim_graph_save(editor);
-    if (editor_icon_button("##ag_layout", UI_ICON_NETWORK, "Arrange All Nodes")) {
-        char* snap = snapshot_doc(state);
-        if (state->in_sm_view && state->active_sm_node < state->doc->node_count) {
-            anim_graph_doc_sm_auto_layout(&state->doc->nodes[state->active_sm_node]);
-        } else {
-            anim_graph_doc_auto_layout(state->doc);
-        }
-        commit_doc_change(state, snap, "Auto layout", 0);
-        state->needs_frame_all = true;
-        if (snap) yfree(snap);
-    }
+    if (editor_icon_button("##ag_layout", UI_ICON_NETWORK, "Arrange All Nodes")) state->is_asking_arrange = true;
     if (editor_icon_button("##ag_frame", UI_ICON_SCAN, "Show All Nodes")) state->needs_frame_all = true;
     const E_UI_GRAPH_PRESET resolved_preset = ui_graph_preset_resolve(&state->pose_graph_ui);
     const char* preset_tip = state->pose_graph_ui.preset == UI_GRAPH_PRESET_AUTO
@@ -2293,6 +2365,17 @@ void panel_anim_graph_build(EDITOR* editor) {
     }
     add_node_menu_build(state, add_just_opened);
     ui_column_end();
+    if (editor_graph_arrange_ask(&state->is_asking_arrange, !state->in_sm_view && state->doc->reroute_count > 0)) {
+        char* snap = snapshot_doc(state);
+        if (state->in_sm_view && state->active_sm_node < state->doc->node_count) {
+            anim_graph_doc_sm_auto_layout(&state->doc->nodes[state->active_sm_node]);
+        } else {
+            anim_graph_doc_auto_layout(state->doc);
+        }
+        commit_doc_change(state, snap, "Auto layout", 0);
+        state->needs_frame_all = true;
+        if (snap) yfree(snap);
+    }
 }
 //END Main Build
 #endif  // YUI_YWMAA

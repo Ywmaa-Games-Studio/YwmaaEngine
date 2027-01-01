@@ -11,6 +11,7 @@ typedef struct EDITOR_GRAPH_ADD_ITEM {
     const char* tooltip;    // Optional hover tooltip shown on the menu item
     u32 group;              // Visual group id: a subtle divider is drawn between differing groups in browse mode
     const char* icon;       // Optional, of ui_icons.h. Not shown in themes whose program has none there
+    b8 is_direct;      // all of its category are: they are in the menu itself, not in a submenu
     u32 user_index;         // Caller-defined index returned when picked
 } EDITOR_GRAPH_ADD_ITEM;
 

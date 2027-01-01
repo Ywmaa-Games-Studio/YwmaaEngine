@@ -167,6 +167,17 @@ typedef struct ANIM_DOC_NODE {
     };
 } ANIM_DOC_NODE;
 
+#define ANIM_DOC_MAX_REROUTES 128
+
+// A point that a wire goes through, only to keep the graph tidy. Those of one wire are in order.
+typedef struct ANIM_DOC_REROUTE {
+    char from[ANIM_DOC_NAME_MAX];
+    char to[ANIM_DOC_NAME_MAX];  // empty: the output
+    u32 to_socket;
+    Vector2 pos;
+    b8 selected;
+} ANIM_DOC_REROUTE;
+
 typedef struct ANIM_GRAPH_DOC {
     ASSET_ID id;
     char output_node[ANIM_DOC_NAME_MAX];
@@ -184,6 +195,9 @@ typedef struct ANIM_GRAPH_DOC {
 
     ANIM_DOC_NODE nodes[ANIM_DOC_MAX_NODES];
     u32 node_count;
+
+    ANIM_DOC_REROUTE reroutes[ANIM_DOC_MAX_REROUTES];
+    u32 reroute_count;
 } ANIM_GRAPH_DOC;
 
 // Virtual Pose DAG sink node ID passed to ui_graph.
@@ -208,6 +222,15 @@ i32 anim_graph_doc_node_find(const ANIM_GRAPH_DOC* doc, const char* name);
 i32 anim_graph_doc_param_find(const ANIM_GRAPH_DOC* doc, const char* name);
 i32 anim_graph_doc_mask_find(const ANIM_GRAPH_DOC* doc, const char* name);
 i32 anim_graph_doc_sm_state_find(const ANIM_DOC_NODE* sm_node, const char* name);
+
+// Inputs of a node in the order of its sockets, and the name of what is connected there ("" for nothing).
+u32 anim_graph_doc_input_count(const ANIM_DOC_NODE* n);
+const char* anim_graph_doc_input_target(const ANIM_DOC_NODE* n, u32 sock);
+
+// Reroutes of wires of the pose graph. Update removes those whose wire is gone. Only the selected ones, or all, are removed.
+void anim_graph_doc_reroutes_update(ANIM_GRAPH_DOC* doc);
+b8 anim_graph_doc_reroute_insert(ANIM_GRAPH_DOC* doc, const ANIM_DOC_REROUTE* reroute, u32 index);
+b8 anim_graph_doc_reroutes_remove(ANIM_GRAPH_DOC* doc, b8 only_selected);
 
 // Reference-safe mutations.
 i32 anim_graph_doc_node_add(ANIM_GRAPH_DOC* doc, E_YANIM_NODE_TYPE type, const char* preferred_name, Vector2 pos);

@@ -146,6 +146,13 @@ typedef struct YSGRAPH_LINK {
     b8 is_flow;
 } YSGRAPH_LINK;
 
+// A point that a link goes through, only to keep the graph tidy: the script knows nothing of it. Those of one link are in order.
+typedef struct YSGRAPH_REROUTE {
+    YSGRAPH_LINK link;
+    Vector2 pos;
+    b8 selected;
+} YSGRAPH_REROUTE;
+
 typedef struct YSGRAPH_VAR {
     char name[YSGRAPH_NAME_MAX];
     char type_name[YSGRAPH_TYPE_MAX];
@@ -182,6 +189,10 @@ typedef struct YSCRIPT_GRAPH {
     YSGRAPH_LINK* links;
     u32 link_count;
     u32 link_cap;
+
+    YSGRAPH_REROUTE* reroutes;
+    u32 reroute_count;
+    u32 reroute_cap;
 
     YSGRAPH_VAR* vars;
     u32 var_count;
@@ -252,6 +263,11 @@ YAPI b8 yscript_graph_link_connect(YSCRIPT_GRAPH* graph, u32 from_node, u32 from
 YAPI b8 yscript_graph_link_disconnect_input(YSCRIPT_GRAPH* graph, u32 to_node, u32 to_pin);
 /** @brief Removes any link(s) originating from `(from_node, from_pin)`. */
 YAPI b8 yscript_graph_link_disconnect_output(YSCRIPT_GRAPH* graph, u32 from_node, u32 from_pin);
+
+/** @brief Adds a reroute to a link, selected, before the one that has this index in it. They are saved in the `.yscript.graph` sidecar. */
+YAPI b8 yscript_graph_reroute_insert(YSCRIPT_GRAPH* graph, const YSGRAPH_LINK* link, u32 index, Vector2 pos);
+/** @brief Removes all reroutes, or only the selected ones. The links stay. Returns whether there were any. */
+YAPI b8 yscript_graph_reroutes_remove(YSCRIPT_GRAPH* graph, b8 only_selected);
 
 /** @brief Adds a top-level `var` or `const` declaration. Returns variable index or -1 on failure. */
 YAPI i32 yscript_graph_var_add(YSCRIPT_GRAPH* graph, const char* name, const char* type_name, const char* init_expr, b8 is_const);

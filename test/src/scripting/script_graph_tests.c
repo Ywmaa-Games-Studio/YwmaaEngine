@@ -203,6 +203,14 @@ static u8 test_script_graph_layout_and_sync(void) {
     expect_to_be_true(yscript_graph_link_connect(g, draft_math, 0, draft_call, 1U, 0, 0));
     expect_to_be_true(yscript_graph_has_sidecar_data(g));
 
+    // Reroutes of the draft's link: in the order of the wire, whatever order they are added in.
+    YSGRAPH_LINK draft_link = {.from_node = draft_math, .to_node = draft_call, .to_pin = 1U};
+    expect_to_be_true(yscript_graph_reroute_insert(g, &draft_link, 0, (Vector2){{{650.0f, 90.0f}}}));
+    expect_to_be_true(yscript_graph_reroute_insert(g, &draft_link, 0, (Vector2){{{600.0f, 80.0f}}}));
+    draft_link.to_pin = 5U;
+    expect_to_be_false(yscript_graph_reroute_insert(g, &draft_link, 0, (Vector2){{{0.0f, 0.0f}}}));
+    draft_link.to_pin = 1U;
+
     // Sidecar path & round-trip serialization.
     char sc_path[128];
     expect_to_be_true(yscript_graph_sidecar_path("res://scripts/demo.yscript", sc_path, sizeof(sc_path)));
@@ -213,6 +221,7 @@ static u8 test_script_graph_layout_and_sync(void) {
     expect_to_be_true(strstr(sc_text, "ev:on_update = x=222 y=333 collapsed=1") != 0);
     expect_to_be_true(strstr(sc_text, "[draft_nodes]") != 0);
     expect_to_be_true(strstr(sc_text, "[draft_links]") != 0);
+    expect_to_be_true(strstr(sc_text, "[reroutes]") != 0);
 
     // Load into a fresh graph and verify layout, collapsed, draft nodes, and draft links restore cleanly.
     YSCRIPT_GRAPH* g2 = yscript_graph_from_source(src, (u64)strlen(src), 0);
@@ -235,6 +244,13 @@ static u8 test_script_graph_layout_and_sync(void) {
         if (!g2->links[i].is_flow && g2->links[i].to_pin == 1U) g2_draft_link = true;
     }
     expect_to_be_true(g2_ev_ok && g2_draft_math && g2_draft_link);
+    expect_should_be(2, g2->reroute_count);
+    expect_float_to_be(600.0f, g2->reroutes[0].pos.x);
+    expect_float_to_be(650.0f, g2->reroutes[1].pos.x);
+    expect_float_to_be(90.0f, g2->reroutes[1].pos.y);
+    // Without the wire there are none.
+    expect_to_be_true(yscript_graph_link_disconnect_input(g2, g2->reroutes[0].link.to_node, 1U));
+    expect_should_be(0, g2->reroute_count);
     yfree(sc_text);
     yscript_graph_destroy(g2);
 
@@ -263,6 +279,17 @@ static u8 test_script_graph_layout_and_sync(void) {
         }
     }
     expect_to_be_true(draft_kept && log_added);
+
+    // Editing the text keeps the reroutes too. Only the selected ones are removed, and all when nodes are arranged.
+    expect_should_be(2, g->reroute_count);
+    g->reroutes[0].selected = false;
+    g->reroutes[1].selected = true;
+    expect_to_be_true(yscript_graph_reroutes_remove(g, true));
+    expect_should_be(1, g->reroute_count);
+    expect_float_to_be(600.0f, g->reroutes[0].pos.x);
+    expect_to_be_false(yscript_graph_reroutes_remove(g, true));
+    yscript_graph_auto_layout(g, true);
+    expect_should_be(0, g->reroute_count);
 
     yscript_graph_destroy(g);
     expect_to_be_true(ymemory_checkpoint_end(&cp, "test_script_graph_layout_and_sync"));

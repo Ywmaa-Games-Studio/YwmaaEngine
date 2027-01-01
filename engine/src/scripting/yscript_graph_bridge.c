@@ -442,6 +442,7 @@ static void graph_destroy_contents(YSCRIPT_GRAPH* g) {
     for (u32 i = 0; i < g->node_count; ++i) node_free_contents(alloc, &g->nodes[i]);
     allocator_free(alloc, g->nodes, (u64)g->node_cap * sizeof(YSGRAPH_NODE));
     allocator_free(alloc, g->links, (u64)g->link_cap * sizeof(YSGRAPH_LINK));
+    allocator_free(alloc, g->reroutes, (u64)g->reroute_cap * sizeof(YSGRAPH_REROUTE));
     for (u32 i = 0; i < g->var_count; ++i) var_free_contents(alloc, &g->vars[i]);
     allocator_free(alloc, g->vars, (u64)g->var_cap * sizeof(YSGRAPH_VAR));
     allocator_free(alloc, g->top_items, (u64)g->top_item_cap * sizeof(YSGRAPH_TOP_ITEM));
@@ -450,6 +451,7 @@ static void graph_destroy_contents(YSCRIPT_GRAPH* g) {
     allocator_free(alloc, g->breakpoints, (u64)g->breakpoint_cap * sizeof(u32));
     g->nodes = 0; g->node_count = g->node_cap = 0;
     g->links = 0; g->link_count = g->link_cap = 0;
+    g->reroutes = 0; g->reroute_count = g->reroute_cap = 0;
     g->vars = 0; g->var_count = g->var_cap = 0;
     g->top_items = 0; g->top_item_count = g->top_item_cap = 0;
     g->diagnostics = 0; g->diagnostic_count = g->diagnostic_cap = 0;
@@ -457,6 +459,50 @@ static void graph_destroy_contents(YSCRIPT_GRAPH* g) {
     g->debug_current_line = 0;
     g->has_errors = false;
 }
+
+//START Reroutes
+static b8 links_are_same(const YSGRAPH_LINK* a, const YSGRAPH_LINK* b) {
+    return a->from_node == b->from_node && a->from_pin == b->from_pin && a->to_node == b->to_node && a->to_pin == b->to_pin;
+}
+
+static b8 graph_has_link(const YSCRIPT_GRAPH* graph, const YSGRAPH_LINK* link) {
+    for (u32 i = 0; i < graph->link_count; ++i) if (links_are_same(&graph->links[i], link)) return true;
+    return false;
+}
+
+static b8 graph_push_reroute(YSCRIPT_GRAPH* graph, const YSGRAPH_REROUTE* reroute) {
+    if (!ys_grow(&graph->allocator, (void**)&graph->reroutes, &graph->reroute_cap, sizeof(YSGRAPH_REROUTE), _Alignof(YSGRAPH_REROUTE), graph->reroute_count + 1U)) return false;
+    graph->reroutes[graph->reroute_count++] = *reroute;
+    return true;
+}
+
+// Those of links that are gone go too.
+static void graph_prune_reroutes(YSCRIPT_GRAPH* graph) {
+    u32 kept = 0;
+    for (u32 i = 0; i < graph->reroute_count; ++i) if (graph_has_link(graph, &graph->reroutes[i].link)) graph->reroutes[kept++] = graph->reroutes[i];
+    graph->reroute_count = kept;
+}
+
+b8 yscript_graph_reroute_insert(YSCRIPT_GRAPH* graph, const YSGRAPH_LINK* link, u32 index, Vector2 pos) {
+    if (!graph || !link || !graph_has_link(graph, link)) return false;
+    const YSGRAPH_REROUTE reroute = {.link = *link, .pos = pos, .selected = true};
+    if (!graph_push_reroute(graph, &reroute)) return false;
+    u32 at = 0, before = 0;
+    while (at + 1U < graph->reroute_count && !(links_are_same(&graph->reroutes[at].link, link) && before++ == index)) ++at;
+    for (u32 i = graph->reroute_count - 1U; i > at; --i) graph->reroutes[i] = graph->reroutes[i - 1U];
+    graph->reroutes[at] = reroute;
+    return true;
+}
+
+b8 yscript_graph_reroutes_remove(YSCRIPT_GRAPH* graph, b8 only_selected) {
+    if (!graph) return false;
+    const u32 count = graph->reroute_count;
+    u32 kept = 0;
+    for (u32 i = 0; i < count; ++i) if (only_selected && !graph->reroutes[i].selected) graph->reroutes[kept++] = graph->reroutes[i];
+    graph->reroute_count = kept;
+    return kept != count;
+}
+//END Reroutes
 
 void yscript_graph_destroy(YSCRIPT_GRAPH* graph) {
     if (!graph) return;
@@ -1708,6 +1754,7 @@ void yscript_graph_auto_layout(YSCRIPT_GRAPH* graph, b8 force_all) {
     }
 
     if (force_all) {
+        graph->reroute_count = 0;  // they were for the places that the nodes had
         for (u32 i = 0; i < graph->node_count; ++i) {
             if (!graph->nodes[i].is_ghost) graph->nodes[i].has_explicit_layout = true;
         }
@@ -2256,6 +2303,7 @@ static b8 parse_quoted_value(const char** pp, STR_BUF* out) {
 
 b8 yscript_graph_has_sidecar_data(const YSCRIPT_GRAPH* graph) {
     if (!graph) return false;
+    if (graph->reroute_count) return true;
     for (u32 i = 0; i < graph->var_count; ++i) {
         if (graph->vars[i].has_explicit_layout) return true;
     }
@@ -2366,6 +2414,27 @@ static char* sidecar_emit_internal(const YSCRIPT_GRAPH* graph, const ALLOCATOR* 
         }
     }
 
+    // After the nodes that they are between. Without the layout, only those of drafts: these get other IDs.
+    b8 wrote_reroutes = false;
+    for (u32 i = 0; draft_idx_of && i < graph->reroute_count; ++i) {
+        const YSGRAPH_REROUTE* reroute = &graph->reroutes[i];
+        const i32 fi = yscript_graph_node_find(graph, reroute->link.from_node), ti = yscript_graph_node_find(graph, reroute->link.to_node);
+        if (fi < 0 || ti < 0) continue;
+        const b8 is_draft = draft_idx_of[fi] >= 0 || draft_idx_of[ti] >= 0;
+        if (is_draft ? !include_drafts : !include_layout) continue;
+        char fkey[256], tkey[256], buf[640];
+        if (draft_idx_of[fi] >= 0) snprintf(fkey, sizeof(fkey), "d%d", draft_idx_of[fi]);
+        else if (sm.keys && sm.keys[fi]) snprintf(fkey, sizeof(fkey), "%s", sm.keys[fi]);
+        else continue;
+        if (draft_idx_of[ti] >= 0) snprintf(tkey, sizeof(tkey), "d%d", draft_idx_of[ti]);
+        else if (sm.keys && sm.keys[ti]) snprintf(tkey, sizeof(tkey), "%s", sm.keys[ti]);
+        else continue;
+        if (!wrote_reroutes) sb_str(&sb, sb.len ? "\n[reroutes]\n" : "[reroutes]\n");
+        wrote_reroutes = true;
+        snprintf(buf, sizeof(buf), "r%u = from=%s:%u to=%s:%u x=%d y=%d\n", i, fkey, reroute->link.from_pin, tkey, reroute->link.to_pin, (i32)lroundf(reroute->pos.x), (i32)lroundf(reroute->pos.y));
+        sb_str(&sb, buf);
+    }
+
     if (draft_idx_of) allocator_free(&alloc, draft_idx_of, (u64)graph->node_count * sizeof(i32));
     sem_map_destroy(&sm);
     if (!sb.data) {
@@ -2428,7 +2497,7 @@ static b8 sidecar_apply_internal(YSCRIPT_GRAPH* graph, const char* text, u64 len
     STR_BUF tmp;
     sb_init(&tmp, alloc);
 
-    enum { SEC_NONE = 0, SEC_LAYOUT = 1, SEC_DRAFT_NODES = 2, SEC_DRAFT_LINKS = 3 } section = SEC_NONE;
+    enum { SEC_NONE = 0, SEC_LAYOUT = 1, SEC_DRAFT_NODES = 2, SEC_DRAFT_LINKS = 3, SEC_REROUTES = 4 } section = SEC_NONE;
     const char* cur = text;
     const char* end = text + length;
     char line[2048];
@@ -2450,6 +2519,7 @@ static b8 sidecar_apply_internal(YSCRIPT_GRAPH* graph, const char* text, u64 len
             if (strncmp(p, "[layout]", 8) == 0) section = SEC_LAYOUT;
             else if (strncmp(p, "[draft_nodes]", 13) == 0) section = SEC_DRAFT_NODES;
             else if (strncmp(p, "[draft_links]", 13) == 0) section = SEC_DRAFT_LINKS;
+            else if (strncmp(p, "[reroutes]", 10) == 0) section = SEC_REROUTES;
             else section = SEC_NONE;
             continue;
         }
@@ -2585,6 +2655,24 @@ static b8 sidecar_apply_internal(YSCRIPT_GRAPH* graph, const char* text, u64 len
             }
             ys_strfree(alloc, &raw_code);
             for (u32 p = 0; p < YSGRAPH_MAX_PINS; ++p) ys_strfree(alloc, &pin_defs[p]);
+        } else if (section == SEC_REROUTES) {
+            char fkey[256] = {0}, tkey[256] = {0};
+            YSGRAPH_REROUTE reroute = {0};
+            i32 x = 0, y = 0;
+            b8 got_f = false, got_t = false;
+            while (*vp) {
+                while (*vp == ' ' || *vp == '\t') ++vp;
+                if (strncmp(vp, "from=", 5) == 0) { vp += 5; got_f = sidecar_parse_endpoint(&vp, fkey, sizeof(fkey), &reroute.link.from_pin); }
+                else if (strncmp(vp, "to=", 3) == 0) { vp += 3; got_t = sidecar_parse_endpoint(&vp, tkey, sizeof(tkey), &reroute.link.to_pin); }
+                else if (strncmp(vp, "x=", 2) == 0) { vp += 2; (void)parse_int_token(&vp, &x); }
+                else if (strncmp(vp, "y=", 2) == 0) { vp += 2; (void)parse_int_token(&vp, &y); }
+                else { while (*vp && *vp != ' ' && *vp != '\t') ++vp; }
+            }
+            if (!got_f || !got_t) continue;
+            reroute.link.from_node = resolve_sidecar_node(graph, &sm, draft_ids, draft_cap, fkey);
+            reroute.link.to_node = resolve_sidecar_node(graph, &sm, draft_ids, draft_cap, tkey);
+            reroute.pos = (Vector2){{{(f32)x, (f32)y}}};
+            if (graph_has_link(graph, &reroute.link)) (void)graph_push_reroute(graph, &reroute);
         } else if (section == SEC_DRAFT_LINKS && apply_drafts) {
             char fkey[256] = {0}, tkey[256] = {0};
             u32 fpin = 0, tpin = 0;
@@ -2735,6 +2823,13 @@ b8 yscript_graph_sync_from_source_ex(YSCRIPT_GRAPH* graph, const char* source, u
         (void)sidecar_apply_internal(fresh, draft_text, draft_len, false, true);
     }
     if (draft_text) allocator_free(&alloc, draft_text, draft_cap);
+    // Those of drafts came with the draft text.
+    const u32 draft_reroutes = fresh->reroute_count;
+    for (u32 i = 0; i < graph->reroute_count; ++i) {
+        b8 is_there = !graph_has_link(fresh, &graph->reroutes[i].link);
+        for (u32 k = 0; k < draft_reroutes && !is_there; ++k) is_there = links_are_same(&fresh->reroutes[k].link, &graph->reroutes[i].link);
+        if (!is_there) (void)graph_push_reroute(fresh, &graph->reroutes[i]);
+    }
 
     if (auto_layout) {
         yscript_graph_auto_layout(fresh, false);
@@ -2988,6 +3083,7 @@ b8 yscript_graph_node_delete(YSCRIPT_GRAPH* graph, u32 node_id) {
             graph->links[w++] = graph->links[i];
         }
         graph->link_count = w;
+        graph_prune_reroutes(graph);
         graph->nodes[idx].is_ghost = true;
         graph->nodes[idx].has_explicit_layout = false;
         return true;
@@ -3000,6 +3096,7 @@ b8 yscript_graph_node_delete(YSCRIPT_GRAPH* graph, u32 node_id) {
         graph->links[w++] = graph->links[i];
     }
     graph->link_count = w;
+    graph_prune_reroutes(graph);
 
     // Remove top-level item if present.
     w = 0;
@@ -3054,6 +3151,7 @@ b8 yscript_graph_link_disconnect_input(YSCRIPT_GRAPH* graph, u32 to_node, u32 to
         graph->links[w++] = graph->links[i];
     }
     graph->link_count = w;
+    graph_prune_reroutes(graph);
     return removed;
 }
 
@@ -3069,6 +3167,7 @@ b8 yscript_graph_link_disconnect_output(YSCRIPT_GRAPH* graph, u32 from_node, u32
         graph->links[w++] = graph->links[i];
     }
     graph->link_count = w;
+    graph_prune_reroutes(graph);
     return removed;
 }
 

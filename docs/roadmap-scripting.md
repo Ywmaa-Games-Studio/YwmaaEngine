@@ -169,7 +169,7 @@ Each step fits roughly one session. Steps 1–7 are complete (see [scripting-his
 - **Code-signed mods & deterministic verification:** verify signatures and deterministic WASM hashes before allowing mods into multiplayer lockstep/rollback lobbies.
 - **Lightweight `YSCRIPT_IR` optimization passes:** optional constant folding, copy propagation, and dead-code elimination on the flat CFG IR for faster dev/zero-compiler bytecode execution (or optional JIT only if ever needed).
 - **Unreal Blueprint-style Visual Scripting UX:** drag-from-Variables-sidebar onto canvas (`Get`/`Set` chooser) is in; remaining follow-ups include modifier-key quick spawn (e.g. Ctrl/Alt drag) and broader Blueprint ergonomics.
-- **Built-in Godot-style YScript Code Editor:** evolve the dockable `Script Code` pane into a full integrated editor with syntax highlighting, autocomplete, signature help, hover docs, inline diagnostics, and visual/text debugging (breakpoints, step, locals/watch), reusing Step 9's AST/IR/LSP core.
+- **More for the Script Code pane,** which has highlighting, completion, help, debugging and Godot's shortcuts ([yscript.md](scripting/yscript.md#writing-it-as-text)): several carets, folding, bookmarks, a switch for line wrapping, evaluating what is selected, and renaming that knows scopes and other scripts, with the core of Step 9.
 
 ## Decisions
 

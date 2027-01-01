@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Graphs of scripts and animations: reroutes (dots on a wire that lead it around nodes), zoom from 5% to 231%, and a question before all nodes are arranged.
+- Script Code: the shortcuts of Godot's script editor, and a bar to find, replace, rename, and go to a line or a function.
+- `ui_text_keys_filter()`: a program can use keys before a text area does.
+
+### Changed
+- Both graphs and the code match Unreal, Godot and Blender more closely in the themes named after them, with new icons.
+
+### Fixed
+- Script Code: the completion list can be used with the keyboard.
+
 ## [0.1.0] - 2026-12-29
 
 Initial versioned baseline of Ywmaa Engine.

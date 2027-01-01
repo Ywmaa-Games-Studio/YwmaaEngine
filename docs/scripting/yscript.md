@@ -90,10 +90,36 @@ Visual Scripting (`-Dscript-graph=true|false`) is a **live bi-directional node-g
 
 - **Single source of truth:** Wiring, adding, moving, or editing nodes in the **Script Graph** pane (`ui_graph.c`) immediately emits canonical formatted `.yscript` text. Editing the text in the split **Code View** or an external editor immediately rebuilds/diffs the graph live.
 - **Lossless fallback nodes:** Any hand-written syntax without a dedicated visual node (`for`, `break`, `continue`, array literals, indexing, field expressions, attributes, or recovered parse errors) renders as an inline **`Code`** or **`Expression`** node so comments, unknown syntax, and formatting are never dropped.
-- **Compact `# @layout` metadata:** Explicit canvas positions and collapsed state are stored in deterministic `# @layout x=<int> y=<int>` comments (plus optional `collapsed=1` and `d<k>=<x>,<y>` for attached data sub-nodes). Untouched hand-written statements stay clean without spurious layout comments, and new hand-written statements auto-layout deterministically.
+- **The layout is in a file of its own:** Places of nodes, collapsed state and reroutes are in a `.yscript.graph` file next to the script, so the script stays clean. Old scripts with `# @layout` comments are still read. Nodes without a place are laid out by themselves, always in the same way.
 - **Color-coded sockets & safety:** Execution **Flow** wires (white) are strictly separated from typed **Data** wires (color-coded by `bool`, `int`, `float`, `Vector`, `Color`, `string`, `Entity`, `Name`, and `any`), rejecting incompatible links and Flow/Data cycles.
 - **Live execution highlighting & Undo:** Clicking **Test** runs one sandboxed VM tick with a fuel budget and highlights executed nodes and connecting wires using `script_yscript_instance_exec_trace`. Connected `SCRIPT_HOST` instances drive the same live trace highlights via `script_host_exec_trace`. All graph and text edits integrate with **`yundo`** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`).
 - **Opt-out:** Pass `-Dscript-graph=false` (also automatically off when `-Dscript-yscript=false` or freestanding) to compile out `yscript_graph_bridge.c` and the Editor panel cleanly, leaving only the `yscript_graph_is_available()` stub.
+
+In the graph, the wheel zooms far out and close in around the pointer. A double click on a wire, or **Reroute** in the menu on it, puts a dot there that can be dragged, to lead the wire around nodes. Dots belong to the layout, not to the script. **Arrange All Nodes** asks first, because it replaces the places that you gave the nodes.
+
+### Writing it as text
+
+The **Script Code** pane (**View → Script Code**) has the keys of Godot's script editor:
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+Space | Complete. The list also opens while you type: up and down choose, Enter inserts, Tab replaces the rest of the word too, Escape closes it |
+| Ctrl+F, Ctrl+R, F3, Shift+F3 | Find, replace, next, previous |
+| Ctrl+G, Ctrl+Alt+F | Go to a line, go to a function |
+| F2 | Give the name at the caret another one, everywhere in the script |
+| Alt+Up, Alt+Down | Move lines |
+| Ctrl+Shift+D, Ctrl+Alt+Down | Duplicate the selection, duplicate lines |
+| Ctrl+Shift+K, Ctrl+Shift+J | Delete lines, join lines |
+| Ctrl+K or Ctrl+/ | Comment lines, and back |
+| Tab, Shift+Tab, Ctrl+I | Indent, unindent, indent as the brackets say |
+| Ctrl+Enter, Ctrl+Shift+Enter | A new line below, above |
+| Ctrl+X, Ctrl+C without a selection | Cut or copy the whole line |
+| Alt+G, Ctrl+D | Select the word, select its next place |
+| Shift+F4, Shift+F5, Shift+F6 | Upper case, lower case, capitals |
+| Ctrl+Alt+T | Remove spaces at the ends of lines |
+| F9, Ctrl+Shift+F9, Ctrl+. and Ctrl+, | Breakpoint on or off, remove all, next, previous |
+| Ctrl+Shift+X, F10, F11, F12 | Debug, step over, step into, continue |
+| Ctrl++, Ctrl+-, Ctrl+0 | Larger, smaller, normal text |
 
 ## Ahead-of-Time (AOT) Export to C / Zig
 

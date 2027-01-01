@@ -290,7 +290,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **UI panels in the world:** Transparent objects in front of a panel are drawn behind it, and rays go through walls. Tried on a Quest 3S.
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web, Android, Linux and Windows; macOS tablet events are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
-- **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for FXAA/TAA, and dynamic/on-demand geometry buffers.
+- **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for MSAA and TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
 - **Skeletal animation:** No morph targets, and one skeleton per file.
 - **Unverified runtime targets:** Linux, Web, Android (Vulkan 1.3 + WebGPU) and the Quest 3S are runtime-verified; animated characters haven't run on the Quest yet. Windows and macOS await verification (the Windows build works).

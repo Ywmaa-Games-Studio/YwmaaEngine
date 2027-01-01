@@ -833,3 +833,21 @@ Another view is reached in 0.2 s; that can be switched off, and is off with less
 - **Zero-`zig`/JDK/SDK Android APK E2E (`games/gem_run`):** exported with `PATH=/usr/bin:/bin` (`254 entries`, `236.36 MiB → 130.44 MiB`, `game_lib=no, zig=no`, host x86_64 `libgem_run.so` skipped by arch check). Verified with Android SDK `build-tools/35.0.0/apksigner verify --verbose`: `Verifies`, `Verified using v2 scheme (APK Signature Scheme v2): true`, `Number of signers: 1`.
 - **Builds:** cooked-only desktop (`-Druntime-importers=false`), Windows + template (`x86_64-windows`), Android full + template (`aarch64-linux-android`), Quest full + template (`-Dopenxr=true`), and Web full + template (`wasm32-emscripten -Dtemplate=true`).
 - **Not tried:** running exported Windows, Android, Quest, or Web bundles on real target devices/browsers; Tier 2 `.yscript` → C99/Zig AOT (waits for YScript).
+
+## Graphs and code that look and work as in other editors (2027-01-01)
+
+**Graphs** (visual scripting and animation graph):
+- The looks follow the sources of Godot 4.8 and Blender 5.3, and pictures of Unreal 5: shapes of nodes, headers, pins and wires, colors for each kind, grids and icons. `editor_graph_look.{h,c}` has them in one place for both graphs.
+- Zoom goes from 5% to 231%. Far out, texts and fields that couldn't be read aren't drawn.
+- **Reroutes**, as in Blender and Unreal: dots on a wire that lead it around nodes. They are saved with the layout: `[reroutes]` in `.yscript.graph`, and `reroutes` in `.y_anim_graph`. What a graph does never depends on them.
+- **Arrange All Nodes** asks before it replaces the layout, and Undo brings it back.
+
+**Script Code:**
+- Colors by theme (`editor_code_look.{h,c}`): Godot's text editor in dark and light, Blender's, Visual Studio's for the Unreal look, and neon for Cyberpunk.
+- **Fixed:** the completion list could not be used with the keyboard, because the text area took the keys first. A text area now asks a filter before it uses a key (`ui_text_keys_filter`).
+- The shortcuts of Godot's script editor (`editor_code_keys.{h,c}`), and a bar to find, replace, rename, and go to a line or a function. The list is in [yscript.md](scripting/yscript.md#writing-it-as-text).
+- While the code has the keys, F3, F9 and F10 are its own and don't open the performance overlay, the memory overlay and the profiler.
+
+**Known limits:** no several carets, folding, bookmarks, switch for line wrapping, or evaluating of what is selected, which Godot has. Renaming works in one script only, and by name: a variable with the same name in another function is renamed too.
+
+**Checked:** unit tests for reroutes, keys and the completion list, pictures of both graphs and the code in all looks, and by script with real keys in the running editor on Linux. **Not tried:** by a person, with fingers, on Windows, macOS and the web.
